@@ -17,6 +17,23 @@
 
 // CORALUNSUPPORTED: error: failed to legalize operation 'tt.load'
 
+
+// COPYLLVM-LABEL: llvm.func @scalar_copy(
+// COPYLLVM-SAME: %[[MLIR_IN:[a-zA-Z0-9_]+]]: !llvm.ptr{{[^%]*}}%[[MLIR_OUT:[a-zA-Z0-9_]+]]: !llvm.ptr
+// COPYLLVM: %[[MLIR_VALUE:[a-zA-Z0-9_]+]] = llvm.load %[[MLIR_IN]] {{.*}}: !llvm.ptr -> i32
+// COPYLLVM-NEXT: llvm.store %[[MLIR_VALUE]], %[[MLIR_OUT]] {{.*}}: i32, !llvm.ptr
+// COPYLLVM-NEXT: llvm.return
+
+// COPYLLIR: target triple = "riscv32-unknown-unknown-elf"
+// COPYLLIR-LABEL: define void @scalar_copy(
+// COPYLLIR-SAME: ptr %[[IN:[a-zA-Z0-9_]+]], ptr %[[OUT:[a-zA-Z0-9_]+]])
+// COPYLLIR: %[[VALUE:[a-zA-Z0-9_]+]] = load i32, ptr %[[IN]], align 1
+// COPYLLIR-NEXT: store i32 %[[VALUE]], ptr %[[OUT]], align 1
+// COPYLLIR-NEXT: ret void
+
+// MASKEDSCALAR: error: failed to legalize operation 'tt.load'
+// MASKEDSCALAR: error: failed to legalize operation 'tt.store'
+
 // SCALAR: tt.func public @scalar_add
 // SCALAR: tt.load
 // SCALAR: arith.addi

@@ -2,7 +2,7 @@
 
 ## 1. 这节课做什么
 
-**S0-03**。使用 compiler-1 上已实现的正式前端选项生成 TTIR，验证两个有效目标与目标拒绝路径。
+**S0-03**。用实际 `CoralOptions` 生成 TTIR 并验证目标选择。compiler-1 已有本地实现。WSL 的 `dev/triton-coral@4f045a9d77` 需要补下面两处。
 
 ## 2. 核心代码实现
 
@@ -34,10 +34,15 @@ class CoralOptions:
 
 ## 4. 测试与验证代码
 
+下面默认在 WSL 执行。在 compiler-1 使用同一段命令时，先设 `CORAL_DOCS=/home/compiler-1/learn/kaishaoshao.github.io`。
+
 ```bash
-cd /home/compiler-1/work/coral/triton-coral
+set -e
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+docs="${CORAL_DOCS:-/home/kaikai/private/kaishaoshao.github.io}"
+cd "$workspace/triton-coral"
 export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
-examples=/home/compiler-1/learn/kaishaoshao.github.io/docs/codex/triton-coral/examples
+examples="$docs/docs/codex/triton-coral/examples"
 out=$(mktemp -d /tmp/coral-s0-XXXXXX)
 
 .venv/bin/python "$examples/dump_ttir.py" --stage S1 --cumulative \

@@ -4,7 +4,9 @@
 
 **S1-01a**。把已能生成 TTIR 的 `empty_kernel(X, Y)` 接到现有的 `CoralBackend.make_llir()`。函数签名、两个全局 `*i32` 参数和空返回走 `tt.func / tt.return → LLVM 方言 → RV32 LLVM IR`。做完后，`scalar_copy` 会在 `tt.load` 处报未合法化，2.2 节再实现访存。
 
-先完成 [1.3 节的正式前端选项](../ch01-skeleton/03-frontend-options.md)。compiler-1 已有空的 `include/TritonCoralToLLVM/TritonCoralToLLVM.h` 和 `lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp`，下面把代码写入这两个文件，再接通生成、构建和 binding。
+这是当前第一项实际降低工作。开始前用 [1.3 节](../ch01-skeleton/03-frontend-options.md) 在你正在改的 checkout 生成 5 份 TTIR。在 WSL 尚未补齐选项时先完成 1.3 的两处 Python 修改。
+
+本节改动集中在 `triton-coral/third_party/coral/`。如果已有空的 `TritonCoralToLLVM.h` 和 `TritonCoralToLLVM.cpp`，直接填进去。先做 A 的原生 pass 和绑定，验证通过后再做 B 的 `make_llir()` 接入。`empty_kernel` 的产物用于验收函数转换。`scalar_copy` 在本节是负例，在 2.2 才成为正例。
 
 ## 2. 核心代码实现
 
@@ -15,9 +17,9 @@
 | 文件 | 改动 |
 | --- | --- |
 | `include/TritonCoralToLLVM/Passes.td` | 新建，声明 pass 名称和依赖方言。 |
-| `include/TritonCoralToLLVM/TritonCoralToLLVM.h` | 新建，公开生成的 factory 声明。 |
+| `include/TritonCoralToLLVM/TritonCoralToLLVM.h` | 填入完整头文件，公开生成的 factory 声明。 |
 | `include/TritonCoralToLLVM/CMakeLists.txt` | 新建，在 build 目录生成 `Passes.h.inc`。 |
-| `lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 新建，负责类型转换、改写和合法性检查。 |
+| `lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 填入完整 pass，实现类型转换、改写和合法性检查。 |
 | `lib/TritonCoralToLLVM/CMakeLists.txt` | 新建，编译该转换库并声明依赖。 |
 | `CMakeLists.txt`、`triton_coral.cc` | 修改现有文件，接通组件构建和 binding。 |
 
@@ -250,21 +252,35 @@ endif()
 
 ### A. 验证原生转换
 
-在 compiler-1 用已配置的 LLVM 24 构建目录。下面的 shell 变量也会用于下一段测试。编译前可按 [1.1 节](../ch01-skeleton/01-toolchain-discovery.md) 确认当前 Python 能加载后端。
+在 WSL 使用 1.1 节配置好的 LLVM 24 构建目录。同一个 shell 继续用于后面的验证，因为 B 也会读取 `out`。
+
+在 compiler-1 操作时，先在该 shell 设置对应路径。
+
+```bash
+CORAL_DOCS=/home/compiler-1/learn/kaishaoshao.github.io
+validation=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/triton-main-validation
+CORAL_BUILD="$validation/build"
+CORAL_MODULE_DIR="$validation/python-module"
+export PATH="/home/compiler-1/work/riscv-llvm-musl-toolchain/.bootstrap/bin:$PATH"
+```
+
+WSL 直接执行下面的构建命令。compiler-1 会使用上面指定的路径。
 
 ```bash
 set -e
-cd /home/compiler-1/work/coral/triton-coral
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+docs="${CORAL_DOCS:-/home/kaikai/private/kaishaoshao.github.io}"
+cd "$workspace/triton-coral"
 export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
-sdk=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/install
-validation=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/triton-main-validation
-build="$validation/build"
-examples="${CORAL_TUTORIAL:-/home/compiler-1/learn/kaishaoshao.github.io/docs/codex/triton-coral/examples}"
+sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
+build="${CORAL_BUILD:-$PWD/build/coral-llvm24}"
+module_dir="${CORAL_MODULE_DIR:-$build/python-module}"
+examples="$docs/docs/codex/triton-coral/examples"
 out=$(mktemp -d /tmp/coral-empty-kernel-XXXXXX)
-export PATH="/home/compiler-1/work/riscv-llvm-musl-toolchain/.bootstrap/bin:$sdk/bin:$PATH"
+export PATH="$sdk/bin:$PATH"
 
 make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
-install -m 755 "$validation/python-module/libtriton.so" python/triton/_C/libtriton.so.new
+install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
 mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
 
 .venv/bin/python "$examples/dump_ttir.py" --stage S1 --case S1.empty.frontend \
@@ -355,4 +371,4 @@ printf 'Artifacts: %s\n' "$out"
 2. `scalar_copy` 在 `tt.load` 处失败，脚本打印 `PASS: scalar_copy rejected at tt.load`。
 3. `empty.o` 是 `llc` 生成的 RISC-V ELF32 可重定位目标文件，反汇编中的 `empty_kernel` 有 `ret`。静态链接和设备执行留在后面的章节。
 
-完成后保留 `empty.llvm.mlir`、`empty.ll` 和 `diagnostics.log`，再进入 [2.2 节的无掩码标量访存](02-scalar-load-store.md)。
+完成后保留 `empty.llvm.mlir`、`empty.ll` 和 `diagnostics.log`。这时的 `make_elf()` 仍返回骨架字节，`empty.o` 由验证脚本调用 SDK 的 `llc` 单独生成。下一步在同一个 pass 中加入 [2.2 的无掩码标量访存](02-scalar-load-store.md)。

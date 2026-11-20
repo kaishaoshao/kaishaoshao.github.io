@@ -6,6 +6,12 @@
 
 ---
 
+## 本轮开发入口
+
+先按下面的第 1、2 章做出 Triton 单核 AOT。已有后端骨架可以从 [1.3 正式选项](ch01-skeleton/03-frontend-options.md) 检查当前 checkout，然后进入 [2.1 空 kernel 转换](ch02-scalar-single-core/01-empty-kernel-pass.md)。[1.2 的 v2 参数布局](ch01-skeleton/02-abi-contract.md) 在编写 [2.4 运行入口](ch02-scalar-single-core/04-runtime-wrapper.md) 时查阅。
+
+本轮出口是 [2.8](ch02-scalar-single-core/08-scalar-report.md) 的单核报告。至少要能追溯 `scalar_copy` 源码、RV32 LLVM IR、静态 ELF、装载到 core0 的镜像和读回的 `-37`。拷贝端到端通过后，用同一条路径检查加法、回绕和换镜像。
+
 ## 章节目录
 
 ### [第 1 章：验证 Triton 后端发现与 C++ 插件骨架](ch01-skeleton/)

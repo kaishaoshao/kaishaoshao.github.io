@@ -8,7 +8,7 @@
 
 ---
 
-已实现源码、运行命令和证据从 [实测基线](plan.md#实测基线) 开始查。第 1 章已在 compiler-1 验证，第 2.1 节仍需写入实际后端工作树。
+现在先完成 [第 1、2 章](tutorials/README.md#本轮开发入口)，用 Triton 源码生成 ELF，在 core0 上执行并读回。第 1 章的正式选项已在 compiler-1 验证。在 WSL 先核对 [1.3](tutorials/ch01-skeleton/03-frontend-options.md)，再做 [2.1](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)。[实测基线](plan.md#实测基线) 记录各仓库的已有结果。
 
 ## 全书目录导航
 

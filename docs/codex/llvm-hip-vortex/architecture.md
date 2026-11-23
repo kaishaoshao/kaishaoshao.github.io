@@ -1,6 +1,6 @@
 # 架构方案：RISC-V 后端中的 Vortex CPU 与原生 HIP 支持
 
-修订日期：2026-11-19（Asia/Shanghai）。设计基线为 LLVM 23.1.4。本方案用于指导你实现；此文档没有创建编译器功能。
+修订日期为 2026-11-23（Asia/Shanghai）。设计基线为 LLVM 23.1.4。公开命令和执行目标见教程首页。[最终使用方式](tutorial.md#public-cli)
 
 ## 1. 已确定的结构
 
@@ -54,7 +54,7 @@ store42 只有普通 store，函数体不需要专用 SIMT 指令；generic-rv64
 
 ## 2. -mcpu、-march、feature、ABI 的契约
 
-以下是要实现和测试的接口约定，当前 LLVM 23 尚未具备 `vortex` CPU。
+本地 LLVM 分支已有 RISC-V 的 `vortex` CPU 和首条 TMC 的 MC 支持。2026-11-23 检查的公共 HIP driver 仍选择 AMDGPU。下面同时给出 RISC-V 目标约定，以及第 9 章要接通的 HIP 路由。
 
 - `--target=riscv64-unknown-elf`：设备的基础目标。host 仍为 x86，不接受设备 CPU 配置。
 - `-mcpu=vortex`：选择初版 RV64 Vortex 处理器，取得与参考 SimX 一致的默认 ISA。初版不把 A/C 等未开启能力加入默认配置。
@@ -74,8 +74,10 @@ LLVM 23 的 [RISCVProcessors.td](https://github.com/llvm/llvm-project/blob/llvmo
 | mcpu=vortex + 显式 march 去掉 xvortex | 普通 RISC-V 编译遵循上游选择规则；Vortex kernel/HIP device 编译要求必需能力，给出明确冲突诊断 |
 | RV32 + 初版 mcpu=vortex | 报告 CPU/目标位宽不匹配，RV32 放到后续专题 |
 | 普通 RISC-V CPU/ISA | 保持原行为，不误启用 Vortex 指令或 pass |
-| HIP host x86 job | 不携带 mcpu=vortex，设备选项只进入 device job |
+| 普通 `.hip` + `-mcpu=vortex` | 选择 Vortex HIP 设备工具链，device 为 RV64 bare metal，host 保持 x86_64 Linux |
 | 要求 A/C 等可选能力 | 仅在匹配 SDK/SimX 配置时执行验收，默认配置不承诺支持 |
+
+当前 Clang 对 `--target=riscv32-unknown-elf -mcpu=vortex` 的 dry run 会报告 RV64 triple。表中的位宽冲突诊断是初版目标，按显式 ISA/ABI 和有效 triple 做回归。
 
 CPU 的默认 feature 列表与 DefaultMarch 必须一致。初期选用可通过正确性测试的保守调度配置；精确延迟/吞吐模型属于后续性能工作，不虚构调度参数。是否支持普通 RISC-V 标量代码的 CPU/ISA 覆盖，与是否可把其当作 Vortex kernel 执行是不同的验收问题。
 
@@ -121,7 +123,9 @@ CPU 的默认 feature 列表与 DefaultMarch 必须一致。初期选用可通�
 
 ## 5. 最终产物与用户体验
 
-完成 T08 后，用户编写受支持的 HIP 程序，使用一体编译入口构建 host 可执行文件，在配置好的 SimX 环境运行；无需手写 native kernel 参数结构或打包命令。编译驱动自动向设备任务传递 `-mcpu=vortex`，host 继续使用 x86 配置。开发者仍可通过 -### 和保留中间产物检查整个流程。
+完成 T08 后，用户用 `clang++ -mcpu=vortex` 编译普通 HIP，得到内嵌设备镜像的 x86_64 Linux 可执行文件。编译器负责生成 wrapper、参数描述、注册和启动 stub。程序启动时从已安装的 HIP/Vortex runtime 取得 SimX 后端，加载内嵌镜像并提交 kernel。[编译与运行方式](tutorial.md#public-cli)
+
+Clang 在 HIP action 里用 `-mcpu=vortex` 选择 Vortex 设备 toolchain，设备用 RV64 的 triple、ISA/ABI 与 sysroot，host 维持宿主目标和原有库搜索。用 driver 测试同时核对两套 job，保证新选项只在该 HIP 上下文改变设备选择。缺少 Vortex 设备库或发现冲突的设备选项时报告诊断。[驱动接入练习](chapters/05-hip-runtime/05-offload-link.md)
 
 完成 T10 后交付：LLVM 23 分支、独立原生 HIP runtime、安装/编译/运行入口、示例与分层测试、版本和支持矩阵。可演示范围为 vecadd/SAXPY、分歧/循环、shared reduction、tiled SGEMM，以及匹配配置下的整数 atomicAdd/histogram 和 stream/event 依赖。
 
@@ -143,7 +147,7 @@ Vortex 采用标准 RISC-V 指令处理每个线程的普通计算，通过自�
 | Vortex 自定义指令 | active mask、分歧/汇合、warp 控制、同步、投票与 shuffle 等 | xvortex 指令、intrinsic、指令选择与 SIMT pass |
 | Vortex CSR | 线程/warp/core 标识、活跃 mask、CTA 坐标与维度等 | CSR 访问、builtins 和 uniformity 分类 |
 
-`-mcpu=vortex` 是本项目待实现的处理器选择入口，`xvortex` 是能力选择。HIP 的 `__global__` 和 `<<<>>>` 是语言与启动机制，不是新增两条机器指令。
+`-mcpu=vortex` 已能为 RISC-V job 选择 Vortex CPU，`xvortex` 表达扩展指令能力。HIP 的 `__global__` 和 `<<<>>>` 提供语言和启动语义，自动编译和镜像加载在第 9 章接通。[最终使用方式](tutorial.md#public-cli)
 
 <a id="isa-config"></a>
 

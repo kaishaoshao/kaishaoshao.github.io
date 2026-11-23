@@ -1,6 +1,6 @@
 # 第 9 章 自动编译并启动普通 HIP
 
-用同一份 HIP 源码自动生成设备 wrapper、host stub 和嵌入镜像，接通普通的 `<<<>>>` 启动。
+用 `clang++ -mcpu=vortex` 将一份普通 HIP 源码编译成可直接运行的程序。编译器生成设备 wrapper 和 host stub，并嵌入本次设备镜像。
 
 > 本章提供实现提纲与验收目标。
 
@@ -17,7 +17,7 @@
 
 ## 完成这一章
 
-新 LLVM 自动生成 host/device 产物，原生 runtime 能在 SimX 正确执行同一个普通 HIP 用例。核对双 kernel、错误路径、镜像来源和优化级别。
+只把生成的可执行文件复制到空目录，安装好的 runtime 会加载内嵌镜像并在 SimX 提交 kernel。核对设备写回、双 kernel、错误路径与优化级别。[最终使用方式](../../tutorial.md#public-cli)
 
 ---
 

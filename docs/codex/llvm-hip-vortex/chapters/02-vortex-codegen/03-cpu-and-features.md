@@ -36,6 +36,8 @@ def VORTEX : RISCVProcessorModel<"vortex",
 
 这个 CPU 定义的默认 ISA 为 RV64IMFD、Zicsr、Zifencei、Zicond 和 `xvortex`。A、C 按目标配置另行启用和测试。
 
+2026-11-23 用当前 Clang 检查 `--target=riscv32-unknown-elf -mcpu=vortex -###`，实际设备 triple 被调整为 RV64。将 CPU 与位宽的优先级记录为现状，按本节目标补齐冲突诊断与回归。
+
 ---
 
 [上一节 · L02.2](02-emit-kernel-marker.md) · [本章目录](chapter-03-cpu-and-tmc.md) · [下一节 · L02.4](04-tmc-mc.md)

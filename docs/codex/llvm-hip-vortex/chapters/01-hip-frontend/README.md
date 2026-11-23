@@ -2,6 +2,8 @@
 
 从同一份 HIP 源码观察属性、语义和设备 IR，找出设备入口还需传递的信息。先在 WSL 准备三节共用的工具和输入。[准备实验](#准备实验)
 
+Clang 在同一个 HIP 输入上分别分析 host 与 device 上下文。底层 device 调用会用 `-fcuda-is-device`，host 侧保留启动表达式和参数。这里单独观察两侧结果，第 9 章再把两侧的编译任务和产物接进公共命令。
+
 ## 本章目录
 
 - [L01.1 宏展开与属性 AST](01-attributes.md)
@@ -44,7 +46,7 @@ python3 "$VORTEX_DOCS_ROOT/examples/run_l01.py" \
 | 启动 AST | CUDAKernelCallExpr、配置函数 | host runtime 已实现 |
 | 设备 IR | RISC-V triple/DataLayout、函数和 store | 正式 driver、镜像与 SimX 执行 |
 
-保存本次输出，并使用 [证据模板](../../evidence-template.md) 写下你的解释。run_l01.py 的 PASS 是观察检查通过；整个课程交付还包含阅读与回答，不能自动完成 T00/T07/T08 整组。
+保存本次输出，并使用 [证据模板](../../tasks.md#evidence-template) 写下你的解释。run_l01.py 的 PASS 是观察检查通过；整个课程交付还包含阅读与回答，不能自动完成 T00/T07/T08 整组。
 
 2026-11-19 记录中，新 Clang 23.1.4 与参考 Clang 20.1.8 的七项前端观察均通过。[历史证据](../../plan.md#03-已核对的教学实验与证据边界)
 

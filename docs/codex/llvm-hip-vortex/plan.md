@@ -1,6 +1,6 @@
 # LLVM 23 原生 HIP/Vortex 工程计划与验收
 
-设计基线：2026-11-17；更新日期：2026-11-20（Asia/Shanghai）。按章阅读和完成实验，请从[全书目录](tutorial.md)开始。本文用于核对实现范围、工程依赖、验收和历史证据。
+设计基线为 2026-11-17，更新日期为 2026-11-23（Asia/Shanghai）。按章阅读和完成实验，请从[全书目录](tutorial.md)开始。本文用于核对实现范围、工程依赖、验收和历史证据。
 
 本教程采用 **6 个阶段的最小实现主线**：`store42 → vecadd → 一个已有 HIP 程序`。先观察 Clang 的语法/AST/Sema/IR，再按程序需要修改后端、ABI 和 runtime；第 3 阶段就执行设备代码，第 5 阶段接通普通 HIP 启动，第 6 阶段移植已有程序。第一个可用版本不以所有高级能力完成为前提。
 
@@ -14,7 +14,7 @@
 
 ### 0.1 怎样做一个小阶段
 
-第 1～10 章覆盖六个工程里程碑，第 11～12 章提供 T09/T10 的进阶练习。从[全书目录](tutorial.md)选择一章，再打开要练习的小节。每节先用一两句话说明要达成的目标，随后给出操作、测试与通过标准、实现注意点。完成后保存本次命令和产物，按阶段出口决定下一步。[证据模板](evidence-template.md)
+第 1～10 章覆盖六个工程里程碑，第 11～12 章提供 T09/T10 的进阶练习。从[全书目录](tutorial.md)选择一章，再打开要练习的小节。每节先用一两句话说明要达成的目标，随后给出操作、测试与通过标准、实现注意点。完成后保存本次命令和产物，按阶段出口决定下一步。[证据模板](tasks.md#evidence-template)
 
 L01 提供可运行的前端观察。L02～L03 提供源码示例、可复跑的本机实验和验收练习。L04～L06 提供实现提纲。实际通过记录集中在 [0.3 节](#03-已核对的教学实验与证据边界)。
 
@@ -143,6 +143,10 @@ LLVM 源码回归按被测行为选择 Clang CodeGen/Driver、LLVM MC/CodeGen �
 
 2026-11-20 重排课程时复跑三项检查。L01 的七项前端观察均通过，报告在 `/home/kaikai/vortex-word/artifacts/tutorial/l01/run-ntlsmsrf/report.json`。直接 ELF 再次得到 0 和 1。SDK 实验从独立目录重建设备镜像和 host 后读回 42，日志在 `/home/kaikai/vortex-word/artifacts/tutorial/l03/book-sdk-check-_8ywch8m/run.log`。本机 Clang 23.1.4 的版本字符串嵌入 `0d3d3fcd2`，本次 SDK 实验产出的实际 IR 可见 `vortex-hip-kernel`。分别记录源码 HEAD、二进制版本字符串和实际产物。
 
+2026-11-23 核对当前公共入口。LLVM 源码 HEAD 为 `ebb09fb51`。使用本机 Clang 23.1.4 对 L03 的 `store42.hip` 运行 `clang++ -### -mcpu=vortex <源码> -o <程序>`，退出 1，报 `invalid target ID 'vortex'`，预览的设备 job 为 `amdgcn-amd-amdhsa`。当前自动 HIP driver 的起点是把该命令路由到 Vortex RV64。[驱动接入](chapters/05-hip-runtime/05-offload-link.md)
+
+同日从独立目录复跑第 5 章的手工 SDK 启动，SimX 再次读回 42，程序退出 0。日志为 `/home/kaikai/vortex-word/artifacts/tutorial/l03/docs-sdk-check-y4d49z_z/run.log`。[SDK 启动实验](chapters/03-store42/04-sdk-launch.md)
+
 ### 0.4 旧课程与六阶段的对应关系
 
 | 原课程号（历史记录） | 当前阶段 |
@@ -176,7 +180,7 @@ LLVM 源码回归按被测行为选择 Clang CodeGen/Driver、LLVM MC/CodeGen �
 
 ## 2. 固定基线，防止学习对象不断变化
 
-以下保留 2026-11-17 的版本基线，并注明 2026-11-19 的工具与源码核对；没有重跑完整 LLVM 构建或五项 SimX smoke。开始学习时按 [起步任务](getting-started.md) 核对实际状态。构建命令见 [build.md](build.md)，产物与执行接口见 [compiler-sim-contract.md](compiler-sim-contract.md)。
+以下保留 2026-11-17 的版本基线，并注明 2026-11-19 的工具与源码核对；没有重跑完整 LLVM 构建或五项 SimX smoke。开始学习时核对工具、配置和产物来源。[构建与 T00 工程基线](build.md#engineering-baseline) · [编译器与 SimX 接口](compiler-sim-contract.md)
 
 | 对象 | 当前基线 | 教程中的作用 |
 |---|---|---|
@@ -256,7 +260,7 @@ SDK [vortex2.h](https://github.com/vortexgpgpu/vortex/blob/26d2bc4b5409a35a111e8
 
 ### T00：工程环境与 ABI 基线
 
-操作说明保留在 [getting-started.md 的工程附录](getting-started.md#engineering-baseline)。参考工具的第一课语法实验可以先做；进入 LLVM 23 源码修改和执行验收前，再按需完成构建、参考 smoke 和 native ABI 核对。
+操作说明保留在 [T00 工程基线](build.md#engineering-baseline)。参考工具的第一课语法实验可以先做；进入 LLVM 23 源码修改和执行验收前，再按需完成构建、参考 smoke 和 native ABI 核对。
 
 ### T01：CPU/subtarget 接入能力
 
@@ -332,7 +336,7 @@ SDK [vortex2.h](https://github.com/vortexgpgpu/vortex/blob/26d2bc4b5409a35a111e8
 
 建议每次只推进一个任务：你先给出方案或 patch，我围绕官方代码解释其作用、检查语义与测试漏洞，再进入下一步。错误优先按 host/runtime → 参数与入口 ABI → IR/SIMT → ISA 编码 → simulator 配置定位；具体排查顺序按证据调整，不把所有失败归到指令选择。
 
-每个小任务的记录可从 [证据模板](evidence-template.md) 复制。任务状态只有“待做、进行中、待评审、通过、受阻”；任务初始为待做，后续以用户进度和实际证据为准，不因文档修订重置。现有参考环境通过记录不自动算作新后端任务完成。记录里注明新编译器、参考编译器、预编译库各自负责的部分。
+每个小任务的记录可从 [证据模板](tasks.md#evidence-template) 复制。任务状态只有“待做、进行中、待评审、通过、受阻”；任务初始为待做，后续以用户进度和实际证据为准，不因文档修订重置。现有参考环境通过记录不自动算作新后端任务完成。记录里注明新编译器、参考编译器、预编译库各自负责的部分。
 
 ## 6. 最后可以做成什么样子
 
@@ -345,13 +349,13 @@ SDK [vortex2.h](https://github.com/vortexgpgpu/vortex/blob/26d2bc4b5409a35a111e8
 | T01.6 | RISC-V 内可选择的 Vortex CPU/subtarget | 用 -mcpu=vortex 编译不含特殊指令的 RV64 标量函数 | 选项与目标选择完成，尚未证明特殊指令或 kernel 可执行 |
 | T04.6 | LLVM 23 上的 Vortex 指令与 native kernel 基本链路 | 使用既有 ABI 的无 lane 分歧 vecadd/demo，经 ELF、vxbin 在 SimX 执行 | 已有原生设备编译能力，已验证的范围是 native 设备链路 |
 | T05.6 | 能处理已测试的 SIMT 分支与循环的后端 | 带边界保护的 vecadd、奇偶分支、每线程不同迭代次数的循环 | 对规定控制流集合通过 O0/O2 验证，复杂未覆盖 CFG 仍需诊断或补测试 |
-| T08.6 | 原生 HIP 最小编译链和 runtime | 普通 HIP vecadd、SAXPY、两个不同签名 kernel 连续启动 | 单设备、单翻译单元、默认 stream、受限参数类型的 HIP 子集 |
+| T08.6 | `clang++ -mcpu=vortex` 直接生成含设备镜像的 host 可执行文件 | 单独运行 vecadd，另验收 SAXPY 与两个不同签名 kernel | 单设备、单翻译单元、默认 stream、受限参数类型的 HIP 子集 |
 
 T09 完成后增加静态/动态 shared memory、block barrier、跨 warp reduction 和小规模 tiled SGEMM。T10 完成后，在匹配配置下增加 32 位整数 atomicAdd、histogram，以及明确支持语义的 stream/event 链式执行。异步顺序正确并不代表 SimX 一定能展示硬件并发或加速。
 
 ### 6.2 用户最终怎样写程序
 
-下面是 T08 的目标输入示意，属于将来要验收的例子。本次文档更新没有创建可用 HIP runtime；最终头文件与错误处理支持需由相应任务实现。
+将下面的目标输入保存为 `vecadd.hip`。它是 T08 实现后的验收用例，使用用户日常编写的 HIP 源码、主机控制与结果检查。
 
 ```cpp
 #include <hip/hip_runtime.h>
@@ -400,11 +404,11 @@ int main() {
 }
 ```
 
-目标是用户写标准 HIP 子集源码，不再手动编写 `kernel_arg_t`、入口 alias、`.vxbin` 打包命令或 Vortex host launch。编译链自动完成这些步骤，runtime 在配置好的 SimX 环境执行。
+用户源文件只包含程序逻辑和普通 HIP API。参数布局、kernel 入口、镜像嵌入及 SDK 启动由编译器与 runtime 完成。按教程首页的公共命令编译后，`./vecadd` 应打印 `PASS` 并退出 0。[最终使用方式](tutorial.md#public-cli)
 
 示例遇到错误即返回非零；完整失败路径的资源回收还要通过 T06/T08 的生命周期测试。它要求 runtime 提供 launch 错误状态，不能仅以所有 API 都返回成功来通过。这个目标示例尚未由新后端编译执行。
 
-拟定用户界面可以是 `hipcc-vortex vecadd.hip -o vecadd`，随后运行 `./vecadd`；这里的 `hipcc-vortex` 是 T08/T10 中待设计的入口脚本名称，不是当前已有命令。底层 Clang 应能通过 `-###` 显示真实 host/device jobs，方便你调试，而不是把工作全部隐藏在脚本里。
+T08.5 验证 Clang 的真实 host/device jobs、嵌入镜像和 runtime 链接。T08.6 验证可执行文件单独放进空目录后仍能启动 SimX，校验设备计算并记录实际加载的设备镜像。[最终验收步骤](chapters/05-hip-runtime/06-hip-end-to-end.md)
 
 ### 6.3 最终仓库应交付什么
 

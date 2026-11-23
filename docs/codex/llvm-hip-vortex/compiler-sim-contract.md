@@ -149,6 +149,12 @@ T04 的检查要覆盖 `_start`/公共入口、镜像 min_vma 和 runtime progra
 
 VXSYMTAB 提供名称和入口 PC，不包含 HIP 参数类型/对齐/偏移信息。T07 可先在设备镜像旁保存易检查的参数描述，T08 再把镜像与描述封装到 host 容器；保持两阶段同一版本契约。原型优先沿用 SDK vxbin loader，不为添加 HIP 参数表就同时修改其文件格式和调度 ABI。
 
+## 自动路径加载内嵌镜像
+
+第 9 章让 Clang 把 `.vxbin` 和同一次生成的参数表嵌入 x86_64 host 可执行文件。runtime 从注册项获得镜像字节，在需要启动时经 SDK 的 `vx_module_load_bytes` 加载，再按注册的 kernel 标识找到设备入口。SDK 固定版本的 dispatcher 默认选择 SimX。安装工具链时将对应 runtime 库与后端置于运行时可找到的位置，用户可从仅含可执行文件的目录直接启动。[最终使用方式](tutorial.md#public-cli)
+
+第 5 章的手工 SDK 练习从文件加载 `.vxbin`，用于验证相同的设备入口和参数布局。自动路径复用镜像与队列契约，其通过条件包含从可执行文件内部提取和匹配本次设备产物。[镜像与启动验收](chapters/05-hip-runtime/06-hip-end-to-end.md)
+
 ## HIP 参数布局示例（拟定契约，待实现）
 
 以 `vecadd(const float* a, const float* b, float* c, int32_t n)` 为例：设备指针宽 8 字节，int32_t 宽 4 字节，按自然对齐并将参数区尾部补齐至最大对齐，建议布局如下。实际生成器和 wrapper 必须根据目标 DataLayout/冻结的序列化规则验证。

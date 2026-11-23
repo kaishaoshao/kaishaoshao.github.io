@@ -31,7 +31,7 @@ static constexpr FeatureBitset XVortexGroup = {RISCV::FeatureVendorXVortex};
 {DecoderTableXVortex32, XVortexGroup, "Vortex simt extensions"},
 ```
 
-这里摘录了 feature 位与解码表条目。先对齐 MC 结果，再验证指令执行时的语义。
+这里摘录了 feature 位与解码表条目。增量构建后，可以在 `build/llvm/lib/Target/RISCV/` 核对 `RISCVGenAsmMatcher.inc`、`RISCVGenMCCodeEmitter.inc` 和 `RISCVGenDisassemblerTables.inc`。它们分别对应汇编匹配、机器码发射与解码。CPU 和扩展表在 `RISCVGenSubtargetInfo.inc`。修改 `.td` 后让构建重新生成这些表，再检查 `llvm-mc` 的正反例。LLVM IR 到 TMC 的指令选择与执行语义另外验收。
 
 ---
 

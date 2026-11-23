@@ -1,10 +1,27 @@
-# 《LLVM 后端实战：从零构建 Vortex GPGPU 的 Native HIP 编译器》
+# 《LLVM 后端实战：从零构建 Vortex GPGPU 的 Native HIP 编译器与执行栈》
 
-用 LLVM 23.1.4 的 RISC-V 后端为 Vortex GPGPU 接入原生 HIP。全书有 12 章、38 节。第 1～10 章从 HIP 语法起步，完成 `store42`、并行 vecadd 和已有 HIP 程序移植。第 11～12 章按需增加共享内存、原子和异步支持。
+基于 LLVM 23.1.4 的 RISC-V 后端，为 Vortex GPGPU 接入原生 HIP。全书四篇、12 章、38 节。
 
-章号指阅读顺序，L01～L06 对应工程里程碑，小课原有实验编号继续用于记录结果。第 1～5 章有操作命令、源码示例或运行记录，第 6～12 章给出实现提纲和验收目标。
+<a id="public-cli"></a>
 
-[开始阅读第 1 章](chapters/01-hip-frontend/README.md) · [直接运行第一个 ELF](chapters/03-store42/00-direct-elf.md) · [看看最后能做成什么](plan.md#6-最后可以做成什么样子)
+## 最终使用方式
+
+下面是第 9 章和 T08 的验收命令。输入只有一份普通的 `vecadd.hip`，其中 `main` 负责主机逻辑，`__global__` 和 `<<<>>>` 定义并启动设备计算。需安装本项目的 Clang、HIP/Vortex runtime 和默认 SimX 配置。
+
+```bash
+clang++ -mcpu=vortex vecadd.hip -o vecadd
+./vecadd
+```
+
+在这条 HIP 命令中，`-mcpu=vortex` 选择 RV64 Vortex 设备。Clang 生成 x86_64 的 host 代码和 RV64 的 device 代码，自动生成 kernel wrapper，链接并打包设备镜像，把镜像和参数表嵌入 host 可执行文件并链接 runtime。运行 `./vecadd` 时，`main` 在 WSL 的 CPU 上执行，runtime 从可执行文件取得镜像并在 SimX 启动 kernel。
+
+验收时把生成的 `vecadd` 单独复制到空目录，执行 `./vecadd`，预期打印 `PASS` 并退出 0。目录只需要这个可执行文件。设备 startup、SDK 调用、参数结构和打包都由已安装的工具链处理。第 5 章的手写 `host_store42.cpp` 与 `kernel_wrapper.cpp` 用来学习这些接口。
+
+**当前进度** 已有新编译器生成的 `store42` 设备代码，以及直接 ELF 和 SDK 手工启动的 SimX 证据。2026-11-23 检查当前 Clang，公共 HIP 命令仍选择 AMDGPU 的编译路径。上面的命令是实现目标。[完整目标源码](plan.md#62-用户最终怎样写程序) · [最终验收](chapters/05-hip-runtime/06-hip-end-to-end.md) · [已有证据](plan.md#03-已核对的教学实验与证据边界)
+
+第 1～10 章覆盖六个工程里程碑，第 11～12 章按程序需要讲共享内存、原子和异步。L01～L06 和原有小课编号用于记录实验。第 1～5 章有操作命令、源码示例或运行记录，第 6～12 章给出实现提纲和验收目标。
+
+[开始阅读第 1 章](chapters/01-hip-frontend/README.md) · [直接运行第一个 ELF](chapters/03-store42/00-direct-elf.md)
 
 ## 全书目录
 
@@ -128,9 +145,9 @@ HIP 源码
 
 ## 附录与后续专题
 
-- [T00 工程基线](getting-started.md#engineering-baseline)和[构建说明](build.md)用于准备或重建工具。
+- [T00 工程基线](build.md#engineering-baseline)和[构建说明](build.md)用于准备或重建工具。
 - [架构与指令集](architecture.md#vortex-isa)和[编译器与 SimX 接口](compiler-sim-contract.md)用于查阅 CPU、CSR、SIMT 和启动 ABI。
-- [工程验收与证据](plan.md#implementation-review)、[66 项任务账本](tasks.md)和[记录模板](evidence-template.md)用于跟踪已覆盖的行为。
+- [工程验收与证据](plan.md#implementation-review)、[66 项任务账本](tasks.md)和[记录模板](tasks.md#evidence-template)用于跟踪已覆盖的行为。
 - [后续专题](plan.md#64-首个移植结果之后的专题)继续涵盖跨文件设备链接、更多设备库和模拟器性能分析。
 
 [返回主题首页](README.md)

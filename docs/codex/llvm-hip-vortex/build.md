@@ -1,6 +1,6 @@
 # 构建准备：LLVM 编译器与 Vortex SimX
 
-更新日期：2026-11-19（Asia/Shanghai）。本页区分两个不同目录里的 build.sh，先按用途选择。
+更新日期为 2026-11-23（Asia/Shanghai）。本页汇总 LLVM、Vortex SDK/SimX 的构建和 T00 工程基线。
 
 | 你要构建什么 | 工作目录/脚本 | 输出 | 使用时点 |
 |---|---|---|---|
@@ -68,7 +68,7 @@ BUILD_DIR=/绝对路径/build INSTALL_DIR=/绝对路径/install ./build.sh --ins
 ../build/llvm/bin/llc --version
 ```
 
-后续你的 Vortex 扩展实现好后，可将这个 build 目录直接交给已有 SimX 验收脚本：
+检验编译器与参考 SDK 的设备编译链时，使用已有脚本并保存第一处诊断。
 
 ```bash
 cd /home/kaikai/vortex-word
@@ -111,4 +111,101 @@ LLVM 工具的 Release 构建类型与被测 kernel 的 -O 级别是两件事。
 
 该验证脚本还会复用参考版本的 LLD、打包器与设备静态库。即使 build.sh 构建出了新 LLD，也不能据此宣称验收已使用它。host 为 WSL x86_64 Linux，device 为 RV64 baremetal；分别记录工具路径、头文件/sysroot 与链接库，避免意外引入宿主库。
 
-完整设计与检查项见 [实现契约](architecture.md#implementation-contracts) 和 [验收矩阵](plan.md#implementation-review)。这些是后续任务要求，本次只重跑 L01 前端观察，未重新执行完整构建或五项 SimX smoke。
+完整构建、参考 SDK 的执行和自动 HIP 启动各有对应的验收记录。设备编译链检查脚本可用于 T04/T05 接入排查。遇到失败时保留第一条诊断和实际编译/链接工具的路径。[实现契约](architecture.md#implementation-contracts) · [验收矩阵](plan.md#implementation-review)
+
+
+### 一键编译所需的安装内容
+
+第 9 章交付时，安装目录需要包含支持 Vortex HIP 的 Clang、HIP 头文件、RV64 启动对象与设备库、设备链接及打包工具、x86_64 原生 HIP runtime 和 SDK/SimX 后端。编译器按安装布局查找编译依赖，host 程序运行时按系统或工具链约定找到动态库。验收同时检查默认安装和独立运行目录。[最终验收](chapters/05-hip-runtime/06-hip-end-to-end.md)
+
+<a id="engineering-baseline"></a>
+
+## 4. T00 工程基线
+
+在第 2 章修改编译器或第 4～5 章执行设备程序前，做相应的环境核对。第 1 章前端观察可以先用已有 Clang 跑起来。便于排查的证据依次覆盖版本、完整构建、标准 RV64、参考执行和 native ABI。[第 1 章](chapters/01-hip-frontend/README.md) · [T00 验收任务](tasks.md#阶段-t00构建与-abi-基线) · [记录模板](tasks.md#evidence-template)
+
+### 固定版本与配置
+
+在 WSL Ubuntu-22.04 的 Bash 中记录版本。保存编译器源码 HEAD、安装工具版本、SDK 配置和本地 diff。记录填在 `/home/kaikai/vortex-word/artifacts/tutorial/t00/evidence.md`。
+
+```bash
+cd /home/kaikai/vortex-word
+mkdir -p artifacts/tutorial/t00
+
+git -C llvm-project branch --show-current
+git -C llvm-project rev-parse HEAD
+git -C llvm-project status --short
+git -C vortex rev-parse HEAD
+tools/llvm-vortex/bin/clang --version
+```
+
+按第 1 节构建 LLVM 时，用 Bash 的 `set -o pipefail` 和 `./build.sh 2>&1 | tee ../artifacts/tutorial/t00/build.log` 保存构建日志。核对版本以及 AMDGPU、RISCV、NVPTX、X86 四个 target。再按第 1 节显式构建 FileCheck 等回归工具。
+
+### 用新 Clang 编译最小标准 RV64 函数
+
+```bash
+cd /home/kaikai/vortex-word
+cat > artifacts/tutorial/t00/add.c <<'EOF'
+int add(int a, int b) {
+  return a + b;
+}
+EOF
+
+build/llvm/bin/clang --target=riscv64-unknown-elf \
+  -march=rv64imfd -mabi=lp64d -O2 -S \
+  artifacts/tutorial/t00/add.c -o artifacts/tutorial/t00/add.s
+
+build/llvm/bin/clang --target=riscv64-unknown-elf \
+  -march=rv64imfd -mabi=lp64d -O2 -S -emit-llvm \
+  artifacts/tutorial/t00/add.c -o artifacts/tutorial/t00/add.ll
+```
+
+验收：生成 RISC-V 汇编及 IR，能解释参数/返回值和 IR 的 target triple/DataLayout。这里没有链接 libc、没有启动代码，也没有 Vortex 指令；它仅验证标准 RISC-V 编译路径。此处显式不声明 A/C；这与 SDK 参考 Makefile 的含 A 参数有区别，见 [配置说明](architecture.md#isa-config)。不要把这个 `.s` 或 `.o` 直接交给 SimX 当完整 kernel。
+
+### 复跑参考工具链的执行基线
+
+```bash
+cd /home/kaikai/vortex-word
+set -o pipefail
+bash scripts/run-smoke.sh 2>&1 | tee artifacts/tutorial/t00/reference-smoke.log
+```
+
+验收：native demo、native sgemm、OpenCL vecadd、现有 chipStar 路径的 HIP vecadd/sgemm 五项通过。逐项日志位于 `/home/kaikai/vortex-word/logs/latest-smoke`。这一步仍用参考工具链，不证明 LLVM 23 已支持 Vortex/HIP。
+
+如果参考基线失败，先修复配置或依赖，再开始后端任务；不要把失败写成“新 pass 有问题”。SimX 是在 host 上运行的 C++ 指令/时序模型；它的墙钟运行时间与模型周期都不能直接等同于 FPGA 实测性能。
+
+### 阅读 SDK 并写出 ABI 链路
+
+所有路径位于 `/home/kaikai/vortex-word/vortex` 下：
+
+| 顺序 | 文件 | 要回答的问题 |
+|---|---|---|
+| 1 | `tests/regression/demo/kernel.cpp`、`common.h` | kernel 输入是什么？二维线程坐标如何映射到数组？ |
+| 2 | `tests/regression/demo/main.cpp` | buffer 设备地址、module、kernel handle 和参数区如何准备？ |
+| 3 | `sw/kernel/include/vx_spawn2.h`、`vx_intrinsics.h` | kernel/uniform annotation 是什么？threadIdx 与 blockIdx 如何取得？ |
+| 4 | `sw/runtime/include/vortex2.h` | vx_launch_info_t 的 args_host/args_size、grid/block 和 kernel 字段是什么？ |
+| 5 | `sw/kernel/src/vx_start.S` | __vx_cta_entry 怎样建立状态并调用 kernel？ |
+| 6 | `sw/kernel/scripts/vxbin.py` | 如何发现 __vx_kentry_*？为什么 kernel_main 暴露成 main？ |
+| 7 | `tests/regression/common.mk` | target、ABI、startup、runtime、链接地址和打包命令是什么？ |
+
+再阅读参考编译器的 [RISCVVortexKEntry.cpp](https://github.com/vortexgpgpu/llvm/blob/f44a6bb2af4c62847585305bbdc760fbe0e3645f/llvm/lib/Target/RISCV/RISCVVortexKEntry.cpp)：区分 Clang 已能生成 annotation 与 Vortex pass 实际消费 annotation 的责任。
+
+在 evidence.md 中交付以下内容：
+
+1. 一条你自己画出的链路：host buffer → 设备地址 → 参数 blob → launch → CSR → a0 → kernel → 结果读回。
+2. demo 参数字段类型、偏移、总大小；解释三个 uint32_t 后为什么不能立刻放第一个 uint64_t。
+3. 用源码位置说明程序启动入口、kernel body、入口 alias 各是什么。
+4. 解释 `used`/`retain`、kernel annotation、uniform annotation 分别解决什么问题。
+5. 指出 threadIdx 与 block 维度的 uniformity 有何差别；说明为什么 lane 内分歧会改变后端工作量。
+6. 列出 `validate-compiler.sh` 中被测编译器负责什么、哪些组件仍复用参考版本。
+7. 用三句话区分现有 chipStar HIP 路径与你将实现的原生 HIP 路径。
+
+参考布局供核对：`num_tasks@0`、`task_size@4`、`dim_x@8`、`src0_addr@16`、`src1_addr@24`、`dst_addr@32`，总计 40 字节。需要解释原因，不能只抄这个数字。
+
+### 基线通过条件
+
+- LLVM 23 构建记录包含版本和四个 target。编译 `add.c` 得到来自新工具的 RV64 汇编和 IR。
+- 参考五项 smoke 有逐项命令与结果。遇到失败时从所用工具、配置和依赖排查。
+- 证据中写明参数布局、启动入口和 kernel 入口、七个源码问题的回答，以及各工具和库的实际来源。
+
+完成相应的 T00 小任务后，按阶段推进编译器和 runtime。历史环境验证保留原日期。[工程计划](plan.md#tutorial-route)

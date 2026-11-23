@@ -1,23 +1,151 @@
 # 2.5 节：生成可检查的静态 RV32 ELF
 
 ## 1. 这节课做什么
-- **功能目标**：生成可检查的静态 RV32 ELF。
-- **支持语法**：`静态 ELF32 生成与链接脚本`
-- **涉及方言**：RV32IMF 机器码
-- **阶段标记**：`S1-03`（所属章节：第 2 章：标量语法降级与单核 AOT 执行闭环）
-- **实现注意**：检查 PT_LOAD、ISA、入口和 ITCM 容量。链接脚本预留的取指填充也占空间。
 
-## 2. 核心代码实现
-已有设备构建脚本 `tools/die/build_firmware.py` 对每个 C kernel 生成 `.ll`、`.s` 和 `.elf`。运行在 Coral 上的 add/complex/Zvt 使用设备的 `device/start.S` 与 `device/link.ld`，控制核另用 RV32IM 与 `die/firmware/link.ld`。链接步骤使用固定 SDK 的 Clang/LLD、`-mabi=ilp32`、`-nostdlib`、`--no-relax` 和 map 输出。[实际构建函数](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/tools/die/build_firmware.py)
+把 2.4 的启动入口和 2.3 的 LLVM IR 接入 Triton 正常编译流水线。`triton.compile()` 返回的 `compiled.asm["elf"]` 是已经静态链接的 RV32 可执行文件。这节对应 `S1-03`。
 
-## 3. 解释说明与注释
-`device/link.ld` 的入口是 `_start`，ITCM 为 8 KiB，`.text` 使用 `FILL(0x13000000)` 填充至 256 字节边界。DATA 从 `0x10100` 开始，长度 `0x6f00`，保留参数及栈区。源码同时定义 RX 和 RW 的 `PT_LOAD`。已有自举镜像只走 ITCM 子集，Triton 的 `make_elf()` 接入时沿用相同地址及链接约定。[实际链接脚本](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/link.ld)
+## 2. 添加 `third_party/coral/backend/runtime/link.ld`
 
-## 4. 测试与验证代码
-```bash
-cd /home/compiler-1/work/coral/coralnpu
-sdk=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/install
-"$sdk/bin/llvm-readelf" -h -l experiments/multicore/tools/die/logs/firmware/zvt.elf
+沿用 Coral 核的局部地址。前 `256 B` DTCM 给 ABI 帧，`0x17000–0x18000` 留给栈。文本预取填充算入 ITCM 容量，填充值按字节顺序生成小端 RV32 NOP。保留 `.riscv.attributes`，便于检查目标 ISA。 [现有设备链接脚本](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/link.ld)
+
+```ld
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+MEMORY {
+  ITCM (rx) : ORIGIN = 0x00000000, LENGTH = 8K
+  DATA (rw) : ORIGIN = 0x00010100, LENGTH = 0x6f00
+}
+PHDRS {
+  text PT_LOAD FLAGS(5);
+  data PT_LOAD FLAGS(6);
+}
+SECTIONS {
+  .text : {
+    KEEP(*(.text.start))
+    *(.text .text.*)
+    FILL(0x13000000)
+    . = ALIGN(256);
+  } > ITCM :text
+  .data : {
+    *(.rodata .rodata.* .srodata .srodata.*)
+    *(.data .data.* .sdata .sdata.*)
+    . = ALIGN(4);
+  } > DATA :data
+  .bss (NOLOAD) : {
+    *(.bss .bss.* .sbss .sbss.*) *(COMMON)
+    . = ALIGN(4);
+  } > DATA :data
+  .riscv.attributes 0 : { KEEP(*(.riscv.attributes)) } :NONE
+  /DISCARD/ : { *(.comment .note.* .eh_frame) }
+}
 ```
 
-2026-11-20 核对已有镜像为 ELF32、EXEC、RISC-V，入口为 0，RX LOAD 的文件与内存大小均为 `0x100`。它来自现有 C/Zvt 构建。Triton 内核的同项检查需使用实际 `make_elf()` 产物。
+## 3. 改 `third_party/coral/backend/compiler.py`
+
+### A. 导入并声明工具路径
+
+在文件顶部的 import 区增加下面的四项，在 import 后加常量和 `_sdk_tool()`。以 1.1 的 LLVM 锁定版本为准，在命令里显式传入 `CORAL_LLVM_ROOT`。普通 clang 即使也能生成 RV32，在这里也需要由构建者核对 SDK 来源。
+
+```python
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+_RUNTIME = Path(__file__).resolve().parent / "runtime"
+_RUNTIME_FILES = ("start.S", "entry.c", "task_abi.h", "link.ld")
+_CORAL_TARGET = "--target=riscv32-unknown-elf"
+_CORAL_FLAGS = ("-march=rv32imf", "-mabi=ilp32", "-mno-relax")
+
+
+def _aot_opt():
+    level = os.environ.get("CORAL_AOT_OPT", "2")
+    if level not in ("0", "2"):
+        raise ValueError("CORAL_AOT_OPT must be 0 or 2")
+    return f"-O{level}"
+
+
+def _sdk_tool(name):
+    root = os.environ.get("CORAL_LLVM_ROOT")
+    if not root:
+        raise RuntimeError("set CORAL_LLVM_ROOT to the pinned Coral LLVM SDK")
+    tool = Path(root).resolve() / "bin" / name
+    if not tool.is_file() or not os.access(tool, os.X_OK):
+        raise RuntimeError(f"Coral LLVM tool unavailable: {tool}")
+    return tool
+```
+
+### B. 替换 `CoralBackend.hash()` 和 `make_elf()`
+
+`hash()` 把入口源码、链接脚本和工具标识纳入 Triton 缓存键，避免换了脚本却命中旧 ELF。`make_elf()` 直接处理 2.1 已经导出的文本 LLVM IR，三个对象用同一目标 ABI。默认用 O2 编译 kernel，2.8 会额外用 O0 复跑。链接保留 `_start`，未定义符号让链接失败。
+
+```python
+  def hash(self) -> str:
+    digest = hashlib.sha256(repr((self.target, _CORAL_TARGET, _CORAL_FLAGS, _aot_opt())).encode())
+    for name in _RUNTIME_FILES:
+      digest.update(name.encode())
+      digest.update(hashlib.sha256((_RUNTIME / name).read_bytes()).digest())
+    for name in ("clang", "ld.lld"):
+      tool = _sdk_tool(name)
+      stat = tool.stat()
+      digest.update(repr((str(tool), stat.st_size, stat.st_mtime_ns)).encode())
+    return digest.hexdigest()
+
+  @staticmethod
+  def make_elf(src, metadata, options):
+    name = metadata["name"]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+      raise ValueError(f"invalid Coral kernel symbol: {name!r}")
+
+    clang = str(_sdk_tool("clang"))
+    linker = str(_sdk_tool("ld.lld"))
+
+    def run(*command):
+      result = subprocess.run(command, capture_output=True, text=True)
+      if result.returncode:
+        raise RuntimeError(f"Coral ELF build failed for {name}:\n{result.stderr}")
+
+    with TemporaryDirectory(prefix="triton-coral-elf-") as directory:
+      work = Path(directory)
+      llir = work / "kernel.ll"
+      llir.write_text(src, encoding="utf-8")
+      target = (_CORAL_TARGET, *_CORAL_FLAGS)
+      kernel = work / "kernel.o"
+      start = work / "start.o"
+      entry = work / "entry.o"
+      elf = work / "kernel.elf"
+      run(clang, *target, _aot_opt(), "-c", str(llir), "-o", str(kernel))
+      run(clang, *target, "-c", str(_RUNTIME / "start.S"), "-o", str(start))
+      run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
+          f"-DCORAL_KERNEL={name}", "-c", str(_RUNTIME / "entry.c"),
+          "-o", str(entry))
+      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+          "-T", str(_RUNTIME / "link.ld"), str(start), str(entry), str(kernel),
+          "-o", str(elf))
+      return elf.read_bytes()
+```
+
+保持 `add_stages()` 的 `ttir → llir → elf` 顺序和 `self.binary_ext = "elf"`。本章从源码树加载 Coral backend。以后构建 wheel 时，已有的这四个 runtime 文件也要作为包资源一同安装。
+
+## 4. 在仓库根目录执行
+
+这一节只改 Python 和 AOT 资源。`.venv/bin/python` 启动新进程加载 Python 文件，里面再调用锁定的 SDK 去编译目标二进制。
+
+```bash
+export CORAL_LLVM_ROOT="$sdk"
+.venv/bin/python "$out/compile_scalar.py" "$out/compiled" --elf
+
+"$sdk/bin/llvm-readelf" -h -l -A -r "$out/compiled/copy.elf"
+"$sdk/bin/llvm-nm" -n "$out/compiled/copy.elf"
+"$sdk/bin/llvm-objdump" -d "$out/compiled/add7.elf"
+test -z "$("$sdk/bin/llvm-nm" -u "$out/compiled/copy.elf")"
+```
+
+## 5. 通过标准
+
+- 头是 `ELF32`、小端、`RISC-V`、`EXEC`。入口是 `0x0` 并与 `_start` 一致。`ilp32` 使用软浮点调用 ABI，`rv32imf` 表示允许的指令集。两者各自独立。
+- 代码 `PT_LOAD` 为 `R E`，位于 `0x00000000–0x00002000`。有静态数据时，`RW` 段位于 `0x00010100–0x00017000`。本章的标量 copy 通常只有 RX 加载段。
+- `_start`、`kernel_entry`、`scalar_copy` 在同一文件里。没有动态链接、未定义符号或保留重定位。`add7.elf` 能看到加常量的指令。
+- 临时把入口的调用符号改成缺失的符号后，重新编译应收到 `Coral ELF build failed` 和 LLD 的 undefined symbol 诊断。撤销该试验后继续 [2.6 AOT 镜像](06-aot-packager.md)。
+
+如出现 `ELF` 魔数断言，先检查 Python 实际加载的是哪一份 Coral backend，再确认 `make_elf()` 已替换且正在使用 2.3 新建的临时缓存。

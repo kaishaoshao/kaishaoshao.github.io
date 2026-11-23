@@ -264,7 +264,7 @@ CORAL_MODULE_DIR="$validation/python-module"
 export PATH="/home/compiler-1/work/riscv-llvm-musl-toolchain/.bootstrap/bin:$PATH"
 ```
 
-WSL 直接执行下面的构建命令。compiler-1 会使用上面指定的路径。
+WSL 从仓库根目录执行下面的命令。默认构建目录有 `scripts/build-coral.sh` 时，脚本会增量构建 C++ 扩展并同步到 Python 包。compiler-1 的自定义构建目录走下面的 `make` 分支。B 部分只改 Python，直接重新运行 Python 测试。
 
 ```bash
 set -e
@@ -279,9 +279,14 @@ examples="$docs/docs/codex/triton-coral/examples"
 out=$(mktemp -d /tmp/coral-empty-kernel-XXXXXX)
 export PATH="$sdk/bin:$PATH"
 
-make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
-install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
-mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
+if [[ -x ./scripts/build-coral.sh && "$build" == "$PWD/build/coral-llvm24" &&
+      "$module_dir" == "$build/python-module" ]]; then
+  ./scripts/build-coral.sh
+else
+  make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
+  install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
+  mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
+fi
 
 .venv/bin/python "$examples/dump_ttir.py" --stage S1 --case S1.empty.frontend \
   --backend-options --output "$out/frontend"

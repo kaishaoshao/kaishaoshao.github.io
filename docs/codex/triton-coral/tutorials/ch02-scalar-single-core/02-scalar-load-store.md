@@ -113,9 +113,14 @@ export PATH="$sdk/bin:$PATH"
 export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
 export TRITON_CACHE_DIR="$out/cache" TRITON_STORE_BINARY_ONLY=0
 
-make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
-install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
-mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
+if [[ -x ./scripts/build-coral.sh && "$build" == "$PWD/build/coral-llvm24" &&
+      "$module_dir" == "$build/python-module" ]]; then
+  ./scripts/build-coral.sh
+else
+  make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
+  install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
+  mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
+fi
 ```
 
 继续在同一个 shell 中执行。正例用现有的 `scalar_copy`，前一节的 `empty_kernel` 也重跑。两个负例只在临时脚本中定义，用运行时 `i1` mask 验证 load 和 store 各自会失败。
@@ -214,7 +219,7 @@ define void @scalar_copy(ptr %0, ptr %1) {
 }
 ```
 
-- 动态 mask 负例分别在 `tt.load`、`tt.store` 报未合法化。`empty_kernel` 的上节回归通过。
+- 本节完成时，动态 mask 负例分别在 `tt.load`、`tt.store` 报未合法化，`empty_kernel` 的上节回归通过。请在增加 2.4 的二指针入口约束前跑完这项负例，否则带第三个参数的测试会先在 `tt.func` 报签名不符合要求。
 - `scalar_copy.o` 是 SDK `llc` 生成的 ELF32 RISC-V 可重定位对象。静态链接和 core0 写回验收见 2.5–2.8。
 
 2026-11-20 在 WSL 隔离构建中验证了以上检查。当前 SDK 对 `align 1` 生成四条 `lbu`、四条 `sb` 和 `ret`。

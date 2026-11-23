@@ -152,4 +152,4 @@ printf 'Reports: %s/O2/summary.json %s/O0/summary.json\n' "$out" "$out"
 
 2026-11-23 在 WSL 的隔离目录按本章源码构建 Triton 插件，用锁定的 LLVM 24 生成 O0 和 O2 的 ELF。随后在 `compiler-1` 复用 `coralnpu` 的 `f9ab975c` VME RTL 模型，构建本章只读检查模式并运行控制固件。两组优化级别的五个用例均通过。`S1.reload` 的启动次数依次为 1、2、3。`S1.bad-abi` 的启动次数、核掩码和完成字均为零。
 
-通过后进入 [3.1 首个 block lowering](../ch03-block-mask/01-vector-add-loop.md)，继续使用本章的静态链接与单核回归。
+通过后进入 [3.0 v2 运行时参数与逻辑坐标](../ch03-block-mask/00-abi-v2-program-context.md)，继续使用本章的静态链接与单核回归。

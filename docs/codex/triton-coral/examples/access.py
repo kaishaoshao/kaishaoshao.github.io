@@ -2,6 +2,8 @@
 
 import itertools
 
+from suite import stage_reached
+
 DTYPE_BYTES = {"i8": 1, "bf16": 2, "i32": 4, "f32": 4}
 
 
@@ -77,18 +79,20 @@ def all_programs(step):
 
 
 def select_cases(all_cases, stage, *, cumulative=False, ids=(), include_optional=False, validated=()):
-    """Validated optional capabilities become mandatory regressions, including the G5 side track."""
+    """Select cases by the tutorial route and keep earlier validated capabilities in regression."""
     known = {c.get("capability") for c in all_cases if c.get("optional")}
     if not set(validated) <= known:
         raise ValueError("unknown validated capability")
     selected = []
     for case in all_cases:
-        normal_stage = int(case["stage"][1:]) <= int(stage[1:]) if cumulative else case["stage"] == stage
+        normal_stage = stage_reached(stage, case["stage"]) if cumulative else case["stage"] == stage
         side_track = (cumulative and case.get("capability") in validated and
-                      int(case.get("requires_stage", case["stage"])[1:]) <= int(stage[1:]))
+                      stage_reached(stage, case.get("requires_stage", case["stage"])))
         if not (normal_stage or side_track) or (ids and case["id"] not in ids):
             continue
-        if case.get("optional") and not (include_optional or ids or case.get("capability") in validated):
+        mandatory = case.get("required_from")
+        required_here = mandatory and stage_reached(stage, mandatory)
+        if case.get("optional") and not (required_here or include_optional or ids or case.get("capability") in validated):
             continue
         selected.append(case)
     if not selected or not set(ids) <= {c["id"] for c in selected}:

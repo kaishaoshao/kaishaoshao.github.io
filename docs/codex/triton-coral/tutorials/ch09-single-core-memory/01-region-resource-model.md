@@ -1,11 +1,13 @@
-# 8.1 节：定义存储区域、权限、owner 及容量
+# 9.1 节：定义存储区域、权限、owner 及容量
 
 ## 1. 这节课做什么
 - **功能目标**：定义存储区域、权限、owner 及容量。
 - **支持语法**：`HBF, 3D DRAM, SRAM, DTCM 存储建模`
 - **涉及方言**：coral_mem 资源模型
-- **阶段标记**：`S7-01`（所属章节：第 8 章：分层存储架构与显式 DMA（coral_mem））
+- **阶段标记**：`S7-01`（所属章节：第 9 章：单核多级存储与显式 DMA（coral_mem））
 - **实现注意**：HBF 对计算平面只读，3D DRAM 承担存储，DTCM 归对应核。地址窗口与物理容量分别记录。
+
+先通过 [ch08 单核语法验收](../ch08-single-core-coverage/02-single-core-acceptance.md)。ch09 的执行只使用 core0。后续四核路径见 [11.1](../ch11-multicore-memory/01-multicore-recovery.md)。
 
 ## 2. 核心代码实现
 已有 RTL 在 `coralnpu@f9ab975c`。地址许可由 `Storage.scala::StorageMap` 和 `TieredMemoryFabric` 实现，CPU 配置常量与设备入口在 `firmware/platform.h`。下面是当前实现使用的系统地址窗口。[存储 RTL](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/Storage.scala) · [固件地址定义](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/platform.h)

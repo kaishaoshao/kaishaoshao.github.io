@@ -1,0 +1,29 @@
+# 7.4 节：验收 core0 矩阵、尾块与指令状态
+
+## 1. 目标
+
+`S8-04` 在 core0 完成 INT8→INT32 矩阵的数值、资源和真实指令验收。A/B/C 位于共享 SRAM，DTCM 或寄存器用于本地打包和累加。初版采用 M/N 独立输出 tile，K 在同一 program 内累加。
+
+## 2. 实现顺序
+
+1. 校验正常 `min_dot_size` 路径的 TTIR。用同一份源码的逐元素宽位参考比较合法矩阵输出与写回范围。
+2. 在编译及装载记录里核对 ITCM 文本、栈、参数区及 DTCM scratch。尾块允许依法补零，C 的 padding 和保护区保持初值。
+3. 先跑固定对齐块和尾块，再在同一次模拟器或设备会话顺序提交 `reduce_sum(37) → matmul_i8 → reduce_sum(19)`。记录各步 `session_id`、递增的 `submission_seq`、实际执行区间及 RVV/Zvt 事件，核对切换后的向量和矩阵状态。
+
+## 3. 运行与验收
+
+```bash
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S8 \
+  --case S8.dot.16x16x32.mask1 --case S8.dot.17x19x35.mask1 \
+  --case S8.dot.16x16x32.mask1.jit --case S8.dot.17x19x35.mask1.jit --case S8.state-reload --case S8.state-reload.jit \
+  --case S8.reject-v2 --case S8.bad-tile --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/s8-matrix"
+```
+
+| 用例 | 重点 |
+| --- | --- |
+| `16×16×32` 与 `17×19×35` | 形状、stride、尾块、写回和真实 Zvt 轨迹，结果对照独立参考。 |
+| `S8.state-reload` | 先后两次归约使用不同长度，逐步核对 RVV、Zvt、RVV 及同会话身份。 |
+| `S8.reject-v2` | 六个运行时标量超出 ABI v2 槽位，启动前报容量错误。 |
+| `S8.bad-tile` | `BK=16` 违反本目标的 INT8 tile 下界，编译阶段报形状错误。 |
+
+单核结果接到 [ch08 累计验收](../ch08-single-core-coverage/02-single-core-acceptance.md)。后续共享 SRAM 多核和四核分层章沿用同一个矩阵 kernel。

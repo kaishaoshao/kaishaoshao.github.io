@@ -1,8 +1,8 @@
 # Triton Coral 开发教程与实施计划
 
-更新日期 2026-11-19（Asia/Shanghai）。
+更新日期 2026-11-23（Asia/Shanghai）。
 
-**后端骨架已搭建。接下来让 `scalar_copy` 从 Triton 源码生成真实 RV32 ELF，在 core0 上写回 −37。** 先复跑 S0 的前端检查，再进入单核闭环。当前 `make_llir` 返回 TTIR 文本，`make_elf` 返回占位 `bytes`，这是骨架的验证边界。
+**后端骨架已搭建。接下来让 `scalar_copy` 从 Triton 源码生成真实 RV32 ELF，在 core0 上写回 −37。** 先复跑 S0 的前端检查，再进入单核闭环。ch02 的参考实现已在 RTL 验证，工程实现从当前工作树状态继续。
 
 已搭好环境可直接跳到[第一次运行](#第一次运行)。全书路线图与章节目录请参考[教程全景总览](tutorial.md)。需要复核插件发现、构建和 C++ 注册时读[第 1 章：验证骨架](tutorials/ch01-skeleton/01-toolchain-discovery.md)。开始实现代码生成时读[第 2 章：标量单核闭环](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)。完整的阶段、任务和依赖另存于 [plan.json](plan.json) 与 [tasks.xlsx](tasks.xlsx)。
 
@@ -88,26 +88,29 @@ triton-coral/
 
 ## 大阶段目标
 
+**教学顺序**  `S0` → `S1` → `S2` → `S3` → `S4` → `S5` → `S8` → `S9` → `S7` → `S6` → `S10`。任务和用例 ID 保留，ID 的数字前缀不代表当前章节位置。S7 先完成单核分层课，S6 再学习共享 SRAM 多核。S6 的调度技术前置是 G9。G10 同时依赖 G7 和 G6。
+
 | 阶段 | 先实现什么 | 任务 | 验收出口 | 通过标准 |
 | --- | --- | --- | --- | --- |
 | S0 | 骨架基线与前端核验 | S0-01～S0-03 | G0 | 固定构建可发现 Coral，正式选项可生成拷贝及加法 TTIR，未知目标有诊断。 |
 | S1 | 标量语法与 AOT 执行 | S1-01～S1-06 | G1 | 标量 load/store、INT32 算术与 constexpr 由真实源码生成 ELF，在 core0 执行正确。 |
-| S2 | block、mask 与选择 | S2-01～S2-04 | G2 | 三指针标准向量加法、arange、广播、where、constexpr 分支、mask 和顺序 grid 正确。 |
+| S2 | Block、mask 与 core0 逻辑 Grid | S2-00～S2-04 | G2 | ABI v2 支持动态 N，core0 一至三维 Grid 不重不漏，block、mask、尾块与原地路径正确。 |
 | S3 | JIT 与特化调用 | S3-01～S3-04 | G3 | 标准 JIT/缓存和设备 buffer 正确；v3 六运行参数 AOT/JIT 通过，v2 超容量明确拒绝。 |
 | S4 | 二维访存与循环 / TTS-Linalg | S4-01～S4-06 | G4 | 二维 stride、广播、reshape/transpose、运行时 for/while/if 在结构化主线执行正确。 |
 | S5 | 整数归约、扫描与 RVV | S5-01～S5-03 | G5 | sum/max 产生实际执行的 RVV 指令。argmax 并列与整数前缀扫描算对。 |
-| S6 | 多维 grid 与多核 | S6-01～S6-04 | G6 | program_id/num_programs 覆盖 1/2/4 核二维 grid 及四核三维 grid。 |
-| S7 | 同一语法的分层存储 | S7-01～S7-05 | G7 | 同一 block 源码经显式 HBF/DRAM/DTCM 搬运在单核及多核正确执行。 |
-| S8 | dot 语法与 Zvt | S8-01～S8-04 | G8 | 合法 INT8 dot 源码完成形状契约、矩阵 lowering、tile 方言和真实 Zvt 执行。 |
-| S9 | 类型扩展与执行优化 | S9-01～S9-03 | G9 | 可选语法按能力独立验收，重叠版本保持结果正确，性能报告记录实际周期。 |
+| S8 | 单核 dot 与 Zvt | S8-01～S8-04 | G8 | INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。 |
+| S9 | 单核语法补齐与验收 | S9-03、S9-04 | G9 | 约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。 |
+| S7 | core0 多级存储与 DMA | S7-01～S7-04 | G7 | 同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。 |
+| S6 | 共享 SRAM 多核调度 | S6-01～S6-04 | G6 | 复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。 |
+| S10 | 多核分层与执行优化 | S7-05、S9-01～S9-02 | G10 | 四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。 |
 
 ## 逐阶段教程
 
 第一批逐步推进。**S0-03** 只补正式前端选项；**S1-01a** 先按组件目录构建并测试原生 pass，再接已有 `make_llir()`，通过 `triton.compile()` 验证 RV32 LLVM IR 和 `tt.load` 负例。下一批在同一 pass 增加标量访存与整数加法。 [空 kernel Pass 实现](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)
 
-每课先跑一个代表用例，再实现该阶段需要的转换。能从源码生成的合法 IR 用 lit/FileCheck 核对。非法 IR、ABI 及运行时状态用 verifier 或断言。单核先打通 AOT，S3 加入标准 `kernel[grid](...)`，以后保留 AOT/JIT 两条回归。
+每课先跑一个代表用例，再实现该阶段需要的转换。从 S2 开始按[覆盖表](#单核语法与指令覆盖表)记录各语法组合的进度。能从源码生成的合法 IR 用 lit/FileCheck 核对。非法 IR、ABI 及运行时状态用 verifier 或断言。单核先打通 AOT，S3 加入标准 `kernel[grid](...)`，以后保留 AOT/JIT 两条回归。
 
-下表中的源码检查用于观察 IR，主机自检用于验证参考实现和证据校验器。设备及诊断用例通过实际适配器运行，命令见[实现后怎么验收](#实现后怎么验收)。标为**待补**的测试应随对应 pass、固件或运行时一同实现。上游小步骤的设备复测要等所需执行路径接通。运行用例时按其所属阶段选择 `--stage`，例如 `S1.copy.jit` 属于 S3。
+下表中的源码检查用于观察 IR，主机自检用于验证参考实现和证据校验器。设备及诊断用例通过实际适配器运行，命令见[实现后怎么验收](#实现后怎么验收)。标为**待补**的测试应随对应 pass、固件或运行时一同实现。上游小步骤的设备复测要等所需执行路径接通。运行用例时按其当前所属阶段选择 `--stage`。例如 `S1.copy.jit` 属于 S3，`S7.tiers.mask15.jit`、`S8.dot.17x19x35.mask15.jit` 和 `S9.overlap.jit` 属于 S10。
 
 ### S0 骨架基线与前端核验
 
@@ -156,27 +159,28 @@ triton-coral/
 
 **G1 验收**  core0 拷贝 −37。不同常量、INT32_MAX 回绕和同会话换代码都通过。非法 ABI 在启动前被拒绝。
 
-### S2 block、mask 与选择
+### S2 Block、mask 与 core0 逻辑 Grid
 
-**本阶段目标**  在单核 AOT 上支持向量加法、张量选择与 mask。G2 验证 BLOCK=16 的尾块、全假 mask、原地更新以及顺序 grid。
+**本阶段目标**  先接通 v2 的运行时 N 和逻辑坐标，再在 core0 实现 block、选择、mask 和一至三维顺序 Grid。
 
-37 个元素，BLOCK=16，三个 program。看两次 load 和一次 store 是否引用同一个 mask。最后一个 program 只有索引 32～36 有效。 [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s2_block.py)
+`N=17`、`BLOCK=16`。先检查运行时 N、逻辑坐标和 mask 的 TTIR，随后验证 core0 顺序执行，第二个 program 只访问索引 16。三指针向量加法和二/三维坐标见 3.1、3.3。 [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s2_block.py)
 
 **动手入口**  生成源码 TTIR。
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S2 --case S2.vector-add \
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S2 --case S2.abi-grid-tail \
   --output "$CORAL_TEST_OUT/s2-lesson"
 ```
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
+| S2-00 | 建立 ABI v2 的运行时 i32 参数与逻辑 program 字段。 | `S2.abi-grid-tail` 先核对 TTIR，再按第 1.2 节校验 v2 帧字节。设备数值在 S2-02 后验证。 | N 每次调用绑定，BLOCK/DELTA 保持 constexpr。只使用 core0。 |
 | S2-01 | 将规则 block、算术与选择降低成有界循环。 | 源码 `S2.vector-add` 用 `VECADD` 检查两个 load 和一个 store 共用 mask。`S2.constexpr.0` 与 `S2.constexpr.1` 随 G2 对照。 | 保留整个逻辑 block 的访存依赖。先保证语义，再决定循环能否融合或展开。 |
-| S2-02 | 只访问有效 lane，并正确实现显式 `other`。 | 设备 `S2.mask.n0.b16`、`S2.mask.n37.b16`、`S2.other`。主机 `test_mask_rejects_read_or_write_in_padding`。 | mask 为假的 lane 必须跳过真实访存。`other` 只决定 load 的结果。 |
-| S2-03 | 让 core0 顺序执行一个以上逻辑 program。 | 设备 `S2.vector-add` 检查三次 launch 及输出。最后一个 program 只处理 32–36。 | 核号始终是 core0，program ID 仍须变化。参数复用要等上一个 program 完成。 |
+| S2-02 | 只访问有效 lane，并正确实现显式 `other`。 | 设备 `S2.mask.n0.b16`、`S2.mask.n37.b16`、`S2.other`。主机 `test_mask_rejects_read_or_write_in_padding`。 `S2.abi-grid-tail` 核对最后一个 program 只访问第 16 项。 | mask 为假的 lane 必须跳过真实访存。`other` 只决定 load 的结果。 |
+| S2-03 | 在 core0 验收一到三维逻辑 Grid。 | `S2.abi-grid-tail` 的两个 program、`S2.grid.2d` 的 65 次与 `S2.grid.3d` 的 75 次。检查最后下标 74、结果 5442。 | 区分逻辑坐标、各轴长度和物理核号；复用帧前确认上一提交结束。 |
 | S2-04 | 覆盖长度、布局别名和 BLOCK 的正负边界。 | 累计 S0–S2。重点查 `S2.inplace`、`S2.bad-block` 及至少一组 BLOCK=64 尾块。 | N=0 的全假 mask 用例仍启动一个 program。零 grid 的处理在 S3 验证。 |
 
-**G2 验收**  尾块只访问五个有效元素。`S2.other` 保持补充值，`S2.bad-block` 拒绝非法 BLOCK。N=0 全假 mask 仍有一个 program。
+**G2 验收**  ABI v2 支持动态 N，core0 一至三维 Grid 不重不漏，block、mask、尾块与原地路径正确。
 
 ### S3 JIT 与特化调用
 
@@ -245,33 +249,53 @@ triton-coral/
 
 **G5 验收**  sum/max 跨 VLEN 正确、尾块合法并有 RVV 轨迹。argmax 并列选左侧，扫描每一个有效前缀都正确。
 
-### S6 多维 grid 与多核
+### S8 单核 dot 与 Zvt
 
-**本阶段目标**  把逻辑 grid 分派给可用核。G6 用同一份 kernel 覆盖 1/2/4 核二维执行，以及四核上的 75 个三维 program。
+**本阶段目标**  用标准 Triton INT8 tl.dot 在 core0 验证对齐块、尾块和 Zvt。矩阵数据走共享 SRAM 与本地暂存。
 
-跟踪 3×5×5 网格最后一个逻辑 program。坐标 `(2,4,4)` 写入下标 74，期望值 5442。 [Kernel](examples/kernels/s6_grid.py) · [用例和参考](examples/stage_cases/s6_grid.py)
+观察标准 INT8 `tt.dot`。对照前端 16×16×32 tile、设备 K 子块和运行时 M/N/K。尾块用独立宽位参考，G8 再验证设备 Zvt 与相同会话的 RVV/Zvt 换镜像。 [第 7 章](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) [Kernel](examples/kernels/s8_dot.py) · [用例和参考](examples/stage_cases/s8_dot.py)
 
-**动手入口**  生成源码 TTIR。
+**动手入口**  用教程 dot 下界预览 TTIR。正式验收使用后端实际选项。
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S6 --case S6.grid.3d \
-  --output "$CORAL_TEST_OUT/s6-lesson"
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S8 --case S8.dot.16x16x32.mask1 --tutorial-dot-contract \
+  --output "$CORAL_TEST_OUT/s8-lesson"
 ```
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
-| S6-01 | 参数化核数及有效核掩码。 | 设备 `S6.grid.5x13.mask1`、`S6.grid.5x13.mask3`、`S6.grid.5x13.mask15`。待补零掩码与不可用核配置负例。 | 物理容量来自实际 TargetSpec。运行掩码选择可用核的子集。 |
-| S6-02 | 定义可验证的 coral_rt 启动与依赖计划。 | 待补计划 verifier，覆盖越界核、错误 owner、无效引用和环。主机 trace 可先检查错核或漏 launch。 | 在控制层管理任务与事件，保留逻辑 grid 坐标和依赖顺序。 |
-| S6-03 | 接通有界队列、核内隔离及回收。 | 设备 `S6.grid.5x13.mask15` 有 65 个 program。核对队列槽位循环复用和完成关联。 | 每核参数、scratch、ELF 身份和提交序号独立。等待完成后才回收。 |
-| S6-04 | 验证多核调度保持 Triton program 语义。 | 累计 S0–S6。`S6.grid.3d.jit` 核对全部 75 个结果，坐标 `(2,4,4)` 对应下标 74、结果 5442。 | 在整个轨迹检查唯一执行和正确坐标。继续保持一个 program 由一个核完整执行。 |
+| S8-01 | 提供 Coral 真实 dot 形状和类型契约。 | `S8.dot.16x16x32.mask1` 用 `--backend-options` 生成 TTIR，检查 `DOT`。`S8.reject-v2` 验证容量诊断。 `S8.bad-tile` 检查不满足下界的 tile。 | 源码 tile、硬件 K 子块和运行时 M/N/K 分开。正式验收移除教程下界覆盖。 |
+| S8-02 | 为合法矩阵建立可验证的 tile 表示。 | 待补 tile verifier 正负例，覆盖形状、布局、累加类型和状态活跃区间。17×19×35 用例随 S8-04 核对尾块。 | 第一版让 layout、pack 和尾块策略显式可检查。tail 需要合法补零与受控写回。 |
+| S8-03 | 按固定 SDK 生成可执行的 Zvt 指令。 | 待补目标代码的汇编/反汇编回归。`S8.dot.16x16x32.mask1` 接通后检查实际 Zvt 轨迹。 | 核对 mstatus 使能及矩阵配置状态。矩阵活跃区间内要保护 mtype/altfmt，注意 vsetvli 的影响。 |
+| S8-04 | 验收 core0 的矩阵结果、尾块和指令状态。 | `S8.dot.16x16x32.mask1`、`S8.dot.17x19x35.mask1.jit`、`S8.state-reload.jit`、`S8.reject-v2`。 | A/B/C 用共享 SRAM。核对栈与 DTCM 打包预算、唯一写回、同会话顺序和各步真实指令。 |
 
-**G6 验收**  75 个三维 program 在四核上均执行一次。二维用例覆盖 1/2/4 核，输出与逻辑坐标对应。
+**G8 验收**  INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。
 
-### S7 同一语法的分层存储
+### S9 单核语法补齐与验收
 
-**本阶段目标**  给同一 kernel 加入显式 HBF、3D DRAM 与 DTCM 布局、搬运和回写。G7 从一核扩展到四核，检查依赖、可见完成和故障恢复。
+**本阶段目标**  补齐约定的单核语法和类型，并用 G9 检查实际执行、边界和能力登记。S9-03 可在 G5 后独立开发。
 
-沿用 `block_add`。从请求中找出 HBF 输入、3D DRAM 工作区和各核 DTCM，理解输出回到 DRAM 的原因。 [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s7_storage.py)
+从 FP32 加法的源码出发，逐项覆盖类型、数值和间接访存。每个条目登记合法组合、AOT/JIT 实现路径及测试。G9 的累计命令覆盖全部基础扩展及单核矩阵。 [第 8 章](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) [Kernel](examples/kernels/s9_extended.py) · [用例和参考](examples/stage_cases/s9_extended.py)
+
+**动手入口**  生成源码 TTIR。
+
+```bash
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S9 --case S9.fp32 \
+  --output "$CORAL_TEST_OUT/s9-lesson"
+```
+
+| 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
+| --- | --- | --- | --- |
+| S9-03 | 逐项补齐单核类型、非规则访存、排序与原子。 | `S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add` 及 JIT 镜像。 | 逐操作登记精度与软件/原生路径。未补齐的组合按覆盖表阻塞承诺或给出诊断。 |
+| S9-04 | 按覆盖表完成单核累计验收。 | 用累计 S9 选择器验证所有已列单核用例；另核对覆盖表中的待补边界、资源和不支持项诊断。 | 用标准源码及设备证据核销，每个目标和模式分别登记。此门禁通过后再开始多核。 |
+
+**G9 验收**  约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。
+
+### S7 core0 多级存储与 DMA
+
+**本阶段目标**  让 core0 用同一个 kernel 走通显式存储分层。检查 DMA 可达性、数据版本、尾部与错误恢复。
+
+沿用 `block_add`。从请求中找 HBF 输入、3D DRAM 工作区和 core0 DTCM，跟踪生产者可见完成和写回。单核调度按顺序推进。 [第 9 章](tutorials/ch09-single-core-memory/01-region-resource-model.md) [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s7_storage.py)
 
 **动手入口**  准备执行请求。
 
@@ -284,58 +308,57 @@ triton-coral/
 | --- | --- | --- | --- |
 | S7-01 | 定义存储区域、权限、owner 及容量。 | 设备诊断 `S7.hbf-write`、`S7.owner`。待补超区域容量、地址窗口及不可达路径的 verifier 负例。 | HBF 对计算平面只读，3D DRAM 承担存储，DTCM 归对应核。地址窗口与物理容量分别记录。 |
 | S7-02 | 从 mask 与 stride 求出合法 tile 和 DMA 段。 | `S7.tiers.mask1` 的 257 元素尾块。主机 `test_mask_rejects_read_or_write_in_padding`、`test_rejects_missing_version_wrong_owner_and_alignment`。 | 物理搬运可覆盖已分配且合法的 padding，逻辑访存仍要满足 mask。拆分非连续段。 |
-| S7-03 | 把 copy、launch、wait 和回写串成有序计划。 | 主机 `test_legal_dma_chain`、`test_rejects_input_dma_after_kernel`、`test_rejects_output_dma_before_kernel`。设备轨迹随 S7-04 接入。 | 消费者等待生产者可见完成。每次搬入和回写都要关联实际 buffer 版本。 |
-| S7-04 | 先让一核完整搬入、计算并写回。 | 设备 `S7.tiers.mask1`、`S7.tiers.mask1.jit`。核对 HBF→DRAM→DTCM→DRAM 路径、保护区和数值。 | 先用单缓冲。等待写回结束后再读输出或回收暂存区。 |
-| S7-05 | 在四核分层执行后验证错误与恢复。 | 累计 S0–S7。`S7.tiers.mask15.jit` 对照一核。`S7.dma-mid` 验证部分失败、停止、句柄失效与重启。 | 当前保持单 DMA 通道和同核互斥。部分输出留证，确认停止后再复用。 |
+| S7-03 | 把 copy、launch、wait 和回写串成有序计划。 | 主机 `test_legal_dma_chain`、`test_rejects_input_dma_after_kernel`、`test_rejects_output_dma_before_kernel`。设备轨迹随 S7-04 接入。 | 单核控制侧按顺序推进；记录生产者可见完成和 buffer generation。 |
+| S7-04 | 先让一核完整搬入、计算并写回。 | 设备 `S7.tiers.mask1`、`S7.tiers.mask1.jit`。核对 HBF→DRAM→DTCM→DRAM 路径、保护区和数值。 `S7.dma-mid` 要求部分失败、停止、旧句柄失效与重启。 | 先用单缓冲。等待写回结束后再读输出或回收暂存区。 |
 
-**G7 验收**  分层配置下 257 个元素正确，轨迹中有计算消费的副本和写回。部分失败后能停止、使句柄失效并重启。
+**G7 验收**  同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。
 
-### S8 dot 语法与 Zvt
+### S6 共享 SRAM 多核调度
 
-**本阶段目标**  G5 后可并行开发标准 Triton INT8 `tl.dot` 的前端和 Zvt 降低。完整 G8 依赖 G7 的分层执行，要求 v3 参数、对齐和尾块矩阵的正确结果以及真实指令证据。
+**本阶段目标**  沿用单核语义，在共享 SRAM 上验证物理分派、事件、隔离和回收。
 
-用提议的 INT8 下界观察 `tt.dot`。对照前端 16×16×32 tile 和设备的 K 子块，分开考虑尾块补零与累加类型。 [Kernel](examples/kernels/s8_dot.py) · [用例和参考](examples/stage_cases/s8_dot.py)
+复用 S2 的逻辑 Grid 和 S8 的矩阵。用共享 SRAM 测同一问题在 1/2/4 核上的一致性，新增物理 placement、事件和故障隔离。在三维例中，逻辑坐标 `(2,4,4)` 写下标 74、期望 5442。 [第 10 章](tutorials/ch10-multicore-rt/01-core-mask.md) [Kernel](examples/kernels/s6_grid.py) · [用例和参考](examples/stage_cases/s6_grid.py)
 
-**动手入口**  用教程 dot 下界生成 TTIR。
+**动手入口**  生成源码 TTIR。
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S8 --case S8.dot.16x16x32.mask1 --tutorial-dot-contract \
-  --output "$CORAL_TEST_OUT/s8-lesson"
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S6 --case S6.grid.3d \
+  --output "$CORAL_TEST_OUT/s6-lesson"
 ```
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
-| S8-01 | 提供 Coral 真实 dot 形状和类型契约。 | `S8.dot.16x16x32.mask1` 用 `--backend-options` 生成 TTIR，检查 `DOT`。`S8.reject-v2` 验证容量诊断。 | 源码 tile、硬件 K 子块和运行时 M/N/K 分开。正式验收移除教程下界覆盖。 |
-| S8-02 | 为合法矩阵建立可验证的 tile 表示。 | 待补 tile verifier 正负例，覆盖形状、布局、累加类型和状态活跃区间。17×19×35 用例随 S8-04 核对尾块。 | 第一版让 layout、pack 和尾块策略显式可检查。tail 需要合法补零与受控写回。 |
-| S8-03 | 按固定 SDK 生成可执行的 Zvt 指令。 | 待补目标代码的汇编/反汇编回归。`S8.dot.16x16x32.mask1` 接通后检查实际 Zvt 轨迹。 | 核对 mstatus 使能及矩阵配置状态。矩阵活跃区间内要保护 mtype/altfmt，注意 vsetvli 的影响。 |
-| S8-04 | 核对矩阵结果、尾块和多核写回。 | 累计 S0–S8。重点测 `S8.dot.17x19x35.mask1`、`S8.dot.17x19x35.mask15.jit` 和 `S8.reject-v2`。 | 先按 M/N 分块，每个输出 tile 有唯一写入者。完整报告里保留 padding、pack/transpose 和指令轨迹。 |
+| S6-01 | 参数化核数及有效核掩码。 | 设备 `S6.grid.5x13.mask1`、`S6.grid.5x13.mask3`、`S6.grid.5x13.mask15`。待补零掩码与不可用核配置负例。 | G9 是进入物理多核的技术前置。沿用 S2 的逻辑 Grid 语义，物理容量由 TargetSpec 给出。 |
+| S6-02 | 定义可验证的 coral_rt 启动与依赖计划。 | 待补计划 verifier，覆盖越界核、错误 owner、无效引用和环。主机 trace 可先检查错核或漏 launch。 | 在控制层管理任务与事件，保留逻辑 grid 坐标和依赖顺序。 |
+| S6-03 | 接通有界队列、核内隔离及回收。 | 设备 `S6.grid.5x13.mask15` 有 65 个 program。核对队列槽位循环复用和完成关联。 | 每核参数、scratch、ELF 身份和提交序号独立。等待完成后才回收。 |
+| S6-04 | 对比 core0 与共享 SRAM 多核执行。 | `S6.grid.3d.jit` 验证 75 个 program；`S6.dot.shared.mask15.jit` 与单核矩阵比较。 | 每个 program 和输出 tile 唯一分派；跨核原子竞争、内存序和进展须有独立并发用例。 |
 
-**G8 验收**  真实 AOT/JIT 的结果与独立 INT32 参考一致，同时验证 padding、Zvt 指令、矩阵状态和 v3 参数。
+**G6 验收**  复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。
 
-### S9 类型扩展与执行优化
+### S10 多核分层与执行优化
 
-**本阶段目标**  性能线从 G7 的分层执行开始，先测基线再试重叠。语法可在 G5 后按能力独立扩展，原子入门用例从 G6 后纳入累计回归。
+**本阶段目标**  组合 G7 单核分层与 G6 多核调度。先验收四核分层正确性，再记录单缓冲基线和重叠证据。
 
-同一 kernel 用单缓冲和双缓冲比较。检查 `buffer_policy` 和 `compare_single_buffer`，明确每份输入和输出的生存期。 [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s9_extended.py)
+先做四核分层 block 和矩阵，再对照同一输入的单/双缓冲。沿用单核 DMA 和多核调度约定，保持当前单通道和同核互斥。 [第 11 章](tutorials/ch11-multicore-memory/01-multicore-recovery.md) [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s10_tiered.py)
 
 **动手入口**  准备执行请求。
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S9 --case S9.overlap.jit --emit-only \
-  --output "$CORAL_TEST_OUT/s9-lesson"
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S10 --case S9.overlap.jit --emit-only \
+  --output "$CORAL_TEST_OUT/s10-lesson"
 ```
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
-| S9-01 | 建立可解释的单缓冲性能基线。 | 以 `S7.tiers.mask15.jit` 校验输入与输出。保存编译、装载、执行、回传的分项记录，供 `S9.overlap` 对照。 | 模型周期和宿主耗时分开。预热策略、配置和输入应可复现。 |
-| S9-02 | 证明跨核搬运和计算有实际重叠。 | `S9.overlap`、`S9.overlap.jit`。相同输入比较单/双缓冲输出、运行周期和真实重叠区间。 | 保护尚在消费的缓冲。通过证据区分重叠成立与性能收益。 |
-| S9-03 | 按目标和模式逐项增加类型与算子。 | 按需选 `S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add`。已验收模式登记后进入累计回归。 | 限量样例只覆盖对应语义。单 program 原子通过后还需测试竞争、作用域和内存序。 |
+| S7-05 | 验证多核分层计算、矩阵写回与故障恢复。 | `S7.tiers.mask15.jit`、`S8.dot.17x19x35.mask15.jit`，对照单核结果与恢复记录。 `S10.dma-mid` 注入四核计划的部分 DMA 故障。 | 使用明确的 owner 和写入者；停止确认后再回收。 |
+| S9-01 | 建立可解释的单缓冲性能基线。 | `S7.tiers.mask15.jit` 用同一输入保存装载、搬运、执行和写回分项。 | 设备周期与宿主耗时分别记，注明模型延迟和背压。 |
+| S9-02 | 对比双缓冲和真实的跨核 DMA/计算重叠。 | `S9.overlap`、`S9.overlap.jit`；比较单/双缓冲结果、设备周期和真实重叠区间。 | 保持单通道与同核互斥约定，保护还在使用的数据版本。 |
 
-**G9 验收**  保存单/双缓冲结果和周期。FP32、BF16、间接访存、排序、单 program 原子通过的模式分别登记。
+**G10 验收**  四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。
 
 ### 阶段文件
 
-kernel 放在首次引入的阶段。S0 复用 S1，S7 的分层存储与 S9 的重叠实验复用 S2。同一函数的尺寸、mask、dtype、核掩码和负例写进阶段用例。`suite.py` 汇总这些定义，S1/S2 的 `.jit` 镜像从 S3 验收。
+kernel 按语义共用；S2 与 S6 共用逻辑 Grid，S8、S6 与 S10 共用矩阵，S7 和 S10 共用 S2 block。输入、参考、核掩码和负例归各阶段用例。`suite.py` 按教学顺序汇总，S1/S2 的 `.jit` 镜像从 S3 验收。
 
 | 阶段 | 开课 kernel 来源 | 阶段用例 |
 | --- | --- | --- |
@@ -345,10 +368,11 @@ kernel 放在首次引入的阶段。S0 复用 S1，S7 的分层存储与 S9 的
 | S3 | [s2_block.py](examples/kernels/s2_block.py) | [s3_jit.py](examples/stage_cases/s3_jit.py) |
 | S4 | [s4_structured.py](examples/kernels/s4_structured.py) | [s4_structured.py](examples/stage_cases/s4_structured.py) |
 | S5 | [s5_collectives.py](examples/kernels/s5_collectives.py) | [s5_collectives.py](examples/stage_cases/s5_collectives.py) |
-| S6 | [s6_grid.py](examples/kernels/s6_grid.py) | [s6_grid.py](examples/stage_cases/s6_grid.py) |
-| S7 | [s2_block.py](examples/kernels/s2_block.py) | [s7_storage.py](examples/stage_cases/s7_storage.py) |
 | S8 | [s8_dot.py](examples/kernels/s8_dot.py) | [s8_dot.py](examples/stage_cases/s8_dot.py) |
-| S9 | [s2_block.py](examples/kernels/s2_block.py) | [s9_extended.py](examples/stage_cases/s9_extended.py) |
+| S9 | [s9_extended.py](examples/kernels/s9_extended.py) | [s9_extended.py](examples/stage_cases/s9_extended.py) |
+| S7 | [s2_block.py](examples/kernels/s2_block.py) | [s7_storage.py](examples/stage_cases/s7_storage.py) |
+| S6 | [s6_grid.py](examples/kernels/s6_grid.py) | [s6_grid.py](examples/stage_cases/s6_grid.py) |
+| S10 | [s2_block.py](examples/kernels/s2_block.py) | [s10_tiered.py](examples/stage_cases/s10_tiered.py) |
 
 ## 实现后怎么验收
 
@@ -364,6 +388,8 @@ kernel 放在首次引入的阶段。S0 复用 S1，S7 的分层存储与 S9 的
 ```
 
 `run_stage.py` 在输出目录下为每次运行创建独立子目录。失败时先看对应 case 的 `adapter.log` 和 `response.json`。通过后保存 `summary.json` 及编译、加载和设备证据。做语法扩展时累计用例总是走当前编译主线。
+
+`--stage S9 --cumulative` 选择单核语法验收用例。`--stage S7` 只选单核分层，`--stage S6` 只选共享 SRAM 多核，`--stage S10` 选多核分层和优化。累计选择按上面的教学顺序展开。
 
 ### 标准 JIT 调用
 
@@ -405,14 +431,16 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 | --- | --- | --- |
 | LLVM 24 版本锁、Python 发现、C++ binding、AOT 编译骨架 | `triton-coral@4f045a9d77`，LLVM 锁由 `d63968303d` 引入 | 在 compiler-1 复跑第三方骨架测试，确认 `coral.hello()` 及 `add_kernel` 缓存字节。[1.1](tutorials/ch01-skeleton/01-toolchain-discovery.md) |
 | RV32 v2 布局与正式前端选项 | 固件 `coralnpu@f9ab975c` 的 `device/task_abi.h`，compiler-1 的 `backend/compiler.py` 本地改动 | 针对真实头文件编译 offset/size 断言。正式选项生成 5 份 TTIR，两个合法目标、非法架构和 warp size 均按预期处理。[1.2](tutorials/ch01-skeleton/02-abi-contract.md) · [1.3](tutorials/ch01-skeleton/03-frontend-options.md) |
-| 控制核启动、四核 RVV、预编译算子及性能采样 | `coralnpu` 的 `feat/ncoral-model@180b1ca6` | 四核向量加法、GEMM 和卷积已有 RTL 数值记录。性能报告验证 `mcycle` 与 `minstret`。[2.7](tutorials/ch02-scalar-single-core/07-core0-execution.md) · [7.1](tutorials/ch07-multicore-rt/01-core-mask.md) · [10.1](tutorials/ch10-optimization-extension/01-profiling-baseline.md) |
-| AXI DMA、队列、事件、Zvt | `coralnpu` 的 `feat/ncoral-dma-events-zvt@c673e673` | 宿主队列 sanitizer 已复跑。9 个 RTL 流水线、23 个 RVV 回归及 INT8→INT32 矩阵由分支报告记录。[7.3](tutorials/ch07-multicore-rt/03-bounded-queue-isolation.md) · [9.3](tutorials/ch09-matrix-zvt/03-zvt-instruction-gen.md) |
-| HBF 与纯存储 3D DRAM | `coralnpu` 的 `dev/ncoral-hbf-3dpim@f9ab975c` | 隔离存储互联本次复跑 25 项通过。版本化报告覆盖 10 项整机与 9 项 SRAM 兼容回归。[8.1](tutorials/ch08-tiered-memory/01-region-resource-model.md) · [8.3](tutorials/ch08-tiered-memory/03-dma-ordering-visibility.md) |
+| 控制核启动、四核 RVV、预编译算子及性能采样 | `coralnpu` 的 `feat/ncoral-model@180b1ca6` | 四核向量加法、GEMM 和卷积已有 RTL 数值记录。性能报告验证 `mcycle` 与 `minstret`。[2.7](tutorials/ch02-scalar-single-core/07-core0-execution.md) · [10.1](tutorials/ch10-multicore-rt/01-core-mask.md) · [11.2](tutorials/ch11-multicore-memory/02-profiling-baseline.md) |
+| AXI DMA、队列、事件、Zvt | `coralnpu` 的 `feat/ncoral-dma-events-zvt@c673e673` | 宿主队列 sanitizer 已复跑。9 个 RTL 流水线、23 个 RVV 回归及 INT8→INT32 矩阵由分支报告记录。[10.3](tutorials/ch10-multicore-rt/03-bounded-queue-isolation.md) · [7.3](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) |
+| HBF 与纯存储 3D DRAM | `coralnpu` 的 `dev/ncoral-hbf-3dpim@f9ab975c` | 隔离存储互联本次复跑 25 项通过。版本化报告覆盖 10 项整机与 9 项 SRAM 兼容回归。[9.1](tutorials/ch09-single-core-memory/01-region-resource-model.md) · [9.3](tutorials/ch09-single-core-memory/03-dma-ordering-visibility.md) |
 | Coral HAL、ELF 装载和分派统计 | `coralnpu-compiler@5c68026`，`runtime/driver/`、`runtime/sim/`、`runtime/metrics/` | 独立 IREE 路径已有实现，Triton JIT 调用边界见 [4.1](tutorials/ch04-jit-runtime/01-driver-dispatch.md)。 |
 
-设备侧报告中的算子来自其已编译 C/RVV/Zvt 镜像。Triton 的 2.1 隔离验证停在可重定位 RV32 对象。完整的 Triton 设备验收须追踪同一份源程序、实际 ELF、装载与回读证据。
+已有芯片报告包含 C/RVV/Zvt 镜像。2026-11-23 又在 WSL 隔离目录按 ch02 从 Triton 源码生成 ELF，用 compiler-1 VME RTL 跑通 O0/O2 各五个 S1 AOT 用例。这是参考实现的实测记录。任务进度与工程工作树的验收分别记录。 [2.8 实测记录](tutorials/ch02-scalar-single-core/08-scalar-report.md#5-实测记录)
 
-样例目录包含 24 个 kernel 和 132 个用例定义。`4f045a9d77` 的 Coral 教程选项在 S0～S7 验证 27 个特化，加入提议的 INT8 dot 下界后共 34 个。Coral 默认模式通过 4 组 lit，离线 CUDA 模式通过 5 组。这些覆盖数来自原始前端记录。当前正式选项的新增证据见 1.3 节。
+样例目录包含 24 个 kernel 和 144 个用例定义。`4f045a9d77` 的 Coral 教程选项在 S0～S7 验证 27 个特化，加入提议的 INT8 dot 下界后共 34 个。Coral 默认模式通过 4 组 lit，离线 CUDA 模式通过 5 组。这些覆盖数来自原始前端记录。当前正式选项的新增证据见 1.3 节。
+
+2026-11-23 重排后，WSL 的 36 项主机自检、Coral 基础 lit 4 项及离线 CUDA lit 5 项通过。新逻辑 Grid、单核 dot 预览和 FP32 生成了 TTIR。Coral 的正式 dot lit 仍等后端回调，S10 的新请求本次只验证准备步骤。
 
 ## 实施参考
 
@@ -424,16 +452,37 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 | --- | --- | --- | --- |
 | S0 | S0.frontend | scalar-and-block.test；正式选项检查；S0.bad-target | 确认注册与 LLVM，拷贝及加法经正式选项生成 TTIR，错误目标有诊断。 |
 | S1 | S1.copy、S1.add、S1.wrap、S1.reload | verifier.mlir；S1.empty.llvm；S1.bad-abi | core0 真实 ELF 算对。先用 AOT 闭环，空函数先单独检查 LLVM 方言。 |
-| S2 | S2.vector-add、S2.other、S2.inplace、S2.mask.* | VECADD 检查同一 mask；S2.bad-block；逻辑访存断言 | 37 元素或全假 mask 时仍只访问有效索引。输出、other、别名行为正确。 |
+| S2 | S2.abi-grid-tail、S2.grid.2d、S2.grid.3d、S2.vector-add、S2.mask.* | VECADD；v2 参数帧、逻辑访问和坐标断言 | ABI v2 支持动态 N，core0 一至三维 Grid 不重不漏，block、mask、尾块与原地路径正确。 |
 | S3 | S1.copy.jit、S2.vector-add.jit、S3.cache、S3.zero-grid、S3.abi-v3.jit | ABI codec 断言；S3.abi-v2-capacity、S3.bad-buffer | 标准 kernel[grid] 调用、缓存和零工作正确，六运行参数按 v3 传递。 |
 | S4 | S4.stride-broadcast.jit、S4.transpose.jit、S4.loop.*、S4.while.* | structured-and-grid.test；真实 TTS、Linalg、Bufferization verifier | 非紧密 stride、转置、循环携带量和 0 次迭代算对。 |
 | S5 | S5.reduce_sum.*、S5.reduce_max.*、S5.argmax.*、S5.scan.jit | REDUCE/SCAN；RVV 指令轨迹和 VLEN 边界 | 验证规约初值、argmax 并列、scan 前缀、RVV 尾块。 |
-| S6 | S6.grid.*；含 S6.grid.3d.jit | GRID3D；逻辑 ID、核掩码、队列容量和回收断言 | 二维网格覆盖 1/2/4 核。四核三维网格的 75 个 program 不重不漏。 |
-| S7 | S7.tiers.mask1.jit、S7.tiers.mask15.jit | S7.hbf-write、S7.owner、S7.dma-mid；搬运版本与完成顺序断言 | 同一 kernel 验证 HBF→3D DRAM→DTCM→3D DRAM。结果可见后回收。 |
-| S8 | S8.dot.*；含 INT8 尾块 AOT/JIT | dot.test；S8.reject-v2；tile 合法性、Zvt 指令和状态断言 | 对齐和尾块矩阵都与参考相符，确认输入/累加类型和 Zvt 执行。 |
-| S9 | S9.overlap.jit；按能力运行 S9.fp32、bf16、gather、scatter、sort、atomic-add 及 JIT 镜像 | advanced-source.test；跨核重叠、错误诊断、精度与作用域断言 | 基础能力分别登记。重叠对照结果与周期。原子扩展另测并发和内存序。 |
+| S8 | S8.dot.*.mask1 与 JIT；S8.state-reload；S8.reject-v2、S8.bad-tile | dot.test；tile 合法性、Zvt 轨迹和同会话顺序 | INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。 |
+| S9 | S9.fp32、S9.bf16、S9.gather、S9.scatter、S9.sort、S9.atomic-add 及 JIT 镜像；累计 S9 | advanced-source.test；单核覆盖表、设备精度及资源边界 | 约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。 |
+| S7 | S7.tiers.mask1 与 JIT；S7.hbf-write、S7.owner、S7.dma-mid | DMA 路径、buffer 版本、停止与重启断言 | 同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。 |
+| S6 | S6.grid.*、S6.dot.shared.mask15.jit | GRID3D；核掩码、唯一写入和队列回收断言 | 复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。 |
+| S10 | S7.tiers.mask15.jit、S8.dot.17x19x35.mask15.jit、S9.overlap.jit、S10.dma-mid | 分层、恢复、版本、重叠和单/双缓冲对照 | 四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。 |
 
 `*` 表示同族，使用 `--list` 查完整 ID。
+
+### 单核语法与指令覆盖表
+
+从 S2 开始逐组合登记实际支持情况，在 G9 收口。对每项记录标准 Triton API、dtype、形状/布局、目标配置、AOT/JIT、原生指令或软件 lowering，以及试验位置。当前表列出首批范围和仍需补的边界。需要撤出首轮支持的组合必须记录具体诊断与范围。固定 SDK、RTL 和目标特征，按承诺组合核销。ISA 中独立的启动/CSR 行为用固件或指令测试，Triton 暴露的操作以源码及实际执行验收。
+
+| 语法或功能 | 类型与合法组合 | 设备及执行模式 | 实现路径 | 首批标准用例 | 验收边界与待补检查 |
+| --- | --- | --- | --- | --- | --- |
+| 签名、Grid 与启动 | v2 的 ptr+i32；v3 的三指针/六标量；一至三维 Grid | core0 \| AOT / JIT | 共享签名与坐标；RV32 入口 | S2.abi-grid-tail、S2.grid.3d、S3.abi-v3.jit | 检查 runtime 参数、constexpr、缓存、零工作和 ABI 超量诊断。 |
+| 张量访存和布局 | i32 基础；连续及非紧密 stride；原地、mask/other | core0 \| AOT / JIT | TTIR→SCF / TTS / Linalg→LLVM | S2.other、S2.inplace、S2.mask.n0.b16、S4.stride-broadcast.jit | 全假 mask 检查实际访问；补对齐、地址溢出与合法别名边界。 |
+| 形状与控制流 | 广播、reshape/transpose；constexpr；动态 for/while/if | core0 \| AOT / JIT | Tensor / Linalg / SCF | S4.transpose.jit、S4.while.0 | 检查循环携带、零迭代、选择与形状诊断。 |
+| 整数与位运算 | 已约定的有符号/无符号位宽；逐项登记宽整数、转换和移位 | core0 \| AOT / JIT | RV32IMF / RVV 或软件展开 | S1.wrap、S2.constexpr.1 | 补各承诺位宽的符号、截断、回绕和移位边界；宽整数与设备指针宽度独立。 |
+| 浮点、转换与数学 | FP32 基础运算、BF16 load/widen；其他格式与数学函数逐项登记 | core0 \| AOT / JIT | RV32F 或设备端软件 lowering | S9.fp32、S9.bf16.jit | 补 NaN/Inf、±0、舍入、FMA/归约精度；数学近似按函数定误差，软件路径检查链接及资源。 |
+| 向量归约、扫描与排序 | i32；BLOCK 超 VLEN、尾块、并列和极值 | core0 \| AOT / JIT | Vector→RVV；排序选择算法 | S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort.jit | 精确核对整数与并列规则；声明 RVV 的用例绑定执行区间内的指令轨迹。 |
+| 间接访存 | i32 索引 gather、无重复目的 scatter；掩码和越界约束 | core0 \| AOT / JIT | 设备端索引与访存 | S9.gather、S9.scatter.jit | 补重复索引、无效 lane 与越界；对冲突写给出协议或诊断。 |
+| 矩阵与指令状态 | INT8→INT32，16×16×32 / 17×19×35；FP16、BF16、dot_scaled 分别登记 | core0 \| AOT / JIT \| Zvt | tt.dot→Linalg / tile→Zvt | S8.dot.16x16x32.mask1、S8.dot.17x19x35.mask1.jit、S8.state-reload.jit | 核对 M/N/K 边界、布局、scratch 和同会话 RVV/Zvt；拒绝未经验证的签名与精度。 |
+| 单 program 原子 | i32 add，返回旧值并更新；逐项登记原子操作和内存序 | core0 \| AOT / JIT | 声明并验证设备原子路径 | S9.atomic-add、S9.atomic-add.jit | 已有样例只证明单 program 观测；跨核竞争、GPU scope、内存序与协作进展另验收。 |
+| descriptor 与目标专用接口 | shape/stride/padding；内联汇编和特定目标 API 各自列项 | core0 \| 前端 / 设备 | 合法访存、软件端实现或诊断 | 待补标准源正/负用例 | 给每个组合记录可执行或拒绝；硬件专用 API 需明确目标，不能用其他后端的指令当 Coral 支持。 |
+| 装载、资源与恢复 | ITCM/DTCM 栈、参数和 scratch；地址及会话界限 | core0 \| 主机断言 / RTL | 静态链接、加载器与控制固件 | S1.reload、S1.bad-abi、S8.reject-v2 | 补无 DMA 的容量、trap、超时及重用用例；记录源码到指令与回读的证据链。 |
+
+六项 S9 基础扩展样例在 G5 后可以单独运行。已验收模式可通过 `--capabilities` 提前纳入累计回归，从 G9 起 AOT/JIT 基础样例自动纳入。`--list` 和 `--emit-only` 用来核对用例集合及请求。设备结果与本表中的待补正例/负例一起决定 G9。
 
 ### 真实执行适配器协议（版本2）
 
@@ -452,7 +501,11 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 | `aot` / `jit` | TTIR、真实 `llir`/`elf`/`trace`、LLVM/ELF 验证结果、调用记录和完整 `outputs`。`execution` 为 `rtl` 或 `device`。 |
 | 零 grid | 标准 JIT 调用记录、没有 launch 的轨迹和保持原样的输出。可以直接返回。 |
 
+`same_session` 请求的每份 invocation 记录同一非空 `session_id` 和递增 `submission_seq`。`step_features` 指明该步需要的指令，反汇编及轨迹绑定到对应 kernel 的执行区间。`S8.state-reload` 用于区分真正的同会话切换与分别启动的用例。
+
 #### 参数 ABI：G1保留v2，G3必须交付v3
+
+S2 先在 ABI v2 已有字段绑定运行时 i32、`program_id[]` 和 `grid[]`。S3 复用签名顺序，把超过 v2 容量的通用调用接到 v3，并验收六运行时标量。
 
 现有v2结构来自coralnpu的experiments/multicore/device/task_abi.h：abi=2、size=68，3个binding/4个scalar，done位于offset64。S1/S2继续使用它。S3-02必须同时实现下表v3，编译器wrapper、控制固件和参数打包器分别以版本解析，不能只改宿主codec。v3仍放在0x00010000的前256B参数预留区，size=128；S8六参数M/N/K/SA/SB/SC正例必须使用v3，v2仅作为容量负例。
 
@@ -523,7 +576,7 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 - **S4**：优先在 tensor 阶段保留结构，随后做需要的 Bufferization。自定义 tensor 操作如参与该过程，应提供相应接口/外部模型。[MLIR Bufferization](https://mlir.llvm.org/docs/Bufferization/)
 - **迁移规则**：旧最小路径只作短期差分参考。已有 S1/S2/S3 用例在新主线通过后，停止扩张旧路径并移除冗余。
 - **S5**：以 tl.sum/tl.max 和大 block 测试驱动正式 RVV lowering，只在结构化主线实现一次。G5 后类型扩展可独立推进。
-- **S6/S7/S8**：分别在需要控制、搬运、目标 tile 语义时实现 `coral_rt`、`coral_mem`、`coral`。这些命名及操作是拟议设计，不代表仓库已经实现。
+- **S8/S7/S6** 分别在需要目标 tile、搬运和物理调度时实现 `coral`、`coral_mem` 和 `coral_rt`。这些命名及操作是拟议设计，不代表仓库已经实现。
 
 | 方言/模块 | 职责 | 何时接入 | 首批范围 | 约束 |
 | --- | --- | --- | --- | --- |
@@ -533,30 +586,30 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 | linalg / tensor | 结构化逐元素、归约和矩阵计算 | G3 通过后接入 | S4 二维逐元素/广播；S5 归约；S8 矩阵 | 保持结构做优化，既有 AOT/JIT 回归不退步 |
 | bufferization / memref | buffer、alias、容量与生命周期 | 结构化计算接通后 | 所需接口/外部模型，标准 memref 布局 | 不能将 mask、owner 或生命周期丢失 |
 | vector / RVV lowering | 目标宽度、mask、重排及归约 | G4 通过后实现 | tl.sum/tl.max、大 block、strip mining 与目标合法化 | 逻辑 BLOCK 与 VLEN 分开，检查实际机器指令 |
-| coral_rt | 控制 CPU 的启动与多核任务依赖 | G5 通过后实现 | launch、dispatch、join 等拟议接口 | 核内与控制作用域分开；软件事件非全局隐式 barrier |
-| coral_mem | 带归属的存储、局部布局和搬运 | G6 通过后实现 | region/view、copy_async、wait 等拟议接口 | HBF 只读、DTCM owner、路径、容量和可见性需验证 |
-| coral | Zvt 等目标独有的 tile 计算 | 需要 tile 目标语义时实现 | tile_mma 等拟议接口 | 形状、类型、状态和效果合法；普通算术复用标准方言 |
+| coral | Zvt 等目标独有的 tile 计算 | ch07 单核 dot 需要目标 tile 语义时接入 | tile_mma 等拟议接口 | 形状、类型、状态和效果合法；普通算术复用标准方言 |
+| coral_mem | 带归属的存储、局部布局和搬运 | G9 后先接 core0 分层；S10 与多核合流 | region/view、copy_async、wait 等拟议接口 | HBF 只读、DTCM owner、路径、容量和可见性需验证 |
+| coral_rt | 控制 CPU 的启动与多核任务依赖 | G9 单核语法验收后实现物理调度 | launch、dispatch、join 等拟议接口 | 核内与控制作用域分开；软件事件非全局隐式 barrier |
 | HFusion / HIVM / HACC / Transform | 参考分层、结构化接口与调度方式 | 按后续实际需求选择 | 只借鉴适合 Coral 的职责和机制 | 不为第一个闭环引入整套 Ascend 编译与运行依赖 |
 
 ### 多核与多级存储的实施边界
 
 | 对象 | 必须保留的约定 | 何时实现 | 当前原型 | 验证要求 |
 | --- | --- | --- | --- | --- |
-| 最小 ABI | 版本、参数布局、设备地址、逻辑 ID/grid | S0 约定；S1 执行；S3 通用化 | 当前v2 68B/3 binding/4 scalar；规划v3 128B/8 binding/12 scalar | G1只用v2；S3-02必须交付v3，S8六scalar以v3执行。版本/size/count及越界一致检查 |
+| 最小 ABI | 版本、参数布局、设备地址、逻辑 ID/grid | S1 标量；S2 v2 动态槽与坐标；S3 v3 | 当前v2 68B/3 binding/4 scalar；规划v3 128B/8 binding/12 scalar | G1只用v2；S3-02必须交付v3，S8六scalar以v3执行。版本/size/count及越界一致检查 |
 | 核拓扑 | 物理核数、可用掩码、逻辑 grid 分开 | S0 记录；S6 实现完整 placement | 当前物理 4 核，可启用子集 | 实际 1/2/4 核子集执行；未来 N 核先静态检查 |
 | 共享全局地址 | region、合法范围、预留区与权限 | S0 约定；S1/S2 实际使用 | 共享 SRAM 16 KiB；trace 区预留 | 真实指针及保护区受检，不把宿主地址当设备地址 |
-| 每核 ITCM/DTCM | 所属核、加载段、参数、栈和 scratch | S1 最小容量检查；S6/S7 扩展 | 当前每核 ITCM 8 KiB（.text 末 256B NOP 填充）、DTCM 32 KiB（前 256B 参数、中 0x6f00 数据、顶 4 KiB 栈） | 私有区逐核分配，容量/存活区不重叠；控制 LLVM 循环展开避免 ITCM 溢出 |
+| 每核 ITCM/DTCM | 所属核、加载段、参数、栈和 scratch | S1 最小容量检查；S7/S6/S10 扩展 | 当前每核 ITCM 8 KiB（.text 末 256B NOP 填充）、DTCM 32 KiB（前 256B 参数、中 0x6f00 数据、顶 4 KiB 栈） | 私有区逐核分配，容量/存活区不重叠；控制 LLVM 循环展开避免 ITCM 溢出 |
 | HBF | 只读来源、有效范围、合法访问路径 | S0 记录约束；S7 实现搬运 | 窗口 [0x80000000,0xc0000000) | 拒绝计算平面的写入；窗口大小不等同实际物理容量 |
 | 3D DRAM | 读写、容量、布局和生命周期 | S0 记录约束；S7 使用 | 窗口 [0x60000000,0x70000000) | 只承担存储；staging 显式，缓存策略另行设计 |
-| 分片及局部副本 | 全局 tensor、分片范围、局部 owner | S2 保持逻辑索引；S6/S7 落实 | 先共享地址，再显式局部化 | 不重复添加 program 偏移，禁止错误共享私有存储 |
+| 分片及局部副本 | 全局 tensor、分片范围、局部 owner | S2 保持逻辑索引；S7/S6/S10 落实 | 共享地址上的单核语义先验收，随后显式局部化 | 不重复添加 program 偏移，禁止错误共享私有存储 |
 | 访问可达性 | CPU、核、DMA 到各 region 的合法路径 | S0 记录当前使用路径；S7 校验全图 | 当前 AXI 与 host 窗口 | 每项 copy 都有路径，不假设任意两层可互拷 |
-| DMA 资源 | 通道、粒度、对齐、并发和互斥 | S7 实现；S9 优化 | 当前单通道、4B 对齐、单 outstanding beat | 不超发；不能靠扩大拷贝范围处理不合法尾部 |
-| 任务与可见性 | 启动、生产者完成、消费者可见和失败 | S1 基本完成；S6/S7 完整依赖 | 当前无一致性缓存；DMA 等待最终成功写响应 | 版本生产者可见完成早于消费者；回写晚于计算，旧副本/过早复用拒绝；失败保留部分输出，恢复后再复用 |
+| DMA 资源 | 通道、粒度、对齐、并发和互斥 | S7 单核实现；S10 多核与优化 | 当前单通道、4B 对齐、单 outstanding beat | 不超发；不能靠扩大拷贝范围处理不合法尾部 |
+| 任务与可见性 | 启动、生产者完成、消费者可见和失败 | S1 基本完成；S7/S6/S10 完整依赖 | 当前无一致性缓存；DMA 等待最终成功写响应 | 版本生产者可见完成早于消费者；回写晚于计算，旧副本/过早复用拒绝；失败保留部分输出，恢复后再复用 |
 | 队列与事件 | 槽位、fan-in、generation 与引用回收 | S6 完整实现 | 32 任务槽、64 事件、最多 2 直接前驱 | 长 grid 窗口式提交，失败不被伪报成功 |
 | LLVM 地址与类型 | 物理映射和 LLVM address space 分开 | S1 确立；S4/S7 持续保留 | RV32、小端；TTIR 使用固定宽度整数 | index 降低匹配 data layout；不能静默截断或任意赋空间编号 |
-| 缓存身份 | SDK/补丁、ABI、生成器与影响代码的布局 | S3 基础缓存；S6/S7 扩展计划标识 | kernel 与 Launch Plan 可分开缓存 | 拓扑变化重规划；代码相关布局变化重新编译 |
-| 重叠与双缓冲 | 端口、buffer 生命周期与资源锁 | S9，正确单缓冲通过后 | 当前同核 DMA/kernel 互斥 | 先跨核重叠，放宽同核互斥需新的硬件/资源证明 |
-| 性能证据 | 设备周期和宿主仿真时间分别记录 | S1 留证；S9 分项分析 | 外部存储模型使用合成延迟与背压 | 模型结果不宣称真实器件频率、带宽或峰值吞吐 |
+| 缓存身份 | SDK/补丁、ABI、生成器与影响代码的布局 | S3 基础缓存；S7/S6/S10 扩展计划标识 | kernel 与 Launch Plan 可分开缓存 | 拓扑变化重规划；代码相关布局变化重新编译 |
+| 重叠与双缓冲 | 端口、buffer 生命周期与资源锁 | S10，正确单缓冲通过后 | 当前同核 DMA/kernel 互斥 | 先跨核重叠，放宽同核互斥需新的硬件/资源证明 |
+| 性能证据 | 设备周期和宿主仿真时间分别记录 | S1 留证；S10 分项分析 | 外部存储模型使用合成延迟与背压 | 模型结果不宣称真实器件频率、带宽或峰值吞吐 |
 
 ### Triton 兼容目标与芯片支持边界
 
@@ -626,7 +679,7 @@ S9 的 `atomic_add` 正例只测一个 program 的旧值和更新值。扩展 GP
 
 ### 实施前需固定的细节
 
-保留 S0～S9 主线与 42 个任务 ID，按语法增量调整任务范围。S9-03 改为仅依赖 S5-03 的独立类型分支；下列后续阶段细节不加入 G1 前置。
+保留既有 42 个任务 ID，新增 v2 运行时参数与逻辑坐标、单核语法累计验收两个任务。S9-03 可在 G5 后独立推进，G9 汇总类型扩展和单核矩阵。G1 保持原有前置与验收。
 
 | 编号 | 需要补充的内容 | 明确要求 | 验证方式 | 对应任务 |
 | --- | --- | --- | --- | --- |
@@ -663,18 +716,19 @@ S9 的 `atomic_add` 正例只测一个 program 的旧值和更新值。扩展 GP
 | S1-01b | 单元素 INT32 无 mask 拷贝 | tt.load/store → llvm.load/store | 标准 LLVM；运行接口保证4B对齐 | tensor指针、带mask访存、其他dtype |
 | S1-01c | INT32 常量加法、constexpr 与回绕 | arith.constant/addi → LLVM IR | 标准算术转换；内部CFG按需降低 | 其他源算术、动态分支逐项扩展；不擅加nsw/nuw |
 | S1-02～06 | 同一标量子集的真实 AOT | LLVM IR → 静态 ELF → core0 | 入口/链接/装载，v2足够 | JIT、block、RVV、DMA、多核 |
-| S2 | arange、mask/other、where、constexpr if、双输入向量加法 | tt.make_range/addptr/broadcast + arith → scf/cf/LLVM | 正确标量循环；不新增方言 | 任意gather/scatter、浮点、原子 |
+| S2 | arange、mask/other、where、constexpr if、双输入向量加法，v2 动态 N 及一到三维逻辑 Grid | tt.make_range/addptr/broadcast + arith → scf/cf/LLVM | 正确标量循环；不新增方言 | 任意gather/scatter、浮点、原子 |
 | S3 | 标准`kernel[grid](...)`、缓存与v3六运行参数 | 同S2 + driver/launcher/参数codec | 运行接口，v3为本阶段必需交付 | 完整Torch设备适配；超v3容量明确拒绝 |
 | S4 | 二维 stride/广播、reshape/transpose、动态 for/while/if | tt → 最小tts分析 + Linalg/Tensor/SCF → Bufferization | 选择性移植Ascend tts，复用标准方言 | tl.sum/tl.max留S5，dot留S8 |
 | S5 | sum/max/argmax、cumsum、跨 VLEN 的逻辑 block | Linalg/Vector → RVV | 不新增普通算术方言 | 未验证VLEN和浮点模式 |
-| S6 | 一维至三维 program_id/num_programs | coral_rt → 控制CPU任务/事件 | 新增所需控制语义 | 隐式全grid barrier/未声明协作进展 |
-| S7 | 同一源码在HBF/DRAM/DTCM显式局部化 | coral_mem → copy/wait与版本依赖 | 新增存储/搬运语义 | HBF写、未证明复用及同核DMA/kernel并发 |
-| S8 | INT8 dot、v3六运行参数、矩阵分块 | tt.dot → Linalg → coral tile → Zvt | 新增目标tile语义；保护矩阵状态 | 非法形状、把INT8外推其他dtype/dot_scaled |
-| S9-03 | 按能力ID独立扩展类型与算子 | 复用已有方言，新增语义单独定义 | 分别验收AOT/JIT，登记已通过模式 | 未验证能力不进入支持承诺 |
+| S8 | core0 INT8 dot、v3 六运行参数、矩阵分块 | tt.dot → Linalg → coral tile → Zvt | 新增目标tile语义；保护矩阵状态 | 非法形状、把INT8外推其他dtype/dot_scaled |
+| S9 | 按能力ID独立扩展类型与算子 | 复用已有方言，新增语义单独定义 | 分别验收AOT/JIT，登记已通过模式 | 未验证能力不进入支持承诺 |
+| S7 | core0 的同一源码在 HBF/3D DRAM/DTCM 显式局部化 | coral_mem → copy/wait与版本依赖 | 新增存储/搬运语义 | HBF写、未证明复用及同核DMA/kernel并发 |
+| S6 | 复用一至三维逻辑 Grid，按核掩码分派 program | coral_rt → 控制CPU任务/事件 | 新增所需控制语义 | 隐式全grid barrier/未声明协作进展 |
+| S10 | 同一 block 与矩阵在四核分层执行 | coral_rt + coral_mem | 组合调度、DMA、回写与双缓冲 | 按真实可达性和资源并发约束验证 |
 
 ## 分阶段任务明细
 
-这里保留 42 项实施任务及其稳定 ID。任务进度查看任务表，骨架与前端证据见[实测基线](#实测基线)。
+这里包含 44 项实施任务，既有任务 ID 保留。任务进度查看任务表，骨架与前端证据见[实测基线](#实测基线)。
 
 ### S0 任务明细
 
@@ -688,11 +742,11 @@ S9 的 `atomic_add` 正例只测一个 program 的旧值和更新值。扩展 GP
 | S0-02 | 约定最小参数与地址接口 | 首版确定 RV32/ILP32、小端、v2 参数块（0x00010000、bindings[3]/scalars[4]、done 为完成标志地址）各字段 offset/width/alignment、16B 栈对齐和区域边界。只实现 core0 所需最小接口，逻辑 ID 与物理核分开。 | S0-01 | 一页最小 ABI 及地址说明 | 编译器、入口和控制固件共享明确字节布局；明确 v2 槽位上限与版本扩展方式，不从宿主 void* 或结构体大小推断设备 ABI，版本或越界不匹配应拒绝。 |
 | S0-03 | 建立首批源程序与诊断入口 | 用 scalar_copy、scalar_add 和 empty_kernel 固定 TTIR 样例。用 --backend-options 验证正式 CoralOptions，划定支持白名单，补未知目标诊断并检查用例清单。 | S0-02 | 可重复的源程序与构建入口 | 拷贝及加法使用正式选项生成合法 TTIR，空函数可单独生成。未知目标明确拒绝。check_plan.py 通过，前端和设备证据分别记录。 |
 
-建议代码位置：
+建议代码位置
 
-- **S0-01**：cmake/llvm-info.json；Coral CMake。
-- **S0-02**：device/task_abi.h；runtime 适配设计。
-- **S0-03**：本主题 examples；Coral 测试/debug 入口。
+- **S0-01** cmake/llvm-info.json；Coral CMake。
+- **S0-02** device/task_abi.h；runtime 适配设计。
+- **S0-03** 本主题 examples；Coral 测试/debug 入口。
 
 ### S1 任务明细
 
@@ -709,34 +763,36 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | S1-05 | 接通真实 core0 执行 | 控制 CPU 装载、初始化参数/完成状态并启动 core0。定义每次提交的序号和完成匹配；依据实际核能力确认代码装载后的取指可见性。 | S1-04 | 真实 AOT 执行入口 | 连续运行不同代码和输入正确；旧完成标志不能使新调用提前结束，trap/超时有诊断，未确认停止的核不能被直接复用。 |
 | S1-06 | 验收第一个端到端 | 运行 S1 拷贝、不同 constexpr、INT32 回绕及同会话换代码用例；非法 ABI 在启动前拒绝。对每个结果检查独立参考、保护区和真实执行证据。 | S1-05 | G1 单核闭环报告 | S1 全部用例通过；TTIR、LLVM、真实 ELF、加载镜像、配置和输出可追踪；旧完成或旧代码不能使新调用误通过。 |
 
-建议代码位置：
+建议代码位置
 
-- **S1-01**：Coral 的 `include/TritonCoralToLLVM/` 定义接口，`lib/TritonCoralToLLVM/` 实现转换。由 `triton_coral.cc` 绑定，`backend/compiler.py` 接入 `make_llir`。
-- **S1-02**：`third_party/coral/backend/runtime/start.S`，链接进 kernel 的入口包装。
-- **S1-03**：`third_party/coral/backend/compiler.py` 和 `backend/runtime/link.ld`，生成静态 RV32 ELF。
-- **S1-04**：AOT 打包工具；控制固件生成器。
-- **S1-05**：控制固件；仿真执行桥。
-- **S1-06**：AOT 数值回归与报告。
+- **S1-01** Coral 的 include/TritonCoralToLLVM、lib/TritonCoralToLLVM、triton_coral.cc、backend/compiler.py。
+- **S1-02** third_party/coral/backend/runtime/start.S。
+- **S1-03** third_party/coral/backend/compiler.py；backend/runtime/link.ld。
+- **S1-04** AOT 打包工具；控制固件生成器。
+- **S1-05** 控制固件；仿真执行桥。
+- **S1-06** AOT 数值回归与报告。
 
 ### S2 任务明细
 
-出口 **G2**。三指针标准向量加法、arange、广播、where、constexpr 分支、mask 和顺序 grid 正确。
+出口 **G2**。ABI v2 支持动态 N，core0 一至三维 Grid 不重不漏，block、mask、尾块与原地路径正确。
 
-先正确标量化；不强制引入新自定义方言或非规则 gather/scatter。
+核心语义与顺序分派；检查 mask 实际访问、地址范围和输出保护。
 
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
-| S2-01 | 支持 block 与基本张量操作 | 将有限 block 子集正确降低为 scf.for 标量循环（并控制 LLVM 循环展开因子以防 8 KiB ITCM 溢出），保持 tensor SSA 的加载、计算、写回顺序；仅在证明无依赖时融合循环，不按元素交错执行改变别名语义。 | S1-06 | 基本 block 语义 | 先支持不相交 buffer 和已验证的原地计算并满足 ITCM 8 KiB 约束；部分重叠访问须保持源语义或明确诊断，不能把标量循环结果错误归因于 Triton。 |
+| S2-00 | 在 AOT v2 接通运行时参数与逻辑坐标 | 解开 ch02 的固定二指针限制。按签名绑定 v2 指针与 i32 标量槽位，将 program_id 与 grid 帧字段传入 lowering；constexpr 只进入编译身份。 | S1-06 | 可读回的 v2 参数帧与调度上下文 | v2 字节断言通过；runtime N 变化可复用同一特化，core0 接收两组逻辑坐标；首个 N=BLOCK+1 数值用例随 S2-02 验收。 |
+| S2-01 | 支持 block 与基本张量操作 | 将有限 block 子集正确降低为 scf.for 标量循环（并控制 LLVM 循环展开因子以防 8 KiB ITCM 溢出），保持 tensor SSA 的加载、计算、写回顺序；仅在证明无依赖时融合循环，不按元素交错执行改变别名语义。 | S2-00 | 基本 block 语义 | 先支持不相交 buffer 和已验证的原地计算并满足 ITCM 8 KiB 约束；部分重叠访问须保持源语义或明确诊断，不能把标量循环结果错误归因于 Triton。 |
 | S2-02 | 实现真正受保护的 masked 访存 | mask 控制实际 load/store，保留 other 和尾部语义。对无法支持的访问明确拒绝，不扩大访存范围。 | S2-01 | mask 与边界转换 | 全假 mask 不访存，other 显式给值时精确保持；未给 other 的无定义 lane 不能擅自当零或参与有效输出，尾部和保护区受检。 |
-| S2-03 | 支持逻辑 program 与顺序 grid | 将 program_id/num_programs 读取到 ABI，先支持 1D grid，由 core0 顺序执行多个 program。一个 program 先由一个核完整执行，逻辑 tensor 在核内分段处理。 | S2-02 | 多 program 单核启动 | grid 大于物理核数仍正确；核号不替代逻辑 ID，参数更新与前次执行完成有序。后续多核复用此映射，不以物理 VLEN 限制逻辑 BLOCK。 |
+| S2-03 | 在 core0 执行一至三维逻辑 Grid | 按一份逻辑 Grid 顺序分派 program；由 ABI 帧传递坐标及各轴长度，tl.program_id/tl.num_programs 读取对应轴。等待前一提交完成后更新帧。 | S2-02 | 顺序 Grid 与逻辑坐标回归 | S2.abi-grid-tail 两次、S2.grid.2d 的 65 次及 S2.grid.3d 的 75 次 program 仅在 core0 执行；坐标不重不漏并匹配回写。 |
 | S2-04 | 验收基本 Triton 程序 | 运行 S2 的长度 0/1/3/37/128/1000、BLOCK=16/64、constexpr 分支、原地、显式 other 与非法 BLOCK 用例；按实际共享区容量分配。 | S2-03 | G2 语义回归报告 | S0～S2 累计回归通过；全假 mask 不访问输入输出，other 保持定义，尾部和原地正确；BLOCK=3 明确诊断。N=0 的 grid=1 与 S3 零 grid 分开。同时执行 S2.vector-add 的双输入三指针与 37 元素尾块。 |
 
-建议代码位置：
+建议代码位置
 
-- **S2-01**：沿用 Coral lowering；基础转换模式。
-- **S2-02**：基础访存转换及测试。
-- **S2-03**：kernel 参数；控制 runtime。
-- **S2-04**：源程序、pytest 与 RTL 回归。
+- **S2-00** backend/runtime；参数元数据；TritonCoralToLLVM；控制固件。
+- **S2-01** 沿用 Coral lowering；基础转换模式。
+- **S2-02** 基础访存转换及测试。
+- **S2-03** kernel 参数；控制 runtime。
+- **S2-04** 源程序、pytest 与 RTL 回归。
 
 ### S3 任务明细
 
@@ -747,16 +803,16 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
 | S3-01 | 实现真实 driver 和 launcher 接口 | 按本地 CompiledKernel 实际调用链补齐启动、设备/串行 stream 及装载接口。明确激活 Coral，移除无条件激活和伪零计时。 | S2-04 | 能够执行的 driver | 通过 jit_entry.launch 调用实际 `kernel[grid](...)`，Coral driver 选择及返回 CompiledKernel 的 ELF 与执行 ELF 哈希相符。AOT 不能冒充 JIT；零 grid 不启动，计时包含完成等待并分清冷启动。 |
-| S3-02 | 提供设备 buffer 与显式拷贝 | 实现设备 buffer/别名 view 与显式拷贝；保留 v2（68B、3 binding/4 scalar），必须实现 v3（128B、8 binding/12 个32位 scalar）及编译器 wrapper/控制固件一致解析。v3 六参数正例和 v2 超槽位负例属于 G3，不依赖 DMA/多核。 | S3-01 | 设备 buffer 接口与参数布局 | S3.abi-v3 的 AOT/JIT 六运行参数均正确，v2 容量错误在启动前拒绝；头/size/count/空槽/地址/32位溢出校验通过。资源确认完成或恢复前不释放复用，宿主/失效指针不能启动。 |
+| S3-02 | 提供设备 buffer 与显式拷贝 | 实现设备 buffer/别名 view 与显式拷贝；保留 v2（68B、3 binding/4 scalar），必须实现 v3（128B、8 binding/12 个32位 scalar）及编译器 wrapper/控制固件一致解析。v3 六参数正例和 v2 超槽位负例属于 G3，不依赖 DMA/多核。 沿用 S2 的签名顺序和逻辑坐标，实现通用 v3 映射，保留 v2 的已有回归。 | S3-01 | 设备 buffer 接口与参数布局 | S3.abi-v3 的 AOT/JIT 六运行参数均正确，v2 容量错误在启动前拒绝；头/size/count/空槽/地址/32位溢出校验通过。资源确认完成或恢复前不释放复用，宿主/失效指针不能启动。 |
 | S3-03 | 接通 JIT 调用与缓存 | 支持 `kernel[grid](...)` 的常量/运行参数。复用已有 AOT 仿真桥也可形成首版 JIT；缓存绑定 LLVM、补丁、ABI、代码生成及目标配置。 | S3-02 | 可调用的 JIT 及正确缓存 | 相同配置可命中，配置变化能失效；源码和输入变化产生正确结果。冷启动开销如实记录。 |
 | S3-04 | 验收标准 JIT 闭环 | 运行 S3.cache 的同会话三次调用：同常量换输入命中缓存，换 DELTA 重新特化；另测零 grid、失效 buffer、错误与真实计时。 | S3-03 | G3 JIT 验收报告 | S0～S3 累计通过，S1/S2 正例有实际 JIT 镜像用例；标准调用记录、ELF、cache key/hit 与运行结果对应。v3 六参数通过，零 grid 不启动，失效对象不发任务。 |
 
-建议代码位置：
+建议代码位置
 
-- **S3-01**：backend/driver.py；launcher。
-- **S3-02**：runtime buffer API；仿真桥。
-- **S3-03**：backend/compiler.py；driver；metadata。
-- **S3-04**：JIT/运行时回归。
+- **S3-01** backend/driver.py；launcher。
+- **S3-02** runtime buffer API；仿真桥。
+- **S3-03** backend/compiler.py；driver；metadata。
+- **S3-04** JIT/运行时回归。
 
 ### S4 任务明细
 
@@ -773,14 +829,14 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | S4-05 | 完成优化、Bufferization 与 LLVM 降低 | 先做必要 tensor 变换，再 Bufferization 或使用已选 buffer 语义路径。处理 alias、容量、生命周期、index/data layout 和合法性。 | S4-04 | 可生成 ELF 的结构化流水线 | 无错误复用和容量越界，接口模型齐全，最终没有无法导出 LLVM 的 tt/tts/linalg 残留。 |
 | S4-06 | 迁移并统一主流水线 | 以 S4 新增二维/循环源程序和 S0～S3 既有用例统一结构化主线。迁移期做新旧差分，覆盖一致后停止扩张旧标量路径并移除冗余。 | S4-05 | G4 结构化主线报告 | S4 新语法及 S0～S3 累计 AOT/JIT 回归通过；Bufferization 与最终合法性检查通过。新增语法不能只用 AOT 验收；停止扩张旧路径并收敛主线。 |
 
-建议代码位置：
+建议代码位置
 
-- **S4-01**：Dialect/TritonStructured；适配记录。
-- **S4-02**：Analysis/PtrAnalysis；TritonToStructured。
-- **S4-03**：TritonToStructured；SCF 模式。
-- **S4-04**：Conversion/TritonToLinalg。
-- **S4-05**：Pipelines；Bufferization；标准 LLVM 转换。
-- **S4-06**：backend stages；lit/pytest/RTL 回归。
+- **S4-01** Dialect/TritonStructured；适配记录。
+- **S4-02** Analysis/PtrAnalysis；TritonToStructured。
+- **S4-03** TritonToStructured；SCF 模式。
+- **S4-04** Conversion/TritonToLinalg。
+- **S4-05** Pipelines；Bufferization；标准 LLVM 转换。
+- **S4-06** backend stages；lit/pytest/RTL 回归。
 
 ### S5 任务明细
 
@@ -794,96 +850,110 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | S5-02 | 实现核内整数向量归约 | 实现整数 tl.sum/tl.max 的 RVV lowering，保持初值、扩展、signedness 和尾部。再实现 argmax 并列规则和整数前缀扫描。 | S5-01,S4-04 | 核内归约实现 | sum/max 在长度 1/3/37/1000 与参考一致，含真实 RVV 反汇编和执行轨迹。argmax 并列与 INT32_MIN、cumsum 尾块通过 AOT/JIT 数值断言。 |
 | S5-03 | 验收单核 RVV 主线 | 比较标量参考与 RVV 结果，记录实际指令、资源、数值、AOT/JIT 和错误回归。 | S5-02 | G5 RVV 报告 | S0～S5 累计 AOT/JIT、BLOCK>VLEN、尾部、数值、指令及资源检查通过；VLEN=128 仅为当前配置。G5 后可独立推进 S9-03，已验收类型按能力/模式清单进入累计回归。 |
 
-建议代码位置：
+建议代码位置
 
-- **S5-01**：Transforms/Vectorize；LLVM lowering。
-- **S5-02**：归约与 RVV 转换。
-- **S5-03**：单核 RVV 回归。
-
-### S6 任务明细
-
-出口 **G6**。program_id/num_programs 覆盖 1/2/4 核二维 grid 及四核三维 grid。
-
-同步/调度语义引入 coral_rt；一个 program 初期仍由一个核完整执行。
-
-| ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
-| --- | --- | --- | --- | --- | --- |
-| S6-01 | 实现参数化可用核配置 | 将早期接口约定落实为目标配置和 placement 校验。区分物理核数、可用掩码、逻辑 grid 与 region 访问权限。 | S5-03 | 可配置的多核目标 | 当前实际 1/2/4 核子集可选，不能向不存在的核发任务；未来 N 核只能先做静态规划校验。 |
-| S6-02 | 实现 coral_rt 控制方言与计划 | 这时才建立 launch/dispatch/join 等必要自定义控制语义，并降低到控制 CPU 的任务/事件调用；沿用早期 manifest 的版本化约定。 | S6-01 | 多核 Launch Plan | 核内代码与控制计划作用域清楚；逻辑任务、placement、失败与完成事件可验证。事件依赖不替代原子操作，核内 barrier 不解释为跨 program 全局 barrier。 |
-| S6-03 | 实现调度、参数隔离和有界队列 | 先让各核访问共享全局数据。每核独立参数和 scratch；按现有 32 任务、64 事件及最多两个直接前驱推进和回收。 | S6-02 | 共享地址上的并发启动 | 长 grid 不耗尽事件；每核镜像身份、参数、scratch 与提交序号独立；换 kernel 等待核空闲及装载可见，旧完成不能误完成新任务。 |
-| S6-04 | 验收多核语义 | 用 grid_ids 源程序测二维 program_id/num_programs、1×1/5×13 grid、core mask=1/3/15；比对顺序执行与真实 1/2/4 核，测试长 grid、隔离和失败。 | S6-03 | G6 多核报告 | S6 用例及已支持语法累计通过；每个三轴逻辑 ID 恰好执行一次，核心受可用掩码约束。无隐式全 grid barrier，未实现协作进展不作承诺。加入 3×5×5 的标准三维 grid，在四核上验证 75 个逻辑 program。 |
-
-建议代码位置：
-
-- **S6-01**：TargetSpec；runtime 配置。
-- **S6-02**：Dialect/CoralRT；Runtime lowering。
-- **S6-03**：控制固件 scheduler；队列适配。
-- **S6-04**：多核数值及调度回归。
-
-### S7 任务明细
-
-出口 **G7**。同一 block 源码经显式 HBF/DRAM/DTCM 搬运在单核及多核正确执行。
-
-引入 coral_mem；DMA 是后端计划，不增加伪造的 tl.dma 语法。先单缓冲，保持同核互斥。
-
-| ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
-| --- | --- | --- | --- | --- | --- |
-| S7-01 | 实现 coral_mem 与区域资源模型 | 落实 HBF、DRAM、共享 SRAM、各核 DTCM/ITCM 的 owner、容量、权限、对齐和可达路径。新增真正需要的存储/view/copy 语义。 | S6-04 | 显式分层 buffer 与搬运契约 | 拒绝 HBF 写、非法 owner、容量超限和不存在的路径。32 位映射窗口与物理容量、设备指针宽度分别记录；超窗口显式分块或诊断，禁止静默截断。 |
-| S7-02 | 生成 tile 访问范围与局部布局 | 分析连续范围、stride、mask、对齐、alias 和生命周期，分配局部副本并改写 tile 内索引，保留全局 tensor 身份。 | S7-01,S4-02 | 静态内存和访问计划 | 参数/栈/scratch/数据不重叠；保留全局别名身份与局部 owner。逻辑访存按 program、读写方向、mask/stride 校验，padding 不得被逻辑读写；物理 DMA padding 搬运单独证明合法。 |
-| S7-03 | 降低 DMA、依赖与完成可见性 | 按实际4B对齐、单通道、同核互斥约束降低 DMA。协议2用 view/分配generation/数据version/生产者关联 copy 和 kernel，end 定义为消费者可见完成；异常记录部分输出并传播失败。 | S7-02,S6-03 | 可执行的搬运与计算计划 | 拒绝输入copy晚于消费、回写早于计算、无生产者版本、陈旧副本、未结束消费者上的复用、错误owner和单通道超发；回写必须到真实输出区。失败不回滚，重试须证明幂等或重新初始化。 |
-| S7-04 | 先验证一核多层搬运 | 先执行 HBF 到 DRAM 再到核内 DTCM、计算、DRAM 回写的显式单缓冲路径。共享 SRAM 仅按需要参与，其他路径以后按能力选择。 | S7-03 | 一核多层存储报告 | HBF 零写入，DRAM 只存储；staging、局部计算及回写逐项正确，容量/边界/权限错误可诊断。 |
-| S7-05 | 再验证多核多层搬运 | 复用 block_add 执行 S7 的单/多核分层路径；注入 HBF 写、owner 错误与部分 DMA 失败，检查停止、恢复、句柄失效和重新启动。 | S7-04,S6-04 | G7 分层存储报告 | S7 正例、负例和累计回归通过；部分输出不回滚，停止前不复用资源，恢复证据含旧句柄失效及重启成功。错误码为测试协议，需在适配器中映射真实诊断。 |
-
-建议代码位置：
-
-- **S7-01**：Dialect/CoralMem；region 规划。
-- **S7-02**：AccessRange；PromoteToLocal；MemoryPlan。
-- **S7-03**：CoralMemToRuntime；DMA 适配。
-- **S7-04**：一核分层运行用例。
-- **S7-05**：多核分层回归。
+- **S5-01** Transforms/Vectorize；LLVM lowering。
+- **S5-02** 归约与 RVV 转换。
+- **S5-03** 单核 RVV 回归。
 
 ### S8 任务明细
 
-出口 **G8**。合法 INT8 dot 源码完成形状契约、矩阵 lowering、tile 方言和真实 Zvt 执行。
+出口 **G8**。INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。
 
-先实现 min_dot_size 回调；教程 INT8 下界不是已实现硬件能力。dot_scaled/其他 dtype 分别验收。
+仅 core0；依赖 ABI v3、单核结构化和 RVV 主线。
 
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
-| S8-01 | 接入合法 dot 与矩阵语义 | 以 G3 已完成的 ABI v3 承载 M/N/K/SA/SB/SC 六个运行参数。补齐真实 min_dot_size 与精度选项，再将 INT8 16×16×32 源转换到矩阵/tile；硬件 K 子块与前端形状分开。 | S5-03,S4-04 | 前端可达的矩阵 IR | 无需教程提议回调即可生成合法 dot TTIR；AOT/JIT 均使用 v3，S8.reject-v2 在启动前拒绝。未支持类型/形状有诊断，不外推 dot_scaled 或其他 dtype。 |
+| S8-01 | 接入合法 dot 与矩阵语义 | 以 G3 已完成的 ABI v3 承载 M/N/K/SA/SB/SC 六个运行参数。补齐真实 min_dot_size 与精度选项，再将 INT8 16×16×32 源转换到矩阵/tile；硬件 K 子块与前端形状分开。 | S5-03,S4-04,S3-02 | 前端可达的矩阵 IR | 无需教程提议回调即可生成合法 dot TTIR；AOT/JIT 均使用 v3，S8.reject-v2 在启动前拒绝。未支持类型/形状有诊断，不外推 dot_scaled 或其他 dtype。 |
 | S8-02 | 实现 coral tile 计算方言 | 此时引入 coral.tile_mma 等确有目标语义的操作。首版可在 buffer 阶段匹配合法 tile；若前移到 tensor 阶段则补齐所需接口模型。 | S8-01 | 有 verifier 的 tile 操作 | 形状、布局、输入与累加类型、tile 状态及内存效果明确，不重复定义普通算术。 |
 | S8-03 | 降低到已验证 Zvt 接口 | 核对固定 SDK/RTL 的 intrinsic/微内核与 mstatus 矩阵使能（当前接口记录0x60000000），处理装载、tile状态、累加和输出；保护 Zvt 状态活跃区间，避免 vsetvli 重置 mtype/altfmt。微内核与内联路径分别记录。 | S8-02 | 真实 Zvt 目标代码 | 实际指令与所属 launch 的轨迹对应；状态/副作用不被优化器删除、重排或被 vsetvli 重置。使能位和状态行为以固定 SDK/RTL 验证，不能套用其他版本 ISA。 |
-| S8-04 | 验收矩阵执行 | 运行 S8 的 16×16×32 与 17×19×35、padding/尾部/1及4核矩阵用例。先 M/N 分块，跨核 K 归约以后另设计。 | S8-03,S7-05 | G8 Zvt 报告 | S8 数值、宽位参考、pack/transpose、实际 Zvt 指令和执行轨迹通过；padding 不改写，布局开销计入；INT8 不代表其他类型通过。 |
+| S8-04 | 验收单核矩阵与 RVV/Zvt 状态切换 | 在共享 SRAM 放置 A/B/C，用 DTCM 或寄存器处理打包和累加。验收对齐块与 M/N/K 尾块，再在同一执行会话交替运行 RVV、Zvt、RVV。 | S8-03 | G8 单核 Zvt 报告 | 16×16×32、17×19×35 的 AOT/JIT 与宽位参考一致；填充保持、资源足够；每步有匹配指令轨迹，提交序号单调且会话 ID 一致。 |
 
-建议代码位置：
+建议代码位置
 
-- **S8-01**：TritonToLinalg；矩阵合法化。
-- **S8-02**：Dialect/Coral；LinalgToCoral。
-- **S8-03**：CoralToLLVM；Zvt 封装。
-- **S8-04**：矩阵数值/指令回归。
+- **S8-01** TritonToLinalg；矩阵合法化。
+- **S8-02** Dialect/Coral；LinalgToCoral。
+- **S8-03** CoralToLLVM；Zvt 封装。
+- **S8-04** 矩阵数值/指令回归。
 
 ### S9 任务明细
 
-出口 **G9**。可选语法按能力独立验收，重叠版本保持结果正确，性能报告记录实际周期。
+出口 **G9**。约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。
 
-新增类型不以性能优化为前置；有限浮点样例不代表完整浮点、数学库、原子或 descriptor 支持。
+共享 SRAM/DTCM；逐组合登记原生、软件实现或明确拒绝。
 
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
+| S9-03 | 补齐单核类型、数值和非规则操作 | G5 后可独立实现。依覆盖表核对整数位宽、浮点与数学、间接访问、排序、descriptor 及单 program 原子；已知示例从 FP32、BF16 widening、gather/scatter、sort、atomic_add 起步。 | S5-03 | 逐组合的单核能力清单与正负用例 | 六项基础样例的 AOT/JIT 均通过；逐项补齐覆盖表约定的类型、布局、资源、精度与错误证据。未纳入的组合有精确诊断，原子证据标注当前作用域。 |
+| S9-04 | 收口单核语法与指令验收 | 逐项核销单核覆盖表，运行累计 S9 用例。匹配相同目标、ABI、AOT/JIT 数值、逻辑访存和芯片指令证据。记录独立参考和诊断。 | S9-03,S8-04 | G9 单核语法验收报告 | 覆盖表每项有原生、软件 lowering 或拒绝结论，约定支持项全部通过。累计用例仅用 core0 与共享 SRAM/DTCM，含状态切换、缓存与资源边界。 |
+
+建议代码位置
+
+- **S9-03** Linalg 扩展；Coral 转换；数值测试。
+- **S9-04** plan.json 覆盖表；examples；Triton 官方入口；设备证据。
+
+### S7 任务明细
+
+出口 **G7**。同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。
+
+一核、显式单缓冲；3D DRAM 只承担存储。
+
+| ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
+| --- | --- | --- | --- | --- | --- |
+| S7-01 | 实现 coral_mem 与区域资源模型 | 落实 HBF、DRAM、共享 SRAM、各核 DTCM/ITCM 的 owner、容量、权限、对齐和可达路径。新增真正需要的存储/view/copy 语义。 | S9-04 | 显式分层 buffer 与搬运契约 | 拒绝 HBF 写、非法 owner、容量超限和不存在的路径。32 位映射窗口与物理容量、设备指针宽度分别记录；超窗口显式分块或诊断，禁止静默截断。 |
+| S7-02 | 生成 tile 访问范围与局部布局 | 分析连续范围、stride、mask、对齐、alias 和生命周期，分配局部副本并改写 tile 内索引，保留全局 tensor 身份。 | S7-01,S4-02 | 静态内存和访问计划 | 参数/栈/scratch/数据不重叠；保留全局别名身份与局部 owner。逻辑访存按 program、读写方向、mask/stride 校验，padding 不得被逻辑读写；物理 DMA padding 搬运单独证明合法。 |
+| S7-03 | 降低 DMA、依赖与完成可见性 | 在 core0 上建立显式 copy、launch、wait 与写回的有序计划。以 DMA 响应和可见完成关联 buffer generation；首版控制侧串行推进，使用配置的地址窗口。 | S7-02 | 可执行的搬运与计算计划 | 拒绝输入copy晚于消费、回写早于计算、无生产者版本、陈旧副本、未结束消费者上的复用、错误owner和单通道超发；回写必须到真实输出区。失败不回滚，重试须证明幂等或重新初始化。 |
+| S7-04 | 先验证一核多层搬运 | 先执行 HBF 到 DRAM 再到核内 DTCM、计算、DRAM 回写的显式单缓冲路径。共享 SRAM 仅按需要参与，其他路径以后按能力选择。 | S7-03 | 一核多层存储报告 | HBF 零写入，DRAM 只存储；staging、局部计算及回写逐项正确，容量/边界/权限错误可诊断。 错误路径复测只读及 owner；DMA 部分失败后确认停止、废弃旧句柄并重启。 |
+
+建议代码位置
+
+- **S7-01** Dialect/CoralMem；region 规划。
+- **S7-02** AccessRange；PromoteToLocal；MemoryPlan。
+- **S7-03** CoralMemToRuntime；DMA 适配。
+- **S7-04** 一核分层运行用例。
+
+### S6 任务明细
+
+出口 **G6**。复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。
+
+共享 SRAM，初期一个 program 完整在一个核内执行。
+
+| ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
+| --- | --- | --- | --- | --- | --- |
+| S6-01 | 实现参数化可用核配置 | 将早期接口约定落实为目标配置和 placement 校验。区分物理核数、可用掩码、逻辑 grid 与 region 访问权限。 | S9-04 | 可配置的多核目标 | 当前实际 1/2/4 核子集可选，不能向不存在的核发任务；未来 N 核只能先做静态规划校验。 |
+| S6-02 | 实现 coral_rt 控制方言与计划 | 这时才建立 launch/dispatch/join 等必要自定义控制语义，并降低到控制 CPU 的任务/事件调用；沿用早期 manifest 的版本化约定。 | S6-01 | 多核 Launch Plan | 核内代码与控制计划作用域清楚；逻辑任务、placement、失败与完成事件可验证。事件依赖不替代原子操作，核内 barrier 不解释为跨 program 全局 barrier。 |
+| S6-03 | 实现调度、参数隔离和有界队列 | 先让各核访问共享全局数据。每核独立参数和 scratch；按现有 32 任务、64 事件及最多两个直接前驱推进和回收。 | S6-02 | 共享地址上的并发启动 | 长 grid 不耗尽事件；每核镜像身份、参数、scratch 与提交序号独立；换 kernel 等待核空闲及装载可见，旧完成不能误完成新任务。 |
+| S6-04 | 验收共享 SRAM 上的多核语义 | 先把 S2 已验证的逻辑 Grid 分派到 1/2/4 核；复用单核矩阵在共享 SRAM 执行，并核对每个 M/N 输出 tile 的唯一写入者。补长 Grid、隔离和失败用例。 | S6-03 | G6 共享 SRAM 多核报告 | 结果与 core0 一致；每个三轴逻辑 ID 恰好执行一次；事件、队列回收和错误状态可追溯。竞争原子能力还需作用域、内存序及进展的独立证据。 |
+
+建议代码位置
+
+- **S6-01** TargetSpec；runtime 配置。
+- **S6-02** Dialect/CoralRT；Runtime lowering。
+- **S6-03** 控制固件 scheduler；队列适配。
+- **S6-04** 多核数值及调度回归。
+
+### S10 任务明细
+
+出口 **G10**。四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。
+
+保持当前 DMA 资源、owner 和故障约束；单报模型周期与宿主耗时。
+
+| ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
+| --- | --- | --- | --- | --- | --- |
+| S7-05 | 结合多核调度与多级存储并验证恢复 | 复用单核 DMA 计划与多核共享 SRAM 调度，验收四核分层 block 和矩阵写回；对照单核结果，验证故障后停机、句柄失效和重新启动。 | S7-04,S6-04 | 多核分层正确性与恢复报告 | S7.tiers.mask15 和 S8.dot.17x19x35.mask15 的 AOT/JIT 通过；保持唯一写入、路径可达、版本正确；单核和多核报告都保留。 S10.dma-mid 验证多核分层的停止、旧句柄失效与重启。 |
 | S9-01 | 建立可解释的性能基线 | 分别记录编译、启动、kernel、DMA、争用及控制周期和宿主仿真耗时。关联目标配置、源码、固件和二进制。 | S7-05 | 分项性能基线 | 报告编译、打包、仿真启动、装载、kernel 与回传的边界，按真实时间基准比较；模型周期和宿主耗时分开，不以虚构或未归一化计时宣称吞吐。 |
 | S9-02 | 逐步实现重叠和双缓冲 | 先重叠不同核的搬运/计算；只有端口、buffer 不相交和生命周期有证明时，才放宽同核互斥或增加预取/双缓冲。 | S9-01 | 有证据的流水线优化 | 不覆盖仍在消费的 buffer，不超发 DMA；每次优化同时给出正确性和周期证据。 |
-| S9-03 | 按需求扩展算子与类型 | G5 后按需求独立扩展类型/语法，先用 S9.fp32 与 S9.bf16 测有限加法和 BF16 读取扩宽，再补特殊值/舍入/数学函数、scan/sort、非规则访存、融合/卷积、原子及 descriptor。每项单独建用例。 | S5-03 | 逐项语法/类型支持报告（独立于性能出口） | 每个语法/类型能力分别按AOT/JIT、目标配置和精度验收，记录 validated_capabilities；通过的可选模式自动进入后续累计回归，未验证模式保持排除。有限样例不外推完整浮点/数学/原子能力，禁止宿主代算。先运行已有间接读写、排序和单 program 原子用例。GPU scope 并发与内存序须独立验收。 |
 
-建议代码位置：
+建议代码位置
 
-- **S9-01**：profiling；回归报告。
-- **S9-02**：资源调度；生命周期；队列锁粒度。
-- **S9-03**：Linalg 扩展；Coral 转换；数值测试。
+- **S7-05** 多核分层回归。
+- **S9-01** profiling；回归报告。
+- **S9-02** 资源调度；生命周期；队列锁粒度。
 
 ## 统一验收与推进规则
 
 1. 每个阶段都有实际可观察的出口；编译、数值、资源和异常结果分别记录。未通过本阶段验收，不为追求方言数量而扩张范围。
-2. G1 验证 AOT，G3 验证标准 JIT；G5 再验证实际 RVV。每个“通过”都对应真实执行或明确标注的静态检查。
+2. G1 验证 AOT，G3 验证标准 JIT，G5 验证 RVV，G8 验证单核 Zvt，G9 核销单核语法后才进入物理多核。每个通过项对应真实执行或明确标注的静态检查。
 3. 首版以 INT32 及必要的 i1 mask 为主要支持范围。i64、浮点、原子、任意 gather/scatter 和完整 Torch 设备集成逐项定义与验收。
 4. 部分多核或存储变化只需重新规划；影响 tile、布局或目标指令的变化需要重新生成 kernel，并更新缓存身份。
 5. 记录源码、工具链/补丁、ABI、IR、ELF、控制镜像、配置和输出的来源关系。单个成功固定样例不能代替变化输入、尾部和失败用例。

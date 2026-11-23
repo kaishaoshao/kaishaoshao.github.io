@@ -1,9 +1,13 @@
 """S2 case definitions."""
 
 from .inputs import SENTINEL, buffer, i32, step, vector
+from .s6_grid import grid_2d, grid_3d
 
 
 def add_cases(add):
+    add("S2.abi-grid-tail", "S2", [vector(17, 16)])
+    add("S2.grid.2d", "S2", [grid_2d(5, 13)])
+    add("S2.grid.3d", "S2", [grid_3d(3, 5, 5)])
     for n in (0, 1, 3, 37, 128, 1000):
         for block in (16, 64):
             add(f"S2.mask.n{n}.b{block}", "S2", [vector(n, block)])

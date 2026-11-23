@@ -7,6 +7,8 @@
 - **阶段标记**：`S3-02`（所属章节：第 4 章：JIT 运行时与动态特化）
 - **实现注意**：保留 v2 兼容。按函数签名分别分配 binding/scalar 槽位，constexpr 仅用于编译。
 
+从 [3.0 的 v2 签名和逻辑坐标](../ch03-block-mask/00-abi-v2-program-context.md) 继续。先用相同签名映射回归 v2，再用 `S3.abi-v3` 与 `S3.abi-v3.jit` 验证六个运行时标量。矩阵章沿用 v3 承载 M/N/K 和三组 stride。`S3.abi-v2-capacity` 要在启动前诊断超出槽位的请求。
+
 ## 2. 核心代码实现
 > 待实现
 

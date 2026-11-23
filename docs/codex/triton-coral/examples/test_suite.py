@@ -17,7 +17,7 @@ from jit_entry import call_kernel
 from kernels import MODULE_KERNELS
 from run_stage import artifact, check_elf, check_trace, check_values, digest, request_for, verify_response
 from stage_cases.inputs import vector
-from suite import cases, inventory
+from suite import STAGE_ORDER, cases, inventory
 
 HERE = Path(__file__).resolve().parent
 
@@ -110,7 +110,7 @@ class TutorialContractTests(unittest.TestCase):
 
     def test_sources_and_stage_coverage(self):
         items = cases(); self.assertEqual(len(self.by_id), len(items))
-        self.assertEqual({c["stage"] for c in items}, {f"S{i}" for i in range(10)})
+        self.assertEqual({c["stage"] for c in items}, set(STAGE_ORDER))
         sources = {}
         for path in (HERE / "kernels").glob("s*.py"):
             module = ast.parse(path.read_text(encoding="utf-8"))
@@ -334,12 +334,69 @@ class TutorialContractTests(unittest.TestCase):
         bad["views"][output["dst"]["view"]]["region"] = "hbf"; output["destination"] = "hbf"
         with self.assertRaisesRegex(ValueError, "read-only HBF"): check_trace(bad, step, case)
 
-    def test_capabilities_include_only_validated_modes(self):
-        identities = {c["id"] for c in select_cases(cases(), "S6", cumulative=True, validated=["fp32.basic.aot"])}
-        self.assertIn("S9.fp32", identities); self.assertNotIn("S9.bf16", identities); self.assertNotIn("S9.fp32.jit", identities)
-        self.assertNotIn("S9.fp32", {c["id"] for c in select_cases(cases(), "S6", cumulative=True)})
+    def test_capabilities_include_only_validated_modes_before_single_core_exit(self):
+        identities = {c["id"] for c in select_cases(cases(), "S5", cumulative=True, validated=["fp32.basic.aot"])}
+        self.assertIn("S9.fp32", identities)
+        self.assertNotIn("S9.bf16", identities)
+        self.assertNotIn("S9.fp32.jit", identities)
+        self.assertNotIn("S9.fp32", {c["id"] for c in select_cases(cases(), "S5", cumulative=True)})
         self.assertIn("S9.fp32.jit", {c["id"] for c in select_cases(cases(), "S9", ids=["S9.fp32.jit"])})
-        with self.assertRaises(ValueError): select_cases(cases(), "S6", cumulative=True, validated=["unknown"])
+        with self.assertRaisesRegex(ValueError, "unknown validated capability"):
+            select_cases(cases(), "S5", cumulative=True, validated=["unknown"])
+
+    def test_single_core_exit_excludes_dma_and_multicore(self):
+        gate = select_cases(cases(), "S9", cumulative=True)
+        self.assertTrue(all(c["core_mask"] == 1 and "dma" not in c["features"] for c in gate))
+        self.assertTrue({"S2.abi-grid-tail", "S2.grid.3d", "S8.state-reload.jit",
+                         "S9.fp32", "S9.bf16.jit", "S9.atomic-add.jit"} <= {c["id"] for c in gate})
+        self.assertEqual(self.by_id["S7.tiers.mask15"]["stage"], "S10")
+        self.assertEqual(self.by_id["S8.dot.17x19x35.mask15.jit"]["stage"], "S10")
+        self.assertEqual(self.by_id["S9.overlap.jit"]["stage"], "S10")
+        self.assertEqual(self.by_id["S10.dma-mid"]["core_mask"], 15)
+        self.assertEqual(self.by_id["S8.bad-tile"]["error"], "NC_UNSUPPORTED_SHAPE")
+        with self.assertRaisesRegex(ValueError, "outside the selected stages"):
+            select_cases(cases(), "S8", cumulative=True, ids=["S6.grid.3d"])
+
+    def test_matrix_session_rejects_reset_id_and_missing_step_instruction(self):
+        case = self.by_id["S8.state-reload"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request, response = self._response(case, root)
+
+            def read(index, kind):
+                return json.loads((root / response["results"][index]["artifacts"][kind]["path"]).read_text())
+
+            def write(index, kind, content):
+                record = response["results"][index]["artifacts"].setdefault(kind, {"path": f"{index}.{kind}"})
+                raw = json.dumps(content).encode()
+                (root / record["path"]).write_bytes(raw)
+                record["sha256"] = digest(raw)
+
+            for index, source in enumerate(case["steps"]):
+                call = read(index, "invocation")
+                write(index, "invocation", {**call, "session_id": "single-session", "submission_seq": index})
+                trace = read(index, "trace")
+                launch = next(e for e in trace["events"] if e["kind"] == "launch")
+                for feature in source["step_features"]:
+                    trace["events"].append({"kind": feature, "launch": launch["id"],
+                                            "core": launch["core"], "cycle": launch["start"], "pc": 0x1000})
+                write(index, "trace", trace)
+                write(index, "disassembly", "synthetic fixture")
+
+            verify_response(case, request, response, root)
+            middle = read(1, "invocation")
+            write(1, "invocation", {**middle, "session_id": "new-session"})
+            with self.assertRaisesRegex(ValueError, "session changed"):
+                verify_response(case, request, response, root)
+            write(1, "invocation", {**middle, "submission_seq": 0})
+            with self.assertRaisesRegex(ValueError, "submission order"):
+                verify_response(case, request, response, root)
+            write(1, "invocation", middle)
+            trace = read(1, "trace")
+            trace["events"] = [e for e in trace["events"] if e["kind"] != "zvt"]
+            write(1, "trace", trace)
+            with self.assertRaisesRegex(ValueError, "no executed zvt"):
+                verify_response(case, request, response, root)
 
     def test_new_syntax_has_jit_mirrors(self):
         for prefix in ("S4.", "S5.", "S6.", "S7.", "S8."):

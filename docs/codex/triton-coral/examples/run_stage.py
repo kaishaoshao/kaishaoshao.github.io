@@ -12,7 +12,7 @@ import subprocess
 import sys
 import uuid
 
-from suite import cases
+from suite import STAGE_ORDER, cases
 from access import select_cases
 from kernels import source_sha256
 from trace_contract import check_trace
@@ -123,6 +123,8 @@ def verify_response(case, request, response, root):
     results = response.get("results", [])
     require(len(results) == len(case["steps"]), "missing step results")
     cache_keys = []
+    session_id = None
+    last_submission = None
     for index, (source, result) in enumerate(zip(case["steps"], results)):
         records = result.get("artifacts", {})
         if not case.get("zero_launch"):
@@ -151,6 +153,14 @@ def verify_response(case, request, response, root):
                 invocation.get("kernel") == source["kernel"] and invocation.get("grid") == source["grid"] and
                 invocation.get("step") == index and invocation.get("request_sha256") == request["request_sha256"],
                 "invocation does not prove the requested AOT/JIT route")
+        if case.get("same_session"):
+            observed = invocation.get("session_id")
+            submission = invocation.get("submission_seq")
+            require(isinstance(observed, str) and bool(observed) and
+                    (session_id is None or observed == session_id), "execution session changed")
+            require(type(submission) is int and submission >= 0 and
+                    (last_submission is None or submission > last_submission), "submission order is invalid")
+            session_id, last_submission = observed, submission
         # A zero grid may return without compiling or launching any ELF.
         if not case.get("zero_launch"):
             check_elf(artifact(records, "elf", root))
@@ -163,10 +173,11 @@ def verify_response(case, request, response, root):
             require("memref" in bufferized or "llvm" in bufferized, "bufferized checkpoint missing")
             if source["kernel"] == "strided_bias":
                 require("linalg." in structured, "structured tensor computation missing")
-        if any(x in case["features"] for x in ("rvv", "zvt")):
+        features = case["features"] + source.get("step_features", [])
+        if "rvv" in features or "zvt" in features:
             artifact(records, "disassembly", root)
         trace = json.loads(artifact(records, "trace", root))
-        check_trace(trace, source, case)
+        check_trace(trace, source, {**case, "features": features})
         check_values(result.get("outputs", {}), source["expected"], case.get("tolerance"))
         if "cache_pattern" in case:
             require(result.get("cache_hit") is case["cache_pattern"][index], "cache hit pattern differs")
@@ -183,7 +194,7 @@ def verify_response(case, request, response, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=[f"S{i}" for i in range(10)], required=True)
+    parser.add_argument("--stage", choices=STAGE_ORDER, required=True)
     parser.add_argument("--cumulative", action="store_true")
     parser.add_argument("--include-optional", action="store_true")
     parser.add_argument("--case", action="append", default=[], help="select an exact case ID; repeat to select several")

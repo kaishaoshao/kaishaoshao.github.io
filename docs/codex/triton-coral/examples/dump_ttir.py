@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from suite import cases
+from suite import STAGE_ORDER, cases, stage_reached
 
 
 def make_ttir(item, tutorial_dot_contract=False, frontend_target="coral", *, backend_options=False):
@@ -58,7 +58,7 @@ def make_ttir(item, tutorial_dot_contract=False, frontend_target="coral", *, bac
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", choices=[f"S{i}" for i in range(10)], required=True)
+    parser.add_argument("--stage", choices=STAGE_ORDER, required=True)
     parser.add_argument("--cumulative", action="store_true")
     parser.add_argument("--case", action="append", default=[], help="one exact case ID; repeat to select several")
     parser.add_argument("--tutorial-dot-contract", action="store_true",
@@ -73,7 +73,7 @@ def main():
         parser.error("the tutorial dot contract applies only to the Coral frontend")
     if args.backend_options and (args.tutorial_dot_contract or args.frontend_target != "coral"):
         parser.error("--backend-options checks Coral without tutorial overrides")
-    selected = [c for c in cases() if (int(c["stage"][1:]) <= int(args.stage[1:]) if args.cumulative
+    selected = [c for c in cases() if (stage_reached(args.stage, c["stage"]) if args.cumulative
                                      else c["stage"] == args.stage) and (not args.case or c["id"] in args.case)]
     if not selected or not set(args.case) <= {c["id"] for c in selected}:
         parser.error("case ID is unknown or outside the selected stage")

@@ -3,13 +3,18 @@
 from .inputs import SENTINEL, buffer, i32, step
 
 
+def reduction(kernel, n, **extra):
+    data = [i % 31 - 15 for i in range(n)]
+    block = max(16, 1 << (n - 1).bit_length())
+    value = i32(sum(data)) if kernel == "reduce_sum" else max(data)
+    return step(kernel, {"X": buffer("i32", data), "Y": buffer("i32", [SENTINEL])},
+                {"N": n}, {"BLOCK": block}, expected={"Y": [value]}, **extra)
+
+
 def add_cases(add):
     for n in (1, 3, 37, 1000):
-        data = [i % 31 - 15 for i in range(n)]; block = 1 << (n - 1).bit_length()
-        for kernel, value in (("reduce_sum", i32(sum(data))), ("reduce_max", max(data))):
-            add(f"S5.{kernel}.n{n}", "S5", [step(kernel, {"X": buffer("i32", data),
-                "Y": buffer("i32", [SENTINEL])}, {"N": n}, {"BLOCK": max(16, block)},
-                expected={"Y": [value]})], features=("rvv",))
+        for kernel in ("reduce_sum", "reduce_max"):
+            add(f"S5.{kernel}.n{n}", "S5", [reduction(kernel, n)], features=("rvv",))
     for data in ([-5, -2, -2, -7, -3], [-2147483648]):
         add(f"S5.argmax.n{len(data)}", "S5", [step("argmax_i32", {"X": buffer("i32", data),
             "Y": buffer("i32", [SENTINEL])}, {"N": len(data)}, {"BLOCK": 16},

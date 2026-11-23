@@ -1,10 +1,10 @@
-# 7.3 节：接通有界队列、核内隔离及回收
+# 10.3 节：接通有界队列、核内隔离及回收
 
 ## 1. 这节课做什么
 - **功能目标**：接通有界队列、核内隔离及回收。
 - **支持语法**：`长 Grid 任务队列与每核参数隔离`
 - **涉及方言**：控制固件调度协议
-- **阶段标记**：`S6-03`（所属章节：第 7 章：多维 Grid 与多核调度（coral_rt））
+- **阶段标记**：`S6-03`（所属章节：第 10 章：共享 SRAM 上的多核调度（coral_rt））
 - **实现注意**：每核参数、scratch、ELF 身份和提交序号独立。等待完成后才回收。
 
 ## 2. 核心代码实现
@@ -37,4 +37,4 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
 "$out/queue-test"
 ```
 
-2026-11-20 复跑通过，覆盖依赖顺序、环形队列回绕、generation、资源互斥、重叠、失败传播、死锁和容量。四核队列与独立 DMA 的 RTL 用例见 [8.3 节](../ch08-tiered-memory/03-dma-ordering-visibility.md)。
+2026-11-20 复跑通过，覆盖依赖顺序、环形队列回绕、generation、资源互斥、重叠、失败传播、死锁和容量。四核队列与独立 DMA 的 RTL 用例见 [8.3 节](../ch09-single-core-memory/03-dma-ordering-visibility.md)。

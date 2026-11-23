@@ -8,8 +8,9 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from abi import CAPACITY, FRAME_SIZE
+from access import select_cases
 from kernels import MODULE_KERNELS
-from suite import STAGES, cases, inventory
+from suite import STAGES, STAGE_ORDER, cases, inventory
 
 HERE = Path(__file__).resolve().parent
 
@@ -64,18 +65,37 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
                 found.add(dep); found |= dependencies(dep, active + (name,))
         return found
 
+    task_stage = {name: row[1].split()[0] for name, row in tasks.items()}
+    stage_position = {stage: i for i, stage in enumerate(STAGE_ORDER)}
     for name, row in tasks.items():
-        dependencies(name); row_present([row[i] for i in (0, 2, 3, 4, 6, 7)])
+        for prerequisite in dependencies(name):
+            if stage_position[task_stage[prerequisite]] > stage_position[task_stage[name]]:
+                raise ValueError(f"task depends on a later stage: {name} -> {prerequisite}")
+        row_present([row[i] for i in (0, 2, 3, 4, 6, 7)])
     if dependencies("S1-06") != {"S0-01", "S0-02", "S0-03", "S1-01", "S1-02", "S1-03", "S1-04", "S1-05"}:
         raise ValueError("G1 dependencies changed")
+    if (tuple(row[0] for row in data["phases"]) != STAGE_ORDER or
+            tuple(data["execution_policy"]["main_order"]) != STAGE_ORDER):
+        raise ValueError("phase order differs from the tutorial route")
+    if "S9-04" not in dependencies("S6-01") or "S8-04" not in dependencies("S9-04"):
+        raise ValueError("multi-core requires single-core coverage and matrix exits")
     for row in data["phases"]:
         row_present(row[:5])
+    for row in data["single_core_coverage"]:
+        row_present(row)
     for row in data["syntax_whitelist"]:
         row_present(row)
     for row in data["standard_test_gates"]:
         row_present(row)
     actual = inventory()
     catalog = {case["id"]: case for case in cases()}
+    gate = select_cases(catalog.values(), "S9", cumulative=True)
+    if any(case["core_mask"] != 1 or "dma" in case["features"] for case in gate):
+        raise ValueError("single-core coverage includes physical multi-core or tier DMA")
+    gate_ids = {case["id"] for case in gate}
+    for row in data["single_core_coverage"]:
+        if any(ref not in gate_ids for ref in row[4].split("、") if ref.startswith("S")):
+            raise ValueError("coverage case unavailable at single-core exit: " + row[0])
     counts = data["testing"]["generated_counts"]
     if counts != {"kernels": len({name for stage in actual for name in stage["kernels"]}), "cases": len(catalog)}:
         raise ValueError("generated case/kernel counts differ")
@@ -85,7 +105,7 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
         raise ValueError("stage inventory length differs")
     host_checks = set(re.findall(r"def (test_\w+)\(", (folder / "examples/test_suite.py").read_text(encoding="utf-8")))
     checkpoint_rows = []
-    for planned, observed, module in zip(data["syntax_stages"], actual, STAGES):
+    for planned, observed, module in zip(data["syntax_stages"], actual, STAGES.values()):
         if any(planned[key] != observed[key] for key in ("stage", "case_ids", "kernels")):
             raise ValueError("stage inventory differs: " + observed["stage"])
         entry = planned["lesson_entry"]
@@ -118,14 +138,15 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
                 raise ValueError("incomplete tutorial step: " + step_id)
             parents.append(re.sub(r"[a-z]$", "", step_id))
             row_present(substep, lesson_lines)
-            for ref in re.findall(r"`(S[0-9]\.[^`]+)`", tests):
+            for ref in re.findall(r"`(S[0-9]+\.[^`]+)`", tests):
                 if ref not in catalog:
                     raise ValueError(f"unknown case in {step_id}: {ref}")
             for ref in re.findall(r"`(test_\w+)`", tests):
                 if ref not in host_checks:
                     raise ValueError(f"unknown host test in {step_id}: {ref}")
             checkpoint_rows.append([stage, *(value.replace("`", "") for value in substep)])
-        if list(dict.fromkeys(parents)) != [task for task in tasks if task.startswith(stage + "-")]:
+        stage_tasks = [task for task, row in tasks.items() if row[1].split()[0] == stage]
+        if list(dict.fromkeys(parents)) != stage_tasks or planned["task_ids"] != stage_tasks:
             raise ValueError("checkpoints do not match task order: " + stage)
     if len({row[1] for row in checkpoint_rows}) != len(checkpoint_rows):
         raise ValueError("duplicate tutorial checkpoint ID")
@@ -133,8 +154,10 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
         abi = data["abi_contract"][str(version)]
         if (abi["bindings"], abi["scalars"]) != CAPACITY[version] or abi["size"] != FRAME_SIZE[version]:
             raise ValueError("ABI codec/document capacity differs")
-    for name in ("plan.md", "tutorial.md"):
+    for name in ("plan.md", "tutorial.md", "README.md", "目录.md"):
         check_links(folder / name)
+    for lesson in (folder / "tutorials").rglob("*.md"):
+        check_links(lesson)
     if workbook:
         ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
         with zipfile.ZipFile(folder / "tasks.xlsx") as archive:
@@ -165,6 +188,9 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
                     for index, row in enumerate(data["standard_test_gates"], 61):
                         if [values.get(f"{col}{index}", "") for col in "ABDF"] != row:
                             raise ValueError("XLSX standard test gate differs: " + row[0])
+                    for index, row in enumerate(data["single_core_coverage"], 75):
+                        if [values.get(f"{col}{index}", "") for col in "BCDEFG"] != row:
+                            raise ValueError("XLSX single-core coverage differs: " + row[0])
                 if key == "contracts":
                     for index, row in enumerate(data["abi_contract"]["3"]["fields"], 74):
                         if [values.get(f"{col}{index}", "") for col in "ABCD"] != [str(v) for v in row]:

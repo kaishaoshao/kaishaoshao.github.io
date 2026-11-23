@@ -1,16 +1,18 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》
 
-更新日期：2026-11-20（Asia/Shanghai）。
+更新日期：2026-11-23（Asia/Shanghai）。
 
 这是一套专为边缘 NPU/AI 芯片编译器开发者打造的实战教程，系统记录并教学如何在 OpenAI Triton 编译器体系下，从零实现 Google Coral Edge TPU / Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）的专用计算后端与执行运行时。
 
-全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，共规划 **10 门大课、44 个小章节**。每个小章节均独立成文，包含：**这节课做什么 + 核心代码实现 + 解释说明与注释 + 测试与验证代码**。
+全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，共规划 **11 章、46 节**。每个小章节均独立成文，包含：**这节课做什么 + 核心代码实现 + 解释说明与注释 + 测试与验证代码**。
 
 ---
 
 现在先完成 [第 1、2 章](tutorials/README.md#本轮开发入口)，用 Triton 源码生成 ELF，在 core0 上执行并读回。第 1 章的正式选项已在 compiler-1 验证。在 WSL 先核对 [1.3](tutorials/ch01-skeleton/03-frontend-options.md)，再做 [2.1](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)。[实测基线](plan.md#实测基线) 记录各仓库的已有结果。
 
 ## 全书目录导航
+
+先从 core0 的 AOT、标准 JIT 和逻辑 Grid 做起。第 7 章完成单核矩阵，第 8 章用覆盖表验收整条单核语法路径。随后依次验证单核多级存储、共享 SRAM 多核及多核分层。
 
 ### [第 1 章：验证 Triton 后端发现与 C++ 插件骨架](tutorials/ch01-skeleton/)（阶段 S0）
 - [1.1 节：确认工具链、后端发现与 C++ 扩展](tutorials/ch01-skeleton/01-toolchain-discovery.md) `[已完成]`：按八步复现后端骨架，包含完整源码、CMake 与 Python 注册链、缓存实测和排错。
@@ -27,10 +29,11 @@
 - [2.7 节：启动 core0 并关联每次加载与完成](tutorials/ch02-scalar-single-core/07-core0-execution.md) `[待实现]`：启动 core0 并关联每次加载与完成。
 - [2.8 节：完成第一份真实单核闭环报告](tutorials/ch02-scalar-single-core/08-scalar-report.md) `[待实现]`：完成第一份真实单核闭环报告。
 
-### [第 3 章：Block、Mask 与张量条件选择](tutorials/ch03-block-mask/)（阶段 S2）
+### [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](tutorials/ch03-block-mask/)（阶段 S2）
+- [3.0 节：在 core0 接通运行时参数与逻辑坐标](tutorials/ch03-block-mask/00-abi-v2-program-context.md) `[待实现]`
 - [3.1 节：将规则 block、算术与选择降低成有界循环](tutorials/ch03-block-mask/01-vector-add-loop.md) `[待实现]`：将规则 block、算术与选择降低成有界循环。
 - [3.2 节：只访问有效 lane，并正确实现显式 other](tutorials/ch03-block-mask/02-mask-guard.md) `[待实现]`：只访问有效 lane，并正确实现显式 other。
-- [3.3 节：让 core0 顺序执行一个以上逻辑 program](tutorials/ch03-block-mask/03-sequential-multi-program.md) `[待实现]`：让 core0 顺序执行一个以上逻辑 program。
+- [3.3 节：让 core0 顺序执行一至三维逻辑 Grid](tutorials/ch03-block-mask/03-sequential-multi-program.md) `[待实现]`：让 core0 顺序执行一至三维逻辑 Grid。
 - [3.4 节：覆盖长度、布局别名和 BLOCK 的正负边界](tutorials/ch03-block-mask/04-block-boundary.md) `[待实现]`：覆盖长度、布局别名和 BLOCK 的正负边界。
 
 ### [第 4 章：JIT 运行时与动态特化](tutorials/ch04-jit-runtime/)（阶段 S3）
@@ -52,29 +55,32 @@
 - [6.2 节：实现 sum/max、并列 argmax 与整数扫描](tutorials/ch06-vector-rvv/02-reduce-scan.md) `[待实现]`：实现 sum/max、并列 argmax 与整数扫描。
 - [6.3 节：把设备指令证据纳入向量阶段的累计验收](tutorials/ch06-vector-rvv/03-rvv-instructions.md) `[待实现]`：把设备指令证据纳入向量阶段的累计验收。
 
-### [第 7 章：多维 Grid 与多核调度（coral_rt）](tutorials/ch07-multicore-rt/)（阶段 S6）
-- [7.1 节：参数化核数及有效核掩码](tutorials/ch07-multicore-rt/01-core-mask.md) `[待实现]`：参数化核数及有效核掩码。
-- [7.2 节：定义可验证的 coral_rt 启动与依赖计划](tutorials/ch07-multicore-rt/02-coral-rt-dialect.md) `[待实现]`：定义可验证的 coral_rt 启动与依赖计划。
-- [7.3 节：接通有界队列、核内隔离及回收](tutorials/ch07-multicore-rt/03-bounded-queue-isolation.md) `[待实现]`：接通有界队列、核内隔离及回收。
-- [7.4 节：验证多核调度保持 Triton program 语义](tutorials/ch07-multicore-rt/04-multicore-semantics.md) `[待实现]`：验证多核调度保持 Triton program 语义。
+### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/)（阶段 S8）
+- [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[待实现]`
+- [7.2 节：为合法矩阵建立可验证的 tile 表示](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[待实现]`
+- [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) `[待实现]`
+- [7.4 节：验收 core0 矩阵、尾块与指令状态](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) `[待实现]`
 
-### [第 8 章：分层存储架构与显式 DMA（coral_mem）](tutorials/ch08-tiered-memory/)（阶段 S7）
-- [8.1 节：定义存储区域、权限、owner 及容量](tutorials/ch08-tiered-memory/01-region-resource-model.md) `[待实现]`：定义存储区域、权限、owner 及容量。
-- [8.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](tutorials/ch08-tiered-memory/02-tile-dma-range.md) `[待实现]`：从 mask 与 stride 求出合法 tile 和 DMA 段。
-- [8.3 节：把 copy、launch、wait 和回写串成有序计划](tutorials/ch08-tiered-memory/03-dma-ordering-visibility.md) `[待实现]`：把 copy、launch、wait 和回写串成有序计划。
-- [8.4 节：先让一核完整搬入、计算并写回](tutorials/ch08-tiered-memory/04-single-core-tiered.md) `[待实现]`：先让一核完整搬入、计算并写回。
-- [8.5 节：在四核分层执行后验证错误与恢复](tutorials/ch08-tiered-memory/05-multicore-recovery.md) `[待实现]`：在四核分层执行后验证错误与恢复。
+### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/)（阶段 S9）
+- [8.1 节：逐项补齐单核类型和算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待实现]`
+- [8.2 节：完成单核语法与指令的累计验收](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待实现]`
 
-### [第 9 章：INT8 Matrix 语法与 Coral Zvt 矩阵加速](tutorials/ch09-matrix-zvt/)（阶段 S8）
-- [9.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch09-matrix-zvt/01-dot-contract.md) `[待实现]`：提供 Coral 真实 dot 形状和类型契约。
-- [9.2 节：为合法矩阵建立可验证的 tile 表示](tutorials/ch09-matrix-zvt/02-tile-representation.md) `[待实现]`：为合法矩阵建立可验证的 tile 表示。
-- [9.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch09-matrix-zvt/03-zvt-instruction-gen.md) `[待实现]`：按固定 SDK 生成可执行的 Zvt 指令。
-- [9.4 节：核对矩阵结果、尾块和多核写回](tutorials/ch09-matrix-zvt/04-matrix-multicore-writeback.md) `[待实现]`：核对矩阵结果、尾块和多核写回。
+### [第 9 章：单核多级存储与显式 DMA（coral_mem）](tutorials/ch09-single-core-memory/)（阶段 S7）
+- [9.1 节：定义存储区域、权限、owner 及容量](tutorials/ch09-single-core-memory/01-region-resource-model.md) `[待实现]`
+- [9.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](tutorials/ch09-single-core-memory/02-tile-dma-range.md) `[待实现]`
+- [9.3 节：把 copy、launch、wait 和回写串成有序计划](tutorials/ch09-single-core-memory/03-dma-ordering-visibility.md) `[待实现]`
+- [9.4 节：先让一核完整搬入、计算并写回](tutorials/ch09-single-core-memory/04-single-core-tiered.md) `[待实现]`
 
-### [第 10 章：类型扩展与执行优化](tutorials/ch10-optimization-extension/)（阶段 S9）
-- [10.1 节：建立可解释的单缓冲性能基线](tutorials/ch10-optimization-extension/01-profiling-baseline.md) `[待实现]`：建立可解释的单缓冲性能基线。
-- [10.2 节：证明跨核搬运和计算有实际重叠](tutorials/ch10-optimization-extension/02-double-buffering-overlap.md) `[待实现]`：证明跨核搬运和计算有实际重叠。
-- [10.3 节：按目标和模式逐项增加类型与算子](tutorials/ch10-optimization-extension/03-type-op-extension.md) `[待实现]`：按目标和模式逐项增加类型与算子。
+### [第 10 章：共享 SRAM 上的多核调度（coral_rt）](tutorials/ch10-multicore-rt/)（阶段 S6）
+- [10.1 节：参数化核数及有效核掩码](tutorials/ch10-multicore-rt/01-core-mask.md) `[待实现]`
+- [10.2 节：定义可验证的 coral_rt 启动与依赖计划](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) `[待实现]`
+- [10.3 节：接通有界队列、核内隔离及回收](tutorials/ch10-multicore-rt/03-bounded-queue-isolation.md) `[待实现]`
+- [10.4 节：验证多核调度保持 Triton program 语义](tutorials/ch10-multicore-rt/04-multicore-semantics.md) `[待实现]`
+
+### [第 11 章：多核分层与执行优化](tutorials/ch11-multicore-memory/)（阶段 S10）
+- [11.1 节：验证多核分层执行与恢复](tutorials/ch11-multicore-memory/01-multicore-recovery.md) `[待实现]`
+- [11.2 节：建立可解释的单缓冲性能基线](tutorials/ch11-multicore-memory/02-profiling-baseline.md) `[待实现]`
+- [11.3 节：证明跨核搬运和计算有实际重叠](tutorials/ch11-multicore-memory/03-double-buffering-overlap.md) `[待实现]`
 
 ---
 

@@ -1,11 +1,13 @@
-# 7.1 节：参数化核数及有效核掩码
+# 10.1 节：参数化核数及有效核掩码
 
 ## 1. 这节课做什么
 - **功能目标**：参数化核数及有效核掩码。
 - **支持语法**：`多核配置参数与 Core Mask (1, 3, 15)`
 - **涉及方言**：TargetSpec 多核拓扑描述
-- **阶段标记**：`S6-01`（所属章节：第 7 章：多维 Grid 与多核调度（coral_rt））
+- **阶段标记**：`S6-01`（所属章节：第 10 章：共享 SRAM 上的多核调度（coral_rt））
 - **实现注意**：物理容量来自实际 TargetSpec。运行掩码选择可用核的子集。
+
+先通过 [ch08 的 G9 单核验收](../ch08-single-core-coverage/02-single-core-acceptance.md)，逻辑坐标复用 [3.3](../ch03-block-mask/03-sequential-multi-program.md) 的定义。此章从共享 SRAM 验证 1/2/4 核 placement。
 
 ## 2. 核心代码实现
 现有 RTL 在 `coralnpu` 的 `experiments/multicore/Cluster.scala` 与 `die/Die.scala`。PicoRV32 控制核管理四个私有 ITCM/DTCM 地址窗。固件已有如下核选择函数。[RTL 核簇](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/Cluster.scala) · [控制固件](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/runtime.c)

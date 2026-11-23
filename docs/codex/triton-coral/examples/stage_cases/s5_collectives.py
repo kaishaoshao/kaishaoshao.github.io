@@ -7,8 +7,10 @@ def reduction(kernel, n, **extra):
     data = [i % 31 - 15 for i in range(n)]
     block = max(16, 1 << (n - 1).bit_length())
     value = i32(sum(data)) if kernel == "reduce_sum" else max(data)
+    opcode = "vredsum.vs" if kernel == "reduce_sum" else "vredmax.vs"
     return step(kernel, {"X": buffer("i32", data), "Y": buffer("i32", [SENTINEL])},
-                {"N": n}, {"BLOCK": block}, expected={"Y": [value]}, **extra)
+                {"N": n}, {"BLOCK": block}, expected={"Y": [value]},
+                instruction_checks={"rvv": [opcode]}, **extra)
 
 
 def add_cases(add):

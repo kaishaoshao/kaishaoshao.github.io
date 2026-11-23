@@ -10,9 +10,14 @@
 
 原生路径保留实际指令证据；软件 lowering 在设备执行，检查运行库符号、资源和结果。额外精度格式或 descriptor 逐组合登记。对已知不支持的目标专用组合写诊断负例。
 
+区分两条源码路径。`S9.gather` / `S9.scatter` 检查基于索引的全局地址访问。`S9.tensor-gather.axis0` / `S9.tensor-gather.axis1` 检查载入张量后的 `tl.gather`，对应 `tt.gather`。错误 axis 要在启动前诊断。以后按实际接口给 descriptor gather/scatter 独立加用例。
+
+`S9.fp32-ieee-add` 用严格浮点配置测试 `x + (-0.0)`。AOT 和 JIT 都应保留零、无穷和次正规数的精确位模式。NaN 比较类别，允许 payload 变化。适配器依据 `encoding=ieee_bits` 把无符号整数搬到对应浮点缓冲，并按原位宽回读。
+
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" \
-  --stage S9 --case S9.fp32 --output "$CORAL_TEST_OUT/s9-types-ir"
+  --stage S9 --case S9.fp32-ieee-add \
+  --case S9.tensor-gather.axis0 --case S9.tensor-gather.axis1 --output "$CORAL_TEST_OUT/s9-types-ir"
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" \
   --stage S9 --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/s9-types"
 ```

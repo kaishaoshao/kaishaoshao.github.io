@@ -10,12 +10,14 @@
 
 同时核对数值及状态：整数边界用精确值，浮点用操作规定的误差或位模式；mask 用访存轨迹；RVV/Zvt 用指令与执行区间。记录编译选项、ELF、装载和回读。每个真实证据与当前生成的 kernel 对应。
 
+在实现或扩展这些组合后，把对应验收用例登记到覆盖表，然后移除 `plan.json` 中该条 `single_core_pending`。如果任一待补项仍存在，即使当前全部回归通过，G9 仍显示 `INCOMPLETE`。
+
 ## 3. 执行累计用例
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S9 --cumulative --list
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S9 --cumulative \
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S9 --cumulative --require-g9 \
   --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/g9-single-core"
 ```
 
-确认选择结果包含单核矩阵、RVV/Zvt 同会话和六项扩展语法的 AOT/JIT。`--list` 只检查用例集合。真实 RTL/设备结果与覆盖表一起验收。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。
+确认选择结果包含单核矩阵、RVV/Zvt 同会话和六项扩展语法的 AOT/JIT。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。

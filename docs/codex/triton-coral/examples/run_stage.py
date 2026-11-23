@@ -12,12 +12,21 @@ import subprocess
 import sys
 import uuid
 
-from suite import STAGE_ORDER, cases
+from suite import STAGE_ORDER, cases, coverage_case_ids
 from access import select_cases
 from kernels import source_sha256
 from trace_contract import check_trace
 
 HERE = Path(__file__).resolve().parent
+IEEE_FORMATS = {
+    "f32": (32, 0x7F800000, 0x007FFFFF),
+    "bf16": (16, 0x7F80, 0x007F),
+}
+INSTRUCTION_LINE = re.compile(
+    r"^[ \t]*([0-9a-fA-F]+):[ \t]+"
+    r"((?:[0-9a-fA-F]{2}[ \t]+){2,8}|[0-9a-fA-F]{4,16}[ \t]+)"
+    r"([a-zA-Z_][\w.]*)\b"
+)
 
 
 def digest(data):
@@ -27,6 +36,13 @@ def digest(data):
 def request_for(case, nonce=None):
     request = copy.deepcopy(case)
     for item in request["steps"]:
+        for name, buffer in item["buffers"].items():
+            if buffer.get("encoding") == "ieee_bits":
+                require(buffer["dtype"] in IEEE_FORMATS, "invalid IEEE bits dtype: " + name)
+                width = IEEE_FORMATS[buffer["dtype"]][0]
+                for value in buffer["values"]:
+                    require(type(value) is int and 0 <= value < (1 << width),
+                            "invalid IEEE input bit pattern: " + name)
         item["output_bindings"] = list(item.pop("expected"))
     request.setdefault("abi_version", 2)
     request.update(protocol=2, nonce=nonce or uuid.uuid4().hex, pipeline="current-mainline",
@@ -60,7 +76,7 @@ def check_elf(data):
     require(kind == 2 and machine == 243 and version == 1, "not a static RISC-V executable")
     require(phsize == 32 and phcount > 0 and offset >= 52, "invalid program header table")
     require(offset + phsize * phcount <= len(data), "truncated program headers")
-    executable = False
+    executable = []
     for index in range(phcount):
         typ, pos, va, pa, filesz, memsz, flags, align = struct.unpack_from("<IIIIIIII", data, offset + index * phsize)
         require(typ not in (2, 3), "dynamic/interpreter segment is outside the first static ABI")
@@ -69,23 +85,90 @@ def check_elf(data):
         require(filesz <= memsz and pos + filesz <= len(data), "invalid load segment")
         require(va + memsz <= 1 << 32 and pa + memsz <= 1 << 32, "segment address overflow")
         require(align in (0, 1) or (align & (align - 1) == 0 and (va - pos) % align == 0), "invalid segment alignment")
-        executable |= bool(flags & 1 and va <= entry < va + memsz)
-    require(executable, "entry is not inside an executable load segment")
+        if flags & 1 and filesz:
+            executable.append((va, pos, filesz))
+    require(any(va <= entry < va + size for va, _, size in executable),
+            "entry is not inside a file-backed executable load segment")
+    return executable
 
 
-def check_values(actual, expected, tolerance=None):
+def check_executed_instructions(elf, executable, disassembly, trace, checks):
+    """Tie the adapter's locked-SDK disassembly to the file bytes and executed PCs."""
+    listing = {}
+    for line in disassembly.decode("utf-8").splitlines():
+        match = INSTRUCTION_LINE.match(line)
+        if not match:
+            continue
+        pc, raw, mnemonic = match.groups()
+        fields = raw.split()
+        if len(fields) == 1:
+            # LLVM prints a RISC-V instruction word in numeric (little-endian) order.
+            if len(fields[0]) % 2:
+                continue
+            encoding = int(fields[0], 16).to_bytes(len(fields[0]) // 2, "little")
+        else:
+            encoding = bytes.fromhex(raw)
+        pc = int(pc, 16)
+        previous = listing.setdefault(pc, (encoding, mnemonic))
+        require(previous == (encoding, mnemonic), f"conflicting disassembly at PC 0x{pc:x}")
+
+    launches = {event["id"] for event in trace["events"] if event["kind"] == "launch"}
+    matched = {feature: set() for feature in checks}
+    for event in trace["events"]:
+        feature = event["kind"]
+        if feature not in checks:
+            continue
+        pc = event["pc"]
+        require(pc in listing, f"executed PC 0x{pc:x} missing from ELF disassembly")
+        encoding, mnemonic = listing[pc]
+        offsets = [pos + pc - base for base, pos, size in executable
+                   if base <= pc and pc + len(encoding) <= base + size]
+        require(len(offsets) == 1, f"executed PC 0x{pc:x} is outside a unique file-backed executable segment")
+        offset = offsets[0]
+        require(elf[offset:offset + len(encoding)] == encoding,
+                f"disassembly bytes differ from ELF at PC 0x{pc:x}")
+        if mnemonic in checks[feature]:
+            matched[feature].add(event["launch"])
+    for feature, allowed in checks.items():
+        missing = sorted(launches - matched[feature])
+        require(not missing, f"missing executed {feature} opcode {', '.join(allowed)} in launches {', '.join(missing)}")
+
+
+def check_values(actual, expected, tolerance=None, *, buffers=None):
     require(set(actual) == set(expected), "output binding set differs")
     for binding, values in expected.items():
         observed = actual[binding]
         require(len(observed) == len(values), "output length differs: " + binding)
+        spec = buffers.get(binding, {}) if buffers else {}
         for index, (got, want) in enumerate(zip(observed, values)):
-            require(type(got) in (int, float), "output is not numeric")
-            if type(want) is int:
+            if spec.get("encoding") == "ieee_bits":
+                width, exponent, fraction = IEEE_FORMATS[spec["dtype"]]
+                require(type(got) is int and 0 <= got < (1 << width),
+                        f"{binding}[{index}]: invalid IEEE output bit pattern")
+                if want == {"class": "nan"}:
+                    equal = (got & exponent) == exponent and (got & fraction) != 0
+                else:
+                    equal = type(want) is int and got == want
+            elif type(want) is int:
                 equal = type(got) is int and got == want
             else:
                 tol = tolerance or {"rtol": 0.0, "atol": 0.0}
-                equal = math.isfinite(got) and math.isclose(got, want, rel_tol=tol["rtol"], abs_tol=tol["atol"])
+                equal = (type(got) in (int, float) and math.isfinite(got) and
+                         math.isclose(got, want, rel_tol=tol["rtol"], abs_tol=tol["atol"]))
             require(equal, f"{binding}[{index}]: {got!r} != {want!r}")
+
+
+def g9_report(plan, results):
+    passing = {item["id"] for item in results if item["status"] == "pass"}
+    rows = []
+    for row in plan["single_core_coverage"]:
+        required = coverage_case_ids(row)
+        pending = plan["single_core_pending"][row[0]]
+        missing = [case_id for case_id in required if case_id not in passing]
+        rows.append({"coverage": row[0], "required_cases": required, "missing_cases": missing,
+                     "pending": pending, "status": "pass" if required and not (missing or pending) else "incomplete"})
+    ready = bool(rows) and all(row["status"] == "pass" for row in rows)
+    return {"gate": "G9", "status": "pass" if ready else "incomplete", "coverage": rows}
 
 
 def verify_response(case, request, response, root):
@@ -163,7 +246,8 @@ def verify_response(case, request, response, root):
             session_id, last_submission = observed, submission
         # A zero grid may return without compiling or launching any ELF.
         if not case.get("zero_launch"):
-            check_elf(artifact(records, "elf", root))
+            elf = artifact(records, "elf", root)
+            executable = check_elf(elf)
             require(invocation.get("compiled_elf_sha256") == records["elf"]["sha256"], "invoked ELF differs from compiled ELF")
             artifact(records, "llir", root)
             require(verification.get("llvm") is True and verification.get("elf") is True, "LLVM/ELF checks missing")
@@ -174,18 +258,23 @@ def verify_response(case, request, response, root):
             if source["kernel"] == "strided_bias":
                 require("linalg." in structured, "structured tensor computation missing")
         features = case["features"] + source.get("step_features", [])
-        if "rvv" in features or "zvt" in features:
-            artifact(records, "disassembly", root)
+        checks = source.get("instruction_checks", {})
+        require(set(checks) == set(features) & {"rvv", "zvt"} and all(checks.values()),
+                "instruction checks differ from requested feature evidence")
         trace = json.loads(artifact(records, "trace", root))
         check_trace(trace, source, {**case, "features": features})
-        check_values(result.get("outputs", {}), source["expected"], case.get("tolerance"))
+        if checks:
+            require(not case.get("zero_launch"), "zero-grid case cannot require an executed opcode")
+            check_executed_instructions(elf, executable, artifact(records, "disassembly", root), trace, checks)
+        check_values(result.get("outputs", {}), source["expected"], case.get("tolerance"),
+                     buffers=source["buffers"])
         if "cache_pattern" in case:
             require(result.get("cache_hit") is case["cache_pattern"][index], "cache hit pattern differs")
             require(bool(result.get("kernel_cache_key")), "cache key missing")
             cache_keys.append(result["kernel_cache_key"])
         if case.get("compare_single_buffer"):
             comparison = json.loads(artifact(records, "single_buffer_comparison", root))
-            check_values(comparison["outputs"], source["expected"])
+            check_values(comparison["outputs"], source["expected"], buffers=source["buffers"])
             require(all(type(comparison.get(k)) is int and comparison[k] > 0 for k in
                         ("single_cycles", "double_cycles")), "comparison cycle counters missing")
     if cache_keys:
@@ -204,11 +293,17 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--capabilities", type=Path, help="optional per-target JSON manifest with validated_capabilities")
+    parser.add_argument("--require-g9", action="store_true",
+                        help="fail a full S9 regression unless every G9 coverage item is closed")
     args = parser.parse_args()
+    full_g9 = args.stage == "S9" and args.cumulative and not args.case
+    if args.require_g9 and (not full_g9 or args.list or args.emit_only):
+        parser.error("--require-g9 needs a full --stage S9 --cumulative device run")
+    plan = json.loads((HERE.parent / "plan.json").read_text(encoding="utf-8"))
     if args.capabilities:
         capabilities = json.loads(args.capabilities.read_text(encoding="utf-8"))["validated_capabilities"]
     else:
-        capabilities = json.loads((HERE.parent / "plan.json").read_text(encoding="utf-8"))["testing"]["validated_capabilities"]
+        capabilities = plan["testing"]["validated_capabilities"]
     selected = select_cases(cases(), args.stage, cumulative=args.cumulative, ids=args.case,
                             include_optional=args.include_optional, validated=capabilities)
     if args.list:
@@ -241,6 +336,13 @@ def main():
         print("PASS", case["id"], "[" + case["mode"] + "]")
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print("Requests only:" if args.emit_only else "Evidence:", run_dir)
+    if full_g9:
+        gate = g9_report(plan, summary)
+        (run_dir / "g9.json").write_text(json.dumps(gate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        incomplete = sum(row["status"] != "pass" for row in gate["coverage"])
+        print(f"G9 {gate['status'].upper()}: {incomplete} coverage rows still open")
+        if args.require_g9 and gate["status"] != "pass":
+            return 1
     return 0
 
 

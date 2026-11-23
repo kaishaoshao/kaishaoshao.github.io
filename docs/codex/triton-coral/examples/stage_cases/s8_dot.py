@@ -17,7 +17,7 @@ def matmul_i8(m, n, k, region="shared", **extra):
                  "C": buffer("i32", [SENTINEL] * (m * sc), region)},
                 {"M": m, "N": n, "K": k, "SA": sa, "SB": sb, "SC": sc},
                 {"BM": 16, "BN": 16, "BK": 32}, [(m + 15) // 16, (n + 15) // 16, 1],
-                {"C": output}, **extra)
+                {"C": output}, instruction_checks={"zvt": ["vtmms.tvv"]}, **extra)
 
 def add_cases(add):
     for m, n, k in ((16, 16, 32), (17, 19, 35)):

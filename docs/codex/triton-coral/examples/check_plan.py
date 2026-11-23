@@ -10,7 +10,7 @@ import zipfile
 from abi import CAPACITY, FRAME_SIZE
 from access import select_cases
 from kernels import MODULE_KERNELS
-from suite import STAGES, STAGE_ORDER, cases, inventory
+from suite import STAGES, STAGE_ORDER, cases, coverage_case_ids, inventory
 
 HERE = Path(__file__).resolve().parent
 
@@ -93,9 +93,18 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
     if any(case["core_mask"] != 1 or "dma" in case["features"] for case in gate):
         raise ValueError("single-core coverage includes physical multi-core or tier DMA")
     gate_ids = {case["id"] for case in gate}
-    for row in data["single_core_coverage"]:
-        if any(ref not in gate_ids for ref in row[4].split("、") if ref.startswith("S")):
-            raise ValueError("coverage case unavailable at single-core exit: " + row[0])
+    coverage = {row[0]: coverage_case_ids(row) for row in data["single_core_coverage"]}
+    pending = data["single_core_pending"]
+    if len(coverage) != len(data["single_core_coverage"]) or set(coverage) != set(pending):
+        raise ValueError("G9 pending coverage does not match the required rows")
+    for name, required in coverage.items():
+        if not set(required) <= gate_ids:
+            raise ValueError("coverage case unavailable at single-core exit: " + name)
+        if (not isinstance(pending[name], list) or
+                any(not isinstance(item, str) or not item.strip() for item in pending[name])):
+            raise ValueError("invalid G9 pending checks: " + name)
+        if not required and not pending[name]:
+            raise ValueError("G9 coverage has neither a case nor a pending check: " + name)
     counts = data["testing"]["generated_counts"]
     if counts != {"kernels": len({name for stage in actual for name in stage["kernels"]}), "cases": len(catalog)}:
         raise ValueError("generated case/kernel counts differ")

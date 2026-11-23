@@ -17,7 +17,7 @@ def program_accesses(step, program):
 
     if name == "empty_kernel":
         return result
-    if name in ("scalar_copy", "scalar_add", "sum_scalars", "scalar_while"):
+    if name in ("scalar_copy", "scalar_add", "sum_scalars", "ordered_scalar_slots", "scalar_while"):
         add("X", "read", [0]); add("Y", "write", [0])
     elif name in ("block_add", "block_select", "fp32_add"):
         indices = range(program[0] * k["BLOCK"], min((program[0] + 1) * k["BLOCK"], a["N"]))
@@ -52,6 +52,11 @@ def program_accesses(step, program):
         nx, ny, _ = step["grid"]
         x, y, z = program
         add("Y", "write", [x + nx * (y + ny * z)])
+    elif name == "tensor_gather_i32":
+        add("X", "read", range(k["ROWS"] * k["COLS"]))
+        offsets = range(k["INDEX_ROWS"] * k["INDEX_COLS"])
+        add("Index", "read", offsets)
+        add("Y", "write", offsets)
     elif name == "indexed_copy":
         offsets = range(a["N"])
         indices = step["buffers"]["Index"]["values"][:a["N"]]

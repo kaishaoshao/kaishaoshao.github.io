@@ -2,6 +2,7 @@
 
 import ast
 import copy
+from itertools import permutations
 import json
 from pathlib import Path
 import struct
@@ -15,7 +16,10 @@ from check_plan import validate_plan
 from access import all_programs, program_accesses, select_cases
 from jit_entry import call_kernel
 from kernels import MODULE_KERNELS
-from run_stage import artifact, check_elf, check_trace, check_values, digest, request_for, verify_response
+from run_stage import (
+    artifact, check_elf, check_executed_instructions, check_trace, check_values,
+    digest, g9_report, request_for, verify_response,
+)
 from stage_cases.inputs import vector
 from suite import STAGE_ORDER, cases, inventory
 
@@ -211,6 +215,105 @@ class TutorialContractTests(unittest.TestCase):
         with self.assertRaises(ValueError): check_values({"Y": [float("nan")]}, {"Y": [0.0]})
         check_values({"Y": [0.5000001]}, {"Y": [0.5]}, {"rtol": 1e-5, "atol": 1e-6})
 
+    def test_abi_v3_ordered_signature_detects_every_scalar_permutation(self):
+        case = self.by_id["S3.abi-v3-order"]
+        item = case["steps"][0]
+        digits = tuple(item["scalars"][name] for name in "ABCDEF")
+        x = item["buffers"]["X"]["values"][0]
+        codewords = {x + sum(value << (4 * slot) for slot, value in enumerate(order))
+                     for order in permutations(digits)}
+        self.assertEqual(len(codewords), 720)
+        self.assertEqual(item["expected"]["Y"], [-2004195])
+        self.assertEqual(self.by_id[case["id"] + ".jit"]["abi_version"], 3)
+
+        class Kernel:
+            arg_names = ["A", "X", "B", "C", "Y", "D", "E", "F"]
+
+            def __getitem__(self, grid):
+                self.grid = grid
+
+                def call(*args, **constants):
+                    self.args = args
+                    return type("Compiled", (), {"asm": {"elf": _elf()}})()
+                return call
+
+        kernel = Kernel()
+        call_kernel(kernel, item, {"X": "device-X", "Y": "device-Y"},
+                    request_sha256="request", step_index=0)
+        self.assertEqual(kernel.args, (-8, "device-X", 3, -5, "device-Y", 7, 1, -2))
+
+    def test_ieee_bit_cases_preserve_signed_zero_and_validate_nan_class(self):
+        case = self.by_id["S9.fp32-ieee-add"]
+        item = case["steps"][0]
+        request = json.loads(json.dumps(request_for(case), allow_nan=False))
+        self.assertEqual(request["steps"][0]["buffers"]["X"]["values"], item["buffers"]["X"]["values"])
+        self.assertEqual(request["steps"][0]["buffers"]["Y"]["encoding"], "ieee_bits")
+        self.assertNotIn("expected", request["steps"][0])
+        # The adapter may return a different NaN payload; every other bit is checked.
+        good = [0, 0x80000000, 0x7f800000, 0xff800000, 0xffc00000, 1, 0x80000001]
+        check_values({"Y": good}, item["expected"], buffers=item["buffers"])
+        for index, value in ((1, 0), (2, 0xff800000), (4, 0x7f800000), (5, 0),
+                             (0, False), (0, -1), (0, 1 << 32), (0, 0.0)):
+            actual = good.copy()
+            actual[index] = value
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                check_values({"Y": actual}, item["expected"], buffers=item["buffers"])
+        invalid = copy.deepcopy(case)
+        invalid["steps"][0]["buffers"]["X"]["values"][0] = -1
+        with self.assertRaisesRegex(ValueError, "invalid IEEE input bit pattern"):
+            request_for(invalid)
+
+    def test_tensor_gather_axes_have_distinct_reference_and_access_contract(self):
+        for axis, expected_prefix in ((0, [23, 39, 55, -21]), (1, [-7, -42, -21, 0])):
+            with self.subTest(axis=axis):
+                case = self.by_id[f"S9.tensor-gather.axis{axis}"]
+                item = case["steps"][0]
+                self.assertEqual(item["expected"]["Y"][:4], expected_prefix)
+                expected = {("X", "read"): set(range(32)), ("Index", "read"): set(range(16)),
+                            ("Y", "write"): set(range(16))}
+                self.assertEqual(program_accesses(item, [0, 0, 0]), expected)
+                check_trace(_synthetic_trace(item, case), item, case)
+        self.assertEqual(self.by_id["S9.tensor-gather.bad-axis"]["error"], "NC_UNSUPPORTED_SHAPE")
+
+    def test_g9_requires_closed_coverage_even_when_registered_cases_pass(self):
+        plan = json.loads((HERE.parent / "plan.json").read_text())
+        selected = select_cases(cases(), "S9", cumulative=True)
+        reports = [{"id": case["id"], "status": "pass"} for case in selected]
+        gate = g9_report(plan, reports)
+        self.assertEqual(gate["status"], "incomplete")
+        self.assertTrue(any(row["pending"] for row in gate["coverage"]))
+        self.assertTrue(all(not row["missing_cases"] for row in gate["coverage"]))
+
+        small = {"single_core_coverage": [["coverage", "", "", "", "S1.copy"]],
+                 "single_core_pending": {"coverage": []}}
+        self.assertEqual(g9_report(small, [{"id": "S1.copy", "status": "prepared"}])["status"], "incomplete")
+        self.assertEqual(g9_report(small, [{"id": "S1.copy", "status": "pass"}])["status"], "pass")
+
+    def test_instruction_evidence_matches_elf_bytes_opcode_and_all_launches(self):
+        elf = bytearray(_elf())
+        struct.pack_into("<I", elf, 84, 0x02882257)  # vredsum.vs v4, v8, v16
+        segments = check_elf(elf)
+        trace = {"events": [{"kind": "launch", "id": "kernel/0"},
+                            {"kind": "rvv", "pc": 0x1000, "launch": "kernel/0"}]}
+        checks = {"rvv": ["vredsum.vs"]}
+        listing = b"   1000: 02882257     \tvredsum.vs\tv4, v8, v16\n"
+        check_executed_instructions(elf, segments, listing, trace, checks)
+        split_bytes = listing.replace(b"02882257", b"57 22 88 02")
+        check_executed_instructions(elf, segments, split_bytes, trace, checks)
+        with self.assertRaisesRegex(ValueError, "bytes differ"):
+            check_executed_instructions(elf, segments, listing.replace(b"02882257", b"0d0572d7"), trace, checks)
+        with self.assertRaisesRegex(ValueError, "missing executed rvv opcode"):
+            check_executed_instructions(elf, segments, listing.replace(b"vredsum.vs", b"vsetvli"), trace, checks)
+        trace["events"][-1]["pc"] = 0x2000
+        with self.assertRaisesRegex(ValueError, "missing from ELF disassembly"):
+            check_executed_instructions(elf, segments, listing, trace, checks)
+        with self.assertRaisesRegex(ValueError, "outside a unique file-backed"):
+            check_executed_instructions(elf, segments, listing.replace(b"1000:", b"2000:"), trace, checks)
+        trace["events"][-1]["pc"] = 0x1000
+        trace["events"].append({"kind": "launch", "id": "kernel/1"})
+        with self.assertRaisesRegex(ValueError, "kernel/1"):
+            check_executed_instructions(elf, segments, listing, trace, checks)
+
     def test_elf_placeholder_truncation_and_entry(self):
         good = bytearray(_elf()); check_elf(good)
         for wrong in (b"/* Coral Binary */", good[:60], good[:84]):
@@ -368,20 +471,27 @@ class TutorialContractTests(unittest.TestCase):
 
             def write(index, kind, content):
                 record = response["results"][index]["artifacts"].setdefault(kind, {"path": f"{index}.{kind}"})
-                raw = json.dumps(content).encode()
+                raw = content if isinstance(content, bytes) else json.dumps(content).encode()
                 (root / record["path"]).write_bytes(raw)
                 record["sha256"] = digest(raw)
 
+            words = {"rvv": 0x02882257, "zvt": 0xf28800f7}
             for index, source in enumerate(case["steps"]):
+                feature, = source["step_features"]
+                word = words[feature]
+                elf = bytearray(_elf())
+                struct.pack_into("<I", elf, 84, word)
+                write(index, "elf", bytes(elf))
                 call = read(index, "invocation")
-                write(index, "invocation", {**call, "session_id": "single-session", "submission_seq": index})
+                write(index, "invocation", {**call, "session_id": "single-session",
+                                            "submission_seq": index, "compiled_elf_sha256": digest(elf)})
                 trace = read(index, "trace")
-                launch = next(e for e in trace["events"] if e["kind"] == "launch")
-                for feature in source["step_features"]:
+                for launch in [e for e in trace["events"] if e["kind"] == "launch"]:
                     trace["events"].append({"kind": feature, "launch": launch["id"],
                                             "core": launch["core"], "cycle": launch["start"], "pc": 0x1000})
                 write(index, "trace", trace)
-                write(index, "disassembly", "synthetic fixture")
+                opcode, = source["instruction_checks"][feature]
+                write(index, "disassembly", f"1000: {word:08x} {opcode}\n".encode())
 
             verify_response(case, request, response, root)
             middle = read(1, "invocation")

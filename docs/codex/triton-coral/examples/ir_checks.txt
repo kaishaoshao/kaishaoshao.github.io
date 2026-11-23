@@ -96,3 +96,17 @@
 // FINALLLVM-NOT: tts.
 // FINALLLVM-NOT: linalg.
 // FINALLLVM: define
+
+
+// ABIORDER-LABEL: tt.func public @ordered_scalar_slots
+// ABIORDER-SAME: %A: i32{{.*}}%X: !tt.ptr<i32>{{.*}}%B: i32{{.*}}%C: i32{{.*}}%Y: !tt.ptr<i32>{{.*}}%D: i32{{.*}}%E: i32{{.*}}%F: i32
+// ABIORDER: arith.muli
+// ABIORDER: tt.store
+// TENSORGATHER0-LABEL: tt.func public @tensor_gather_i32
+// TENSORGATHER0: tt.gather {{.*}} {axis = 0 : i32}
+// TENSORGATHER1-LABEL: tt.func public @tensor_gather_i32
+// TENSORGATHER1: tt.gather {{.*}} {axis = 1 : i32}
+// IEEEADD-LABEL: tt.func public @fp32_add
+// IEEEADD: arith.constant dense<-0.000000e+00>
+// IEEEADD: arith.addf
+// GATHERBADAXIS: gather axis 2 must be < source rank (2)

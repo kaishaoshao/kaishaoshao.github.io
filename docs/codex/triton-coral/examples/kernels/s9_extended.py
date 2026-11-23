@@ -1,4 +1,4 @@
-"""S9 optional dtype, irregular memory and operation coverage."""
+"""S9 dtype, irregular memory and operation coverage."""
 
 import triton
 import triton.language as tl
@@ -29,6 +29,19 @@ def indexed_copy(X, Index, Y, N, SCATTER: tl.constexpr, BLOCK: tl.constexpr):
     else:
         value = tl.load(X + index, mask=mask, other=0)
         tl.store(Y + offsets, value, mask=mask)
+
+
+@triton.jit
+def tensor_gather_i32(X, Index, Y, ROWS: tl.constexpr, COLS: tl.constexpr,
+                      INDEX_ROWS: tl.constexpr, INDEX_COLS: tl.constexpr, AXIS: tl.constexpr):
+    rows = tl.arange(0, ROWS)
+    cols = tl.arange(0, COLS)
+    source = tl.load(X + rows[:, None] * COLS + cols[None, :])
+    index_rows = tl.arange(0, INDEX_ROWS)
+    index_cols = tl.arange(0, INDEX_COLS)
+    offsets = index_rows[:, None] * INDEX_COLS + index_cols[None, :]
+    indices = tl.load(Index + offsets)
+    tl.store(Y + offsets, tl.gather(source, indices, axis=AXIS))
 
 
 @triton.jit

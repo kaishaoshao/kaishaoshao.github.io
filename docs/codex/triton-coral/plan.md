@@ -198,7 +198,7 @@ triton-coral/
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
 | S3-01 | 接通 Coral driver 与 launcher 的真实分派。 | 主机 `test_jit_helper_uses_getitem_and_runtime_order` 先核对调用顺序。具备 buffer 后用 `S1.copy.jit` 检查实际路径。 | 设备执行要使用真实 buffer。实际分派与输出 ELF 的哈希要能对应。 |
-| S3-02 | 实现 buffer 生命周期和 v3 六运行参数。 | 主机 `test_v3_six_scalar_roundtrip_and_offset`。设备 `S3.abi-v3` 写回 11。`S3.abi-v2-capacity` 与 `S3.bad-buffer` 在启动前拒绝。 | 保留 v2 兼容。按函数签名分别分配 binding/scalar 槽位，constexpr 仅用于编译。 |
+| S3-02 | 实现 buffer 生命周期和 v3 六运行参数。 | 主机 `test_v3_six_scalar_roundtrip_and_offset`。设备 `S3.abi-v3` 写回 11。`S3.abi-v2-capacity` 与 `S3.bad-buffer` 在启动前拒绝。 `S3.abi-v3-order` 和 `S3.abi-v3-order.jit` 验证交错指针、负标量和槽位顺序。 | 保留 v2 兼容。按函数签名分别分配 binding/scalar 槽位，constexpr 仅用于编译。 |
 | S3-03 | 实现可复现的 JIT 特化和缓存。 | 设备 `S3.cache` 同一会话应为 miss、hit、miss，同时对比输出。 | 运行时输入可变化。constexpr、代码相关的目标特性、ABI 与工具链身份变化应得到正确缓存行为。 |
 | S3-04 | 用标准 JIT 验收单核基础能力。 | 累计 S0–S3。重点跑 `S2.vector-add.jit`、`S3.zero-grid`、`S3.abi-v3.jit`。 | 早期用例的 `.jit` 镜像归 S3。零 grid 要核对无 launch 和输出未变。 |
 
@@ -245,7 +245,7 @@ triton-coral/
 | --- | --- | --- | --- |
 | S5-01 | 按目标 VLEN 和动态 VL 分段向量化。 | 待补向量 lowering 的跨 VLEN、尾部和 ISA 禁用检查。`S5.reduce_sum.n1000` 随归约接通后确认实际 RVV。 | BLOCK 是逻辑大小。推进索引用实际 VL，尾部的 mask 和初值要明确。 |
 | S5-02 | 实现 sum/max、并列 argmax 与整数扫描。 | `S5.reduce_sum.n37`、`S5.reduce_max.n1000`、`S5.argmax.n1`、`S5.argmax.n5`、`S5.scan`。源码用 `REDUCE`、`SCAN`。 | 归约初值依算子而定。argmax 并列选左侧，最小值不能被 padding 抢占。 |
-| S5-03 | 把设备指令证据纳入向量阶段的累计验收。 | 累计 S0–S5。sum/max 同时保存反汇编和指令轨迹，argmax 与 scan 对照每个结果。 | 把 RVV 事件绑定到当前 kernel 和实际执行区间。G5 后可独立推进浮点扩展。 |
+| S5-03 | 把设备指令证据纳入向量阶段的累计验收。 | 累计 S0–S5。sum/max 同时保存反汇编和指令轨迹，argmax 与 scan 对照每个结果。 每次 launch 把归约 opcode 的 PC 与 ELF 指令字节对应。 | 把 RVV 事件绑定到当前 kernel 和实际执行区间。G5 后可独立推进浮点扩展。 |
 
 **G5 验收**  sum/max 跨 VLEN 正确、尾块合法并有 RVV 轨迹。argmax 并列选左侧，扫描每一个有效前缀都正确。
 
@@ -267,7 +267,7 @@ triton-coral/
 | S8-01 | 提供 Coral 真实 dot 形状和类型契约。 | `S8.dot.16x16x32.mask1` 用 `--backend-options` 生成 TTIR，检查 `DOT`。`S8.reject-v2` 验证容量诊断。 `S8.bad-tile` 检查不满足下界的 tile。 | 源码 tile、硬件 K 子块和运行时 M/N/K 分开。正式验收移除教程下界覆盖。 |
 | S8-02 | 为合法矩阵建立可验证的 tile 表示。 | 待补 tile verifier 正负例，覆盖形状、布局、累加类型和状态活跃区间。17×19×35 用例随 S8-04 核对尾块。 | 第一版让 layout、pack 和尾块策略显式可检查。tail 需要合法补零与受控写回。 |
 | S8-03 | 按固定 SDK 生成可执行的 Zvt 指令。 | 待补目标代码的汇编/反汇编回归。`S8.dot.16x16x32.mask1` 接通后检查实际 Zvt 轨迹。 | 核对 mstatus 使能及矩阵配置状态。矩阵活跃区间内要保护 mtype/altfmt，注意 vsetvli 的影响。 |
-| S8-04 | 验收 core0 的矩阵结果、尾块和指令状态。 | `S8.dot.16x16x32.mask1`、`S8.dot.17x19x35.mask1.jit`、`S8.state-reload.jit`、`S8.reject-v2`。 | A/B/C 用共享 SRAM。核对栈与 DTCM 打包预算、唯一写回、同会话顺序和各步真实指令。 |
+| S8-04 | 验收 core0 的矩阵结果、尾块和指令状态。 | `S8.dot.16x16x32.mask1`、`S8.dot.17x19x35.mask1.jit`、`S8.state-reload.jit`、`S8.reject-v2`。 每次矩阵 launch 必须找到 `vtmms.tvv`，同时核对 PC 和 ELF 原始字节。 | A/B/C 用共享 SRAM。核对栈与 DTCM 打包预算、唯一写回、同会话顺序和各步真实指令。 |
 
 **G8 验收**  INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。
 
@@ -286,8 +286,8 @@ triton-coral/
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
-| S9-03 | 逐项补齐单核类型、非规则访存、排序与原子。 | `S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add` 及 JIT 镜像。 | 逐操作登记精度与软件/原生路径。未补齐的组合按覆盖表阻塞承诺或给出诊断。 |
-| S9-04 | 按覆盖表完成单核累计验收。 | 用累计 S9 选择器验证所有已列单核用例；另核对覆盖表中的待补边界、资源和不支持项诊断。 | 用标准源码及设备证据核销，每个目标和模式分别登记。此门禁通过后再开始多核。 |
+| S9-03 | 逐项补齐单核类型、非规则访存、排序与原子。 | `S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add` 及 JIT 镜像。 `S9.fp32-ieee-add`、`S9.tensor-gather.axis0`、`S9.tensor-gather.axis1` 及 JIT 镜像。`S9.tensor-gather.bad-axis` 检查拒绝路径。 | 逐操作登记精度与软件/原生路径。未补齐的组合按覆盖表阻塞承诺或给出诊断。 |
+| S9-04 | 按覆盖表完成单核累计验收。 | 用累计 S9 选择器验证所有已列单核用例；另核对覆盖表中的待补边界、资源和不支持项诊断。 完整累计生成 `g9.json`。使用 `--require-g9` 确认覆盖表逐项关闭。 | 用标准源码及设备证据核销，每个目标和模式分别登记。此门禁通过后再开始多核。 |
 
 **G9 验收**  约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。
 
@@ -438,7 +438,7 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 
 已有芯片报告包含 C/RVV/Zvt 镜像。2026-11-23 又在 WSL 隔离目录按 ch02 从 Triton 源码生成 ELF，用 compiler-1 VME RTL 跑通 O0/O2 各五个 S1 AOT 用例。这是参考实现的实测记录。任务进度与工程工作树的验收分别记录。 [2.8 实测记录](tutorials/ch02-scalar-single-core/08-scalar-report.md#5-实测记录)
 
-样例目录包含 24 个 kernel 和 144 个用例定义。`4f045a9d77` 的 Coral 教程选项在 S0～S7 验证 27 个特化，加入提议的 INT8 dot 下界后共 34 个。Coral 默认模式通过 4 组 lit，离线 CUDA 模式通过 5 组。这些覆盖数来自原始前端记录。当前正式选项的新增证据见 1.3 节。
+样例目录包含 26 个 kernel 和 153 个用例定义。`4f045a9d77` 的 Coral 教程选项在 S0～S7 验证 27 个特化，加入提议的 INT8 dot 下界后共 34 个。Coral 默认模式通过 4 组 lit，离线 CUDA 模式通过 5 组。这些覆盖数来自原始前端记录。当前正式选项的新增证据见 1.3 节。
 
 2026-11-23 重排后，WSL 的 36 项主机自检、Coral 基础 lit 4 项及离线 CUDA lit 5 项通过。新逻辑 Grid、单核 dot 预览和 FP32 生成了 TTIR。Coral 的正式 dot lit 仍等后端回调，S10 的新请求本次只验证准备步骤。
 
@@ -453,11 +453,11 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 | S0 | S0.frontend | scalar-and-block.test；正式选项检查；S0.bad-target | 确认注册与 LLVM，拷贝及加法经正式选项生成 TTIR，错误目标有诊断。 |
 | S1 | S1.copy、S1.add、S1.wrap、S1.reload | verifier.mlir；S1.empty.llvm；S1.bad-abi | core0 真实 ELF 算对。先用 AOT 闭环，空函数先单独检查 LLVM 方言。 |
 | S2 | S2.abi-grid-tail、S2.grid.2d、S2.grid.3d、S2.vector-add、S2.mask.* | VECADD；v2 参数帧、逻辑访问和坐标断言 | ABI v2 支持动态 N，core0 一至三维 Grid 不重不漏，block、mask、尾块与原地路径正确。 |
-| S3 | S1.copy.jit、S2.vector-add.jit、S3.cache、S3.zero-grid、S3.abi-v3.jit | ABI codec 断言；S3.abi-v2-capacity、S3.bad-buffer | 标准 kernel[grid] 调用、缓存和零工作正确，六运行参数按 v3 传递。 |
+| S3 | S1.copy.jit、S2.vector-add.jit、S3.cache、S3.zero-grid、S3.abi-v3.jit、S3.abi-v3-order.jit | ABI codec 断言；S3.abi-v2-capacity、S3.bad-buffer | 标准 kernel[grid] 调用、缓存和零工作正确，六运行参数按 v3 传递。 |
 | S4 | S4.stride-broadcast.jit、S4.transpose.jit、S4.loop.*、S4.while.* | structured-and-grid.test；真实 TTS、Linalg、Bufferization verifier | 非紧密 stride、转置、循环携带量和 0 次迭代算对。 |
-| S5 | S5.reduce_sum.*、S5.reduce_max.*、S5.argmax.*、S5.scan.jit | REDUCE/SCAN；RVV 指令轨迹和 VLEN 边界 | 验证规约初值、argmax 并列、scan 前缀、RVV 尾块。 |
-| S8 | S8.dot.*.mask1 与 JIT；S8.state-reload；S8.reject-v2、S8.bad-tile | dot.test；tile 合法性、Zvt 轨迹和同会话顺序 | INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。 |
-| S9 | S9.fp32、S9.bf16、S9.gather、S9.scatter、S9.sort、S9.atomic-add 及 JIT 镜像；累计 S9 | advanced-source.test；单核覆盖表、设备精度及资源边界 | 约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。 |
+| S5 | S5.reduce_sum.*、S5.reduce_max.*、S5.argmax.*、S5.scan.jit | REDUCE/SCAN；RVV 指令轨迹和 VLEN 边界；逐 launch 核对归约 opcode、PC、ELF | 验证规约初值、argmax 并列、scan 前缀、RVV 尾块。 |
+| S8 | S8.dot.*.mask1 与 JIT；S8.state-reload；S8.reject-v2、S8.bad-tile | dot.test；tile 合法性、Zvt 轨迹和同会话顺序；逐 launch 核对 vtmms.tvv、PC、ELF | INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。 |
+| S9 | S9 的基础类型与不规则操作、S9.fp32-ieee-add、S9.tensor-gather.* 及 JIT 镜像；累计 S9 | advanced-source.test；逐组合覆盖表、IEEE 位模式、资源及 g9.json | 约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。 |
 | S7 | S7.tiers.mask1 与 JIT；S7.hbf-write、S7.owner、S7.dma-mid | DMA 路径、buffer 版本、停止与重启断言 | 同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。 |
 | S6 | S6.grid.*、S6.dot.shared.mask15.jit | GRID3D；核掩码、唯一写入和队列回收断言 | 复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。 |
 | S10 | S7.tiers.mask15.jit、S8.dot.17x19x35.mask15.jit、S9.overlap.jit、S10.dma-mid | 分层、恢复、版本、重叠和单/双缓冲对照 | 四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。 |
@@ -470,19 +470,19 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 
 | 语法或功能 | 类型与合法组合 | 设备及执行模式 | 实现路径 | 首批标准用例 | 验收边界与待补检查 |
 | --- | --- | --- | --- | --- | --- |
-| 签名、Grid 与启动 | v2 的 ptr+i32；v3 的三指针/六标量；一至三维 Grid | core0 \| AOT / JIT | 共享签名与坐标；RV32 入口 | S2.abi-grid-tail、S2.grid.3d、S3.abi-v3.jit | 检查 runtime 参数、constexpr、缓存、零工作和 ABI 超量诊断。 |
+| 签名、Grid 与启动 | v2 的 ptr+i32；v3 的三指针/六标量；一至三维 Grid | core0 \| AOT / JIT | 共享签名与坐标；RV32 入口 | S2.abi-grid-tail、S2.grid.3d、S3.abi-v3.jit、S3.abi-v3-order、S3.abi-v3-order.jit | 检查 runtime 参数、constexpr、缓存、零工作和 ABI 超量诊断。 |
 | 张量访存和布局 | i32 基础；连续及非紧密 stride；原地、mask/other | core0 \| AOT / JIT | TTIR→SCF / TTS / Linalg→LLVM | S2.other、S2.inplace、S2.mask.n0.b16、S4.stride-broadcast.jit | 全假 mask 检查实际访问；补对齐、地址溢出与合法别名边界。 |
 | 形状与控制流 | 广播、reshape/transpose；constexpr；动态 for/while/if | core0 \| AOT / JIT | Tensor / Linalg / SCF | S4.transpose.jit、S4.while.0 | 检查循环携带、零迭代、选择与形状诊断。 |
 | 整数与位运算 | 已约定的有符号/无符号位宽；逐项登记宽整数、转换和移位 | core0 \| AOT / JIT | RV32IMF / RVV 或软件展开 | S1.wrap、S2.constexpr.1 | 补各承诺位宽的符号、截断、回绕和移位边界；宽整数与设备指针宽度独立。 |
-| 浮点、转换与数学 | FP32 基础运算、BF16 load/widen；其他格式与数学函数逐项登记 | core0 \| AOT / JIT | RV32F 或设备端软件 lowering | S9.fp32、S9.bf16.jit | 补 NaN/Inf、±0、舍入、FMA/归约精度；数学近似按函数定误差，软件路径检查链接及资源。 |
+| 浮点、转换与数学 | FP32 基础运算、BF16 load/widen；其他格式与数学函数逐项登记 | core0 \| AOT / JIT | RV32F 或设备端软件 lowering | S9.fp32、S9.bf16.jit、S9.fp32-ieee-add、S9.fp32-ieee-add.jit | FP32 的 ±0、±Inf、NaN 与最小次正规数已有按位用例。各承诺数学函数、舍入及 FMA/归约精度仍需专门证明。 |
 | 向量归约、扫描与排序 | i32；BLOCK 超 VLEN、尾块、并列和极值 | core0 \| AOT / JIT | Vector→RVV；排序选择算法 | S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort.jit | 精确核对整数与并列规则；声明 RVV 的用例绑定执行区间内的指令轨迹。 |
-| 间接访存 | i32 索引 gather、无重复目的 scatter；掩码和越界约束 | core0 \| AOT / JIT | 设备端索引与访存 | S9.gather、S9.scatter.jit | 补重复索引、无效 lane 与越界；对冲突写给出协议或诊断。 |
+| 间接访存与张量 gather | i32 指针间接读写；二维 tl.gather axis=0/1 与不支持 axis 诊断 | core0 \| AOT / JIT | 设备端索引与访存 | S9.gather、S9.scatter.jit、S9.tensor-gather.axis0、S9.tensor-gather.axis0.jit、S9.tensor-gather.axis1、S9.tensor-gather.axis1.jit、S9.tensor-gather.bad-axis | 张量 gather 检查索引所在轴和结果形状。间接地址还要补重复索引、无效 lane 与越界。 |
 | 矩阵与指令状态 | INT8→INT32，16×16×32 / 17×19×35；FP16、BF16、dot_scaled 分别登记 | core0 \| AOT / JIT \| Zvt | tt.dot→Linalg / tile→Zvt | S8.dot.16x16x32.mask1、S8.dot.17x19x35.mask1.jit、S8.state-reload.jit | 核对 M/N/K 边界、布局、scratch 和同会话 RVV/Zvt；拒绝未经验证的签名与精度。 |
 | 单 program 原子 | i32 add，返回旧值并更新；逐项登记原子操作和内存序 | core0 \| AOT / JIT | 声明并验证设备原子路径 | S9.atomic-add、S9.atomic-add.jit | 已有样例只证明单 program 观测；跨核竞争、GPU scope、内存序与协作进展另验收。 |
 | descriptor 与目标专用接口 | shape/stride/padding；内联汇编和特定目标 API 各自列项 | core0 \| 前端 / 设备 | 合法访存、软件端实现或诊断 | 待补标准源正/负用例 | 给每个组合记录可执行或拒绝；硬件专用 API 需明确目标，不能用其他后端的指令当 Coral 支持。 |
 | 装载、资源与恢复 | ITCM/DTCM 栈、参数和 scratch；地址及会话界限 | core0 \| 主机断言 / RTL | 静态链接、加载器与控制固件 | S1.reload、S1.bad-abi、S8.reject-v2 | 补无 DMA 的容量、trap、超时及重用用例；记录源码到指令与回读的证据链。 |
 
-六项 S9 基础扩展样例在 G5 后可以单独运行。已验收模式可通过 `--capabilities` 提前纳入累计回归，从 G9 起 AOT/JIT 基础样例自动纳入。`--list` 和 `--emit-only` 用来核对用例集合及请求。设备结果与本表中的待补正例/负例一起决定 G9。
+六项 S9 基础扩展样例在 G5 后可以单独运行。已验收模式可通过 `--capabilities` 提前纳入累计回归，从 G9 起 AOT/JIT 基础样例自动纳入。`--list` 和 `--emit-only` 用来核对用例集合及请求。完整 `--stage S9 --cumulative` 附带 `g9.json`，逐行列出本次尚缺的用例和 `plan.json` 中的 `single_core_pending`。需要判断能否进入多核时加 `--require-g9`。只有本轮所需用例通过、且登记的待补项已逐项对应新证据并清空，才返回 G9 通过。普通累计运行仍可用于逐步开发。
 
 ### 真实执行适配器协议（版本2）
 
@@ -501,7 +501,11 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 | `aot` / `jit` | TTIR、真实 `llir`/`elf`/`trace`、LLVM/ELF 验证结果、调用记录和完整 `outputs`。`execution` 为 `rtl` 或 `device`。 |
 | 零 grid | 标准 JIT 调用记录、没有 launch 的轨迹和保持原样的输出。可以直接返回。 |
 
-`same_session` 请求的每份 invocation 记录同一非空 `session_id` 和递增 `submission_seq`。`step_features` 指明该步需要的指令，反汇编及轨迹绑定到对应 kernel 的执行区间。`S8.state-reload` 用于区分真正的同会话切换与分别启动的用例。
+`same_session` 请求的每份 invocation 记录同一非空 `session_id` 和递增 `submission_seq`。`step_features` 指明该步需要的指令，反汇编及轨迹绑定到对应 kernel 的执行区间。`S8.state-reload` 用于区分同会话切换与分别启动的用例。
+
+RVV/Zvt 步骤的 `instruction_checks` 列出允许的归约或矩阵 opcode。适配器使用锁定 SDK 的 `llvm-objdump -d` 保存带原始指令字的完整反汇编，PC 使用 ELF 中的设备局部地址。校验器把轨迹 PC、可执行加载段、指令字节和每次 launch 的预期 opcode 对齐。例如 signed sum/max 核对 `vredsum.vs` / `vredmax.vs`，INT8 矩阵核对 `vtmms.tvv`。
+
+需要精确检查 FP32 或 BF16 的绑定设置 `encoding: ieee_bits`，输入和回读使用位宽匹配的无符号整数。宿主按位比较有限数、零和无穷。NaN 期望可用 `{"class":"nan"}`，这项断言允许设备返回不同 payload。普通数值用例继续使用原有精确或容差断言。
 
 #### 参数 ABI：G1保留v2，G3必须交付v3
 
@@ -803,7 +807,7 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
 | S3-01 | 实现真实 driver 和 launcher 接口 | 按本地 CompiledKernel 实际调用链补齐启动、设备/串行 stream 及装载接口。明确激活 Coral，移除无条件激活和伪零计时。 | S2-04 | 能够执行的 driver | 通过 jit_entry.launch 调用实际 `kernel[grid](...)`，Coral driver 选择及返回 CompiledKernel 的 ELF 与执行 ELF 哈希相符。AOT 不能冒充 JIT；零 grid 不启动，计时包含完成等待并分清冷启动。 |
-| S3-02 | 提供设备 buffer 与显式拷贝 | 实现设备 buffer/别名 view 与显式拷贝；保留 v2（68B、3 binding/4 scalar），必须实现 v3（128B、8 binding/12 个32位 scalar）及编译器 wrapper/控制固件一致解析。v3 六参数正例和 v2 超槽位负例属于 G3，不依赖 DMA/多核。 沿用 S2 的签名顺序和逻辑坐标，实现通用 v3 映射，保留 v2 的已有回归。 | S3-01 | 设备 buffer 接口与参数布局 | S3.abi-v3 的 AOT/JIT 六运行参数均正确，v2 容量错误在启动前拒绝；头/size/count/空槽/地址/32位溢出校验通过。资源确认完成或恢复前不释放复用，宿主/失效指针不能启动。 |
+| S3-02 | 提供设备 buffer 与显式拷贝 | 实现设备 buffer/别名 view 与显式拷贝；保留 v2（68B、3 binding/4 scalar），必须实现 v3（128B、8 binding/12 个32位 scalar）及编译器 wrapper/控制固件一致解析。v3 六参数正例和 v2 超槽位负例属于 G3，不依赖 DMA/多核。 沿用 S2 的签名顺序和逻辑坐标，实现通用 v3 映射，保留 v2 的已有回归。 | S3-01 | 设备 buffer 接口与参数布局 | S3.abi-v3 的 AOT/JIT 六运行参数均正确，v2 容量错误在启动前拒绝；头/size/count/空槽/地址/32位溢出校验通过。资源确认完成或恢复前不释放复用，宿主/失效指针不能启动。 交错参数样例区分六个标量的任意槽位交换，并通过 AOT/JIT。 |
 | S3-03 | 接通 JIT 调用与缓存 | 支持 `kernel[grid](...)` 的常量/运行参数。复用已有 AOT 仿真桥也可形成首版 JIT；缓存绑定 LLVM、补丁、ABI、代码生成及目标配置。 | S3-02 | 可调用的 JIT 及正确缓存 | 相同配置可命中，配置变化能失效；源码和输入变化产生正确结果。冷启动开销如实记录。 |
 | S3-04 | 验收标准 JIT 闭环 | 运行 S3.cache 的同会话三次调用：同常量换输入命中缓存，换 DELTA 重新特化；另测零 grid、失效 buffer、错误与真实计时。 | S3-03 | G3 JIT 验收报告 | S0～S3 累计通过，S1/S2 正例有实际 JIT 镜像用例；标准调用记录、ELF、cache key/hit 与运行结果对应。v3 六参数通过，零 grid 不启动，失效对象不发任务。 |
 
@@ -848,7 +852,7 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | --- | --- | --- | --- | --- | --- |
 | S5-01 | 实现目标宽度向量化 | 在结构化主线对 Linalg/Vector 做 strip mining 和合法化，并在入口开启 mstatus.VS（0x600）。BLOCK 与目标 VLEN 分开，处理 VL、mask、对齐与尾部，同时限制循环展开防 8 KiB ITCM 溢出。 | S4-06 | 真实 RVV kernel | 反汇编存在 RVV 运算及所需配置指令；大 BLOCK 仍正确，不能仅靠 LLVM IR 中的 vector 类型验收。 |
 | S5-02 | 实现核内整数向量归约 | 实现整数 tl.sum/tl.max 的 RVV lowering，保持初值、扩展、signedness 和尾部。再实现 argmax 并列规则和整数前缀扫描。 | S5-01,S4-04 | 核内归约实现 | sum/max 在长度 1/3/37/1000 与参考一致，含真实 RVV 反汇编和执行轨迹。argmax 并列与 INT32_MIN、cumsum 尾块通过 AOT/JIT 数值断言。 |
-| S5-03 | 验收单核 RVV 主线 | 比较标量参考与 RVV 结果，记录实际指令、资源、数值、AOT/JIT 和错误回归。 | S5-02 | G5 RVV 报告 | S0～S5 累计 AOT/JIT、BLOCK>VLEN、尾部、数值、指令及资源检查通过；VLEN=128 仅为当前配置。G5 后可独立推进 S9-03，已验收类型按能力/模式清单进入累计回归。 |
+| S5-03 | 验收单核 RVV 主线 | 比较标量参考与 RVV 结果，记录实际指令、资源、数值、AOT/JIT 和错误回归。 | S5-02 | G5 RVV 报告 | S0～S5 累计 AOT/JIT、BLOCK>VLEN、尾部、数值、指令及资源检查通过；VLEN=128 仅为当前配置。G5 后可独立推进 S9-03，已验收类型按能力/模式清单进入累计回归。 逐次 launch 确认实际归约 opcode 及对应 ELF 原始字节。 |
 
 建议代码位置
 
@@ -867,7 +871,7 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 | S8-01 | 接入合法 dot 与矩阵语义 | 以 G3 已完成的 ABI v3 承载 M/N/K/SA/SB/SC 六个运行参数。补齐真实 min_dot_size 与精度选项，再将 INT8 16×16×32 源转换到矩阵/tile；硬件 K 子块与前端形状分开。 | S5-03,S4-04,S3-02 | 前端可达的矩阵 IR | 无需教程提议回调即可生成合法 dot TTIR；AOT/JIT 均使用 v3，S8.reject-v2 在启动前拒绝。未支持类型/形状有诊断，不外推 dot_scaled 或其他 dtype。 |
 | S8-02 | 实现 coral tile 计算方言 | 此时引入 coral.tile_mma 等确有目标语义的操作。首版可在 buffer 阶段匹配合法 tile；若前移到 tensor 阶段则补齐所需接口模型。 | S8-01 | 有 verifier 的 tile 操作 | 形状、布局、输入与累加类型、tile 状态及内存效果明确，不重复定义普通算术。 |
 | S8-03 | 降低到已验证 Zvt 接口 | 核对固定 SDK/RTL 的 intrinsic/微内核与 mstatus 矩阵使能（当前接口记录0x60000000），处理装载、tile状态、累加和输出；保护 Zvt 状态活跃区间，避免 vsetvli 重置 mtype/altfmt。微内核与内联路径分别记录。 | S8-02 | 真实 Zvt 目标代码 | 实际指令与所属 launch 的轨迹对应；状态/副作用不被优化器删除、重排或被 vsetvli 重置。使能位和状态行为以固定 SDK/RTL 验证，不能套用其他版本 ISA。 |
-| S8-04 | 验收单核矩阵与 RVV/Zvt 状态切换 | 在共享 SRAM 放置 A/B/C，用 DTCM 或寄存器处理打包和累加。验收对齐块与 M/N/K 尾块，再在同一执行会话交替运行 RVV、Zvt、RVV。 | S8-03 | G8 单核 Zvt 报告 | 16×16×32、17×19×35 的 AOT/JIT 与宽位参考一致；填充保持、资源足够；每步有匹配指令轨迹，提交序号单调且会话 ID 一致。 |
+| S8-04 | 验收单核矩阵与 RVV/Zvt 状态切换 | 在共享 SRAM 放置 A/B/C，用 DTCM 或寄存器处理打包和累加。验收对齐块与 M/N/K 尾块，再在同一执行会话交替运行 RVV、Zvt、RVV。 | S8-03 | G8 单核 Zvt 报告 | 16×16×32、17×19×35 的 AOT/JIT 与宽位参考一致；填充保持、资源足够；每步有匹配指令轨迹，提交序号单调且会话 ID 一致。 矩阵 launch 逐次检查 vtmms.tvv 的执行 PC 与 ELF 字节。 |
 
 建议代码位置
 
@@ -884,8 +888,8 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
-| S9-03 | 补齐单核类型、数值和非规则操作 | G5 后可独立实现。依覆盖表核对整数位宽、浮点与数学、间接访问、排序、descriptor 及单 program 原子；已知示例从 FP32、BF16 widening、gather/scatter、sort、atomic_add 起步。 | S5-03 | 逐组合的单核能力清单与正负用例 | 六项基础样例的 AOT/JIT 均通过；逐项补齐覆盖表约定的类型、布局、资源、精度与错误证据。未纳入的组合有精确诊断，原子证据标注当前作用域。 |
-| S9-04 | 收口单核语法与指令验收 | 逐项核销单核覆盖表，运行累计 S9 用例。匹配相同目标、ABI、AOT/JIT 数值、逻辑访存和芯片指令证据。记录独立参考和诊断。 | S9-03,S8-04 | G9 单核语法验收报告 | 覆盖表每项有原生、软件 lowering 或拒绝结论，约定支持项全部通过。累计用例仅用 core0 与共享 SRAM/DTCM，含状态切换、缓存与资源边界。 |
+| S9-03 | 补齐单核类型、数值和非规则操作 | G5 后可独立实现。依覆盖表核对整数位宽、浮点与数学、间接访问、排序、descriptor 及单 program 原子；已知示例从 FP32、BF16 widening、gather/scatter、sort、atomic_add 起步。 | S5-03 | 逐组合的单核能力清单与正负用例 | 六项基础样例的 AOT/JIT 均通过；逐项补齐覆盖表约定的类型、布局、资源、精度与错误证据。未纳入的组合有精确诊断，原子证据标注当前作用域。 张量 gather 按 axis 独立验证；FP32 写回按 IEEE 位模式核对。 |
+| S9-04 | 收口单核语法与指令验收 | 逐项核销单核覆盖表，运行累计 S9 用例。匹配相同目标、ABI、AOT/JIT 数值、逻辑访存和芯片指令证据。记录独立参考和诊断。 | S9-03,S8-04 | G9 单核语法验收报告 | 覆盖表每项有原生、软件 lowering 或拒绝结论，约定支持项全部通过。累计用例仅用 core0 与共享 SRAM/DTCM，含状态切换、缓存与资源边界。 g9.json 的各行必需用例有设备或相应分层证据，显式待补项全部关闭。 |
 
 建议代码位置
 

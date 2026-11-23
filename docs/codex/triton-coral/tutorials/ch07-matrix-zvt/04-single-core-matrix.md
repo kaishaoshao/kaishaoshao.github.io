@@ -10,6 +10,15 @@
 2. 在编译及装载记录里核对 ITCM 文本、栈、参数区及 DTCM scratch。尾块允许依法补零，C 的 padding 和保护区保持初值。
 3. 先跑固定对齐块和尾块，再在同一次模拟器或设备会话顺序提交 `reduce_sum(37) → matmul_i8 → reduce_sum(19)`。记录各步 `session_id`、递增的 `submission_seq`、实际执行区间及 RVV/Zvt 事件，核对切换后的向量和矩阵状态。
 
+为每步保留带指令原始字的反汇编。例如当前 INT8 Zvt SDK 可用下面的命令解码。`elf` 指本次提交给 core0 的矩阵镜像。
+
+```bash
+"$(dirname "$CORAL_FILECHECK")/llvm-objdump" -d \
+  --mattr=+m,+zve32x,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm "$elf"
+```
+
+每个矩阵 program 的轨迹需要出现 `vtmms.tvv`。校验器把相应 PC 与该次 ELF 的实际指令字和执行区间对应。RVV/Zvt 切换用例按步骤单独检查 opcode。
+
 ## 3. 运行与验收
 
 ```bash

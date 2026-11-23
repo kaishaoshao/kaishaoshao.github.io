@@ -38,6 +38,11 @@ def stage_reached(stage, prerequisite):
     return STAGE_ORDER.index(stage) >= STAGE_ORDER.index(prerequisite)
 
 
+def coverage_case_ids(row):
+    """The coverage table lists executable case IDs separated by 、."""
+    return [part for part in row[4].split("、") if part.startswith("S") and "." in part]
+
+
 def cases():
     result = []
 

@@ -12,6 +12,8 @@
 
 本轮出口是 [2.8](ch02-scalar-single-core/08-scalar-report.md) 的单核报告。至少要能追溯 `scalar_copy` 源码、RV32 LLVM IR、静态 ELF、装载到 core0 的镜像和读回的 `-37`。拷贝端到端通过后，用同一条路径检查加法、回绕和换镜像。
 
+可以先读[方言使用位置](../tutorial.md#2-tts-的归属与-coral-方言的使用位置)，再在 5.1、7.2、9.3、10.2 查看各自的输入和 IR 示例。
+
 ## 章节目录
 
 先从 core0 的 AOT、标准 JIT 和逻辑 Grid 做起。第 7 章完成单核矩阵，第 8 章用覆盖表验收整条单核语法路径。随后依次验证单核多级存储、共享 SRAM 多核及多核分层。
@@ -45,7 +47,7 @@
 - [4.4 节：用标准 JIT 验收单核基础能力](ch04-jit-runtime/04-jit-acceptance.md)
 
 ### [第 5 章：二维结构化访存与循环（TTS / Linalg）](ch05-structured-tts/)
-- [5.1 节：接入适合当前 LLVM 的最小 Ascend TTS 子集](ch05-structured-tts/01-tts-subset.md)
+- [5.1 节：移植 Triton Ascend 的最小 tts 子集](ch05-structured-tts/01-tts-subset.md)
 - [5.2 节：分析二维指针的基址、偏移、步长和有效范围](ch05-structured-tts/02-stride-layout.md)
 - [5.3 节：让循环状态与运行时分支保持源语义](ch05-structured-tts/03-loop-dynamic-branch.md)
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](ch05-structured-tts/04-linalg-tensor.md)

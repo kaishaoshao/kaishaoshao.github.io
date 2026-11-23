@@ -80,7 +80,7 @@ triton-coral/
 | S1-01b/c | 在同一组件加无掩码访存、常量和加法。访存分支增长后可以在同目录拆出 `MemoryOpToLLVM.cpp`。 |
 | S1-02/03 | `third_party/coral/backend/runtime/` 存放随 kernel 链接的 `start.S` 与 `link.ld`，由 `make_elf()` 使用。交付 wheel 时把这两份资源加入 Coral 包数据并检查安装后能读取。 |
 | S2/S4 | S2 用现有 SCF 等方言表达 block 语义。S4 由二维访存和循环用例驱动 TTS 接入，再降低至 Linalg 并执行 bufferization。等第一条转换有可验证的输入与输出后，按转换名建对应的 `include/` 与 `lib/` 组件。 |
-| S6–S8 | 编译期布局、搬运与 tile 约束放在相应转换库。出现新语义后，再按各自的用例增加 `include/Dialect/` 与 `lib/Dialect/` 下的方言组件。S7 先验证存储层级及搬运语义，S8 再定义 tile 操作。实际队列、DMA、取指可见性、HBF/3D DRAM 配置由设备实现提供。 |
+| S8 / S7 / S6 | 编译期布局、搬运与 tile 约束放在相应转换库。出现新语义后，再按各自的用例增加 `include/Dialect/` 与 `lib/Dialect/` 下的方言组件。按教程顺序先在 S8/ch07 定义单核 tile，再在 S7/ch09 接单核搬运，并在 S6/ch10 扩展物理调度。实际队列、DMA、取指可见性、HBF/3D DRAM 配置由设备实现提供。 |
 
 `coralnpu-compiler` 提供固定 LLVM/MLIR SDK、RISC-V 目标代码生成和 Zvt 接口。`coralnpu` 提供 RTL、设备模型、控制固件和装载执行测试。Triton 侧通过版本化 ABI 和目标能力使用这些接口。逻辑 program ID 由编译语义确定，运行时根据核掩码和队列把程序分配给物理核。
 
@@ -219,7 +219,7 @@ triton-coral/
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
-| S4-01 | 接入适合当前 LLVM 的最小 Ascend TTS 子集。 | `structured-and-grid.test` 复跑源码。待补 TTS 构建、注册与真实 pass 的生成/解析检查。 | 固定来源提交，只引入当前指针状态和循环语义所需的接口。 |
+| S4-01 | 移植 Triton Ascend 的最小 tts 子集。 | `structured-and-grid.test` 复跑源码。待补 TTS 构建、注册与真实 pass 的生成/解析检查。 | 固定来源提交，只引入当前指针状态和循环语义所需的接口。 |
 | S4-02 | 分析二维指针的基址、偏移、步长和有效范围。 | 源码 `S4.stride-broadcast` 用 `STRIDE`。主机 `test_access_oracle_known_masks_and_strides`。设备对比有效区和 padding。 | 输入步长 11，输出步长 9。布局、mask 和别名一起传递给后续转换。 |
 | S4-03 | 让循环状态与运行时分支保持源语义。 | `S4.loop.r0`、`S4.loop.r1`、`S4.loop.r3` 和 `S4.while.0`、`S4.while.1`。源码用 `LOOP`、`WHILE`。 | 零次循环也要返回初始值。指针状态的类型和顺序在迭代参数、yield 与结果中须一致。 |
 | S4-04 | 将二维计算和转置表示为 Tensor/Linalg 操作。 | `S4.transpose` 用 `TRANSPOSE` 检查 2×4 到 4×2。`S4.stride-broadcast` 检查真实结构化 IR 及数值。 | 转置改变坐标映射。广播维度与底层物理 stride 分别建模。 |
@@ -576,7 +576,7 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 ### 方言与结构化主线的接入规则
 
 - **S1/S2**：只实现有限 TTIR 子集的正确转换，用标准 LLVM/SCF 等表示，不先造 Coral 方言。
-- **S4**：以新增的二维 stride、广播和循环语法为驱动，在 AOT/JIT 数值基线上接入最小 Ascend 版 TTS 和 Linalg。所核对版本的 TTS 包含 `get_structured_state`，用于传递指针结构分析的 offset/stride 等循环状态；具体移植范围以固定来源提交为准。[Ascend 版定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td)
+- **S4**：以新增的二维 stride、广播和循环语法为驱动，在 AOT/JIT 数值基线上接入 Triton Ascend 的最小 tts 和 Linalg。所核对版本的 TTS 包含 `get_structured_state`，用于传递指针结构分析的 offset/stride 等循环状态；具体移植范围以固定来源提交为准。[Triton Ascend 源码定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td)
 - **S4**：优先在 tensor 阶段保留结构，随后做需要的 Bufferization。自定义 tensor 操作如参与该过程，应提供相应接口/外部模型。[MLIR Bufferization](https://mlir.llvm.org/docs/Bufferization/)
 - **迁移规则**：旧最小路径只作短期差分参考。已有 S1/S2/S3 用例在新主线通过后，停止扩张旧路径并移除冗余。
 - **S5**：以 tl.sum/tl.max 和大 block 测试驱动正式 RVV lowering，只在结构化主线实现一次。G5 后类型扩展可独立推进。
@@ -586,7 +586,7 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 | --- | --- | --- | --- | --- |
 | tt / TTIR | 前端逻辑 block、指针和计算 | S0 起使用 | S1 仅标量；S2 扩展有限 block 子集 | 首个闭环无需 TTS 或 Linalg |
 | LLVM / Arith / CF / SCF | 最小代码生成、算术和必要循环 | S1 起使用 | TTIR 子集直接到 LLVM，必要时过标准循环 | RV32 data layout 与固定宽度整数正确 |
-| tts（Ascend 版） | 结构化指针状态和循环携带信息 | G3 通过后接入 | 二维 stride/广播与循环指针状态所需的最小分析/转换 | 需固定来源并适配 LLVM 24；最终消除占位状态 |
+| tts（Triton Ascend） | 结构化指针状态和循环携带信息 | G3 通过后接入 | 二维 stride/广播与循环指针状态所需的最小分析/转换 | 需固定来源并适配 LLVM 24；最终消除占位状态 |
 | linalg / tensor | 结构化逐元素、归约和矩阵计算 | G3 通过后接入 | S4 二维逐元素/广播；S5 归约；S8 矩阵 | 保持结构做优化，既有 AOT/JIT 回归不退步 |
 | bufferization / memref | buffer、alias、容量与生命周期 | 结构化计算接通后 | 所需接口/外部模型，标准 memref 布局 | 不能将 mask、owner 或生命周期丢失 |
 | vector / RVV lowering | 目标宽度、mask、重排及归约 | G4 通过后实现 | tl.sum/tl.max、大 block、strip mining 与目标合法化 | 逻辑 BLOCK 与 VLEN 分开，检查实际机器指令 |
@@ -594,6 +594,10 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 | coral_mem | 带归属的存储、局部布局和搬运 | G9 后先接 core0 分层；S10 与多核合流 | region/view、copy_async、wait 等拟议接口 | HBF 只读、DTCM owner、路径、容量和可见性需验证 |
 | coral_rt | 控制 CPU 的启动与多核任务依赖 | G9 单核语法验收后实现物理调度 | launch、dispatch、join 等拟议接口 | 核内与控制作用域分开；软件事件非全局隐式 barrier |
 | HFusion / HIVM / HACC / Transform | 参考分层、结构化接口与调度方式 | 按后续实际需求选择 | 只借鉴适合 Coral 的职责和机制 | 不为第一个闭环引入整套 Ascend 编译与运行依赖 |
+
+`tts` 以独立的 MLIR 命名空间注册，归 Coral 后端的 Triton 前端转换流水线使用。`coral` 是单独注册的目标方言。采用完整的三方言方案并移植 `tts` 时，Coral 后端会使用外部移植的 `tts` 和自研的 `coral`、`coral_mem`、`coral_rt`。其中 `tts` 只在 ch05 所需的中间转换阶段出现。
+
+设备 kernel 的 tile IR 见 [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md)。控制侧的搬运与启动 IR 分别见 [9.3](tutorials/ch09-single-core-memory/03-dma-ordering-visibility.md) 和 [10.2](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md)。搬运和启动共用事件，完成状态约定消费者什么时候可以读到结果。ch09 可以先沿用已有 core0 启动入口。
 
 ### 多核与多级存储的实施边界
 
@@ -722,7 +726,7 @@ S9 的 `atomic_add` 正例只测一个 program 的旧值和更新值。扩展 GP
 | S1-02～06 | 同一标量子集的真实 AOT | LLVM IR → 静态 ELF → core0 | 入口/链接/装载，v2足够 | JIT、block、RVV、DMA、多核 |
 | S2 | arange、mask/other、where、constexpr if、双输入向量加法，v2 动态 N 及一到三维逻辑 Grid | tt.make_range/addptr/broadcast + arith → scf/cf/LLVM | 正确标量循环；不新增方言 | 任意gather/scatter、浮点、原子 |
 | S3 | 标准`kernel[grid](...)`、缓存与v3六运行参数 | 同S2 + driver/launcher/参数codec | 运行接口，v3为本阶段必需交付 | 完整Torch设备适配；超v3容量明确拒绝 |
-| S4 | 二维 stride/广播、reshape/transpose、动态 for/while/if | tt → 最小tts分析 + Linalg/Tensor/SCF → Bufferization | 选择性移植Ascend tts，复用标准方言 | tl.sum/tl.max留S5，dot留S8 |
+| S4 | 二维 stride/广播、reshape/transpose、动态 for/while/if | tt → 最小tts分析 + Linalg/Tensor/SCF → Bufferization | 选择性移植 Triton Ascend 的 tts，复用标准方言 | tl.sum/tl.max留S5，dot留S8 |
 | S5 | sum/max/argmax、cumsum、跨 VLEN 的逻辑 block | Linalg/Vector → RVV | 不新增普通算术方言 | 未验证VLEN和浮点模式 |
 | S8 | core0 INT8 dot、v3 六运行参数、矩阵分块 | tt.dot → Linalg → coral tile → Zvt | 新增目标tile语义；保护矩阵状态 | 非法形状、把INT8外推其他dtype/dot_scaled |
 | S9 | 按能力ID独立扩展类型与算子 | 复用已有方言，新增语义单独定义 | 分别验收AOT/JIT，登记已通过模式 | 未验证能力不进入支持承诺 |
@@ -822,13 +826,13 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 
 出口 **G4**。二维 stride、广播、reshape/transpose、运行时 for/while/if 在结构化主线执行正确。
 
-语法用例驱动 Ascend TTS/Linalg 的最小移植；不设置只有方言注册、没有新语法的验收阶段。
+语法用例驱动 Triton Ascend 的 tts 与 Linalg 的最小移植；不设置只有方言注册、没有新语法的验收阶段。
 
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
-| S4-01 | 为二维与循环语法接入 Ascend TTS | 先读取 strided_bias/loop_sum 的真实 TTIR，再固定 Ascend TTS 来源并试验最小指针分析/结构状态移植。适配 LLVM 24、接口和授权；以这些源程序定义移植边界。 | S3-04 | 可构建的 Ascend TTS 子集 | parse/print/verifier 和最小 pass 通过；二维/循环源程序能进入所选分析路径，不能仅用手写不可达 IR 宣布 TTS 接入完成。 |
+| S4-01 | 为二维与循环语法接入 Triton Ascend 的 tts | 先读取 strided_bias/loop_sum 的真实 TTIR，再固定 Triton Ascend 的 tts 来源并试验最小指针分析/结构状态移植。适配 LLVM 24、接口和授权；以这些源程序定义移植边界。 | S3-04 | 可构建的 Triton Ascend 的 tts 子集 | parse/print/verifier 和最小 pass 通过；二维/循环源程序能进入所选分析路径，不能仅用手写不可达 IR 宣布 TTS 接入完成。 |
 | S4-02 | 实现规则指针结构分析 | 围绕 strided_bias 支持二维 rows[:,None]/cols[None,:]、SX/SY stride、行内广播和尾部 mask。保留全局 buffer 身份，未知布局 fallback 或诊断。 | S4-01 | 结构化访问结果 | 5×7 数据在 SX=11/SY=9 布局上结果正确，padding 不改写；源 TTIR 到结构化访问的索引映射可检查。 |
-| S4-03 | 处理循环携带结构状态 | 围绕 loop_sum 和 scalar_while 实现运行时 for/while/标量 if、循环携带指针及合流。按需要使用 Ascend get_structured_state 与 SCF，区分 index 和固定宽度整数。 | S4-02 | 可验证的循环地址转换 | R=0/1/3、FLAG=0/1 均正确；循环前后和回边地址状态一致，没有静默截断；最终 TTS 占位状态消除。 |
+| S4-03 | 处理循环携带结构状态 | 围绕 loop_sum 和 scalar_while 实现运行时 for/while/标量 if、循环携带指针及合流。按需要使用 tts.get_structured_state 与 SCF，区分 index 和固定宽度整数。 | S4-02 | 可验证的循环地址转换 | R=0/1/3、FLAG=0/1 均正确；循环前后和回边地址状态一致，没有静默截断；最终 TTS 占位状态消除。 |
 | S4-04 | 接入 Linalg/Tensor 计算 | 把二维逐元素、广播、选择和循环计算映射到 Linalg/Tensor/SCF，保持 mask 和有效索引。S4 不新增 tl.sum；tl.sum/tl.max 明确由 S5 引入，矩阵由 S8 引入。 | S4-03 | 结构化计算 IR | strided_bias 的结构化计算与索引/初值/signedness 正确，for/while/标量 if 使用 SCF。S4 新语法在 AOT 和标准 JIT 两种模式均通过。S4.transpose 覆盖 reshape 与 2×4 到 4×2 重排，并断言展平后的顺序。 |
 | S4-05 | 完成优化、Bufferization 与 LLVM 降低 | 先做必要 tensor 变换，再 Bufferization 或使用已选 buffer 语义路径。处理 alias、容量、生命周期、index/data layout 和合法性。 | S4-04 | 可生成 ELF 的结构化流水线 | 无错误复用和容量越界，接口模型齐全，最终没有无法导出 LLVM 的 tt/tts/linalg 残留。 |
 | S4-06 | 迁移并统一主流水线 | 以 S4 新增二维/循环源程序和 S0～S3 既有用例统一结构化主线。迁移期做新旧差分，覆盖一致后停止扩张旧标量路径并移除冗余。 | S4-05 | G4 结构化主线报告 | S4 新语法及 S0～S3 累计 AOT/JIT 回归通过；Bufferization 与最终合法性检查通过。新增语法不能只用 AOT 验收；停止扩张旧路径并收敛主线。 |
@@ -967,7 +971,7 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 
 ## 官方参考
 
-- [Ascend 版 TTS 定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td)
+- [Triton Ascend 的 tts 定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td)
 - [Ascend 编译链说明](https://github.com/triton-lang/triton-ascend/blob/main/docs/en/architecture_design_and_core_features.md)
 - [AscendNPU-IR 架构](https://github.com/Ascend/AscendNPU-IR/blob/master/docs/source/en/introduction/architecture.md)
 - [MLIR 到 LLVM](https://mlir.llvm.org/docs/TargetLLVMIR/)

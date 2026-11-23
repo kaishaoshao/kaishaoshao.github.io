@@ -2,13 +2,13 @@
 
 ## 1. 这节课做什么
 - **功能目标**：把 copy、launch、wait 和回写串成有序计划。
-- **支持语法**：`coral_mem.copy, wait, version 依赖图`
+- **支持语法**：`coral_mem.copy_async` 与数据版本依赖
 - **涉及方言**：DMA 计划方言
 - **阶段标记**：`S7-03`（所属章节：第 9 章：单核多级存储与显式 DMA（coral_mem））
 - **实现注意**：消费者等待生产者可见完成。每次搬入和回写都要关联实际 buffer 版本。
 
 ## 2. 核心代码实现
-现有 `Dma.scala` 是独立 AXI 主设备。PicoRV32 通过 `0x50000100` 寄存器提交源、目标、长度与 tag。控制固件的 `queued_demo.c` 已把 COPY 和 KERNEL 串成任务图，依赖使用上一章的队列 API。[DMA RTL](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/Dma.scala) · [固件提交与轮询](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queued_demo.c)
+现有 `Dma.scala` 是独立 AXI 主设备。PicoRV32 通过 `0x50000100` 寄存器提交源、目标、长度与 tag。控制固件的 `queued_demo.c` 已把 COPY 和 KERNEL 串成任务图，COPY 与 KERNEL 共用同一事件队列。[DMA RTL](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/Dma.scala) · [固件提交与轮询](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queued_demo.c)
 
 ```text
 HBF A/B → 3D DRAM A/B → 核私有 DTCM
@@ -18,11 +18,36 @@ HBF A/B → 3D DRAM A/B → 核私有 DTCM
 输出 DTCM → 3D DRAM → 共享 SRAM（测试读回）
 ```
 
+### coral_mem 方言的拟议 IR
+
+`coral_mem` 管理区域和搬运。在 `include/Dialect/CoralMem/` 与 `lib/Dialect/CoralMem/` 放置区域属性、搬运操作及 verifier。先用内存空间属性区分 HBF、3D DRAM、共享 SRAM 和每核 DTCM。DTCM 的所属核以及 buffer 的逻辑版本需要经过校验。
+
+```mlir
+%x_dram_ready = coral_mem.copy_async %x_hbf to %x_dram
+%x_ready = coral_mem.copy_async %x_dram to %x_dtcm after [%x_dram_ready]
+%computed = coral_rt.launch @block_add(%x_dtcm, %y_dtcm)
+    grid [1, 1, 1] core_mask 1 after [%x_ready]
+%written = coral_mem.copy_async %y_dtcm to %y_dram after [%computed]
+coral_rt.wait %written
+```
+
+这是控制侧的依赖草图。`copy_async` 与 `launch` 使用同一种拟议事件类型 `!coral_rt.event`。ch09 可以先用已有 core0 启动入口实现中间一步，`launch` 的通用核掩码和队列降低在 [10.2](../ch10-multicore-rt/02-coral-rt-dialect.md) 展开。搬运事件成功时，目标数据必须已对消费者可见。发布失败状态后，消费该版本的后继任务要按队列协议停止或报错。
+
 ## 3. 解释说明与注释
 DMA 校验地址和长度至少 4 字节对齐、范围合法且不重叠。最后一个写响应成功后发布完成。固件同时核对 `DONE_TAG` 与搬运进度，再让依赖开始。满四核的分层用例提交 28 个任务，包含 24 次 DMA。最后的 SRAM 搬运供测试台读回。Triton 端的 copy/launch/wait lowering 仍需要对接这套 C 接口。
 
 ## 4. 测试与验证代码
-复查 [8.1 节](01-region-resource-model.md) 的 `storage --build --test`。旧 SRAM 路线可在相应仿真器与固件已构建时用以下入口跑队列、DMA 与 Zvt 回归。
+
+用现有 runner 准备一核分层请求，核对源区域、目标区域和 core mask。
+
+```bash
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S7 \
+  --case S7.tiers.mask1 --emit-only --output "$CORAL_TEST_OUT/s7-copy-plan"
+```
+
+主机自检 `test_legal_dma_chain`、`test_rejects_input_dma_after_kernel` 和 `test_rejects_output_dma_before_kernel` 可以检查依赖判定。接通 core0 后，再运行 `S7.tiers.mask1` 与 JIT 镜像，核对真实搬运、数值与回写。已有的硬件回归可用于对照控制接口。
+
+复查 [9.1 节](01-region-resource-model.md) 的 `storage --build --test`。旧 SRAM 路线可在相应仿真器与固件已构建时用以下入口跑队列、DMA 与 Zvt 回归。
 
 ```bash
 cd /home/compiler-1/work/coral/coralnpu

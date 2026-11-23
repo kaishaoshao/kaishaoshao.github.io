@@ -1,17 +1,24 @@
 # 7.2 节：为合法矩阵建立可验证的 tile 表示
 
 ## 1. 这节课做什么
-- **功能目标**：为合法矩阵建立可验证的 tile 表示。
-- **支持语法**：`矩阵 Tile 布局重排与尾块补零`
-- **涉及方言**：coral tile 方言
-- **阶段标记**：`S8-02`（所属章节：第 7 章：单核矩阵语义与 Zvt）
-- **实现注意**：第一版让 layout、pack 和尾块策略显式可检查。tail 需要合法补零与受控写回。
 
-## 2. 核心代码实现
-> 待实现
+任务 `S8-02` 把已经验证过形状和类型的 INT8 `tl.dot` 映射到 Coral 核内的 tile 计算。保留逻辑矩阵形状以及累加、布局和写回信息，供 [7.3 Zvt lowering](03-zvt-instruction-gen.md) 使用。
 
-## 3. 解释说明与注释
-> 待实现
+## 2. coral 方言的拟议 IR
 
-## 4. 测试与验证代码
-> 待实现
+首版在 buffer 阶段匹配合法矩阵。将 `CoralOps.td` 与方言声明放在 `third_party/coral/include/Dialect/Coral/`，实现、verifier 和注册代码放在对应 `lib/Dialect/Coral/`。Linalg 到 Coral 的匹配和 Coral 到 LLVM 的 lowering 各自放入转换组件。
+
+下面是 `tile_mma` 的接口草图。A/B 是输入，C 是已初始化的 INT32 累加缓冲。示例采用逻辑连续布局，后续 lowering 负责打包成 Zvt 所需的布局。
+
+```mlir
+"coral.tile_mma"(%a, %b, %c) {lhs_signed = true, rhs_signed = true}
+    : (memref<16x32xi8>, memref<32x16xi8>, memref<16x16xi32>) -> ()
+```
+
+verifier 检查 A 的 K 是否等于 B 的 K、C 的 M/N 是否匹配、符号与元素类型是否属于目标支持组合。接口要体现 A/B 的读取以及 C 的读取和写入，避免优化器把累加当成无副作用计算搬动。这里的 `K=32` 是 Triton 逻辑 tile，现有设备微内核处理的硬件子块是 `K=4`。降低时还要处理补零、有效写回范围，以及避免在 Zvt 状态活跃时插入会重置配置的 `vsetvli`。 [现有 INT8 Zvt 微内核](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/zvt.c)
+
+## 3. 测试与验证
+
+先用 [7.1](01-dot-contract.md) 的标准源码生成实际 `tt.dot`。方言注册后，把合法 tile 与 K 不匹配、错误累加类型做成 verifier 正负例。下一步用 `S8.dot.17x19x35.mask1` 和 JIT 镜像检查 M/N/K 尾块，确认 C 的 padding 未改写，并记录实际 Zvt 指令。 [矩阵源码](../../examples/kernels/s8_dot.py) · [设备验收](04-single-core-matrix.md)
+
+本课的 `coral` 操作运行在 Coral 核内。HBF/DRAM 搬运及任务依赖见 [9.3](../ch09-single-core-memory/03-dma-ordering-visibility.md)。

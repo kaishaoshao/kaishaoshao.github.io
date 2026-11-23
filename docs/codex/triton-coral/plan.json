@@ -47,7 +47,7 @@
       "G4",
       "二维 stride、广播、reshape/transpose、运行时 for/while/if 在结构化主线执行正确。",
       "二维/重排/for/while/if 的 AOT/JIT、结构化指针/Bufferization、mask/stride 及累计回归。",
-      "语法用例驱动 Ascend TTS/Linalg 的最小移植；不设置只有方言注册、没有新语法的验收阶段。"
+      "语法用例驱动 Triton Ascend 的 tts 与 Linalg 的最小移植；不设置只有方言注册、没有新语法的验收阶段。"
     ],
     [
       "S5",
@@ -324,11 +324,11 @@
     [
       "S4-01",
       "S4 TTS/Linalg",
-      "为二维与循环语法接入 Ascend TTS",
-      "先读取 strided_bias/loop_sum 的真实 TTIR，再固定 Ascend TTS 来源并试验最小指针分析/结构状态移植。适配 LLVM 24、接口和授权；以这些源程序定义移植边界。",
+      "为二维与循环语法接入 Triton Ascend 的 tts",
+      "先读取 strided_bias/loop_sum 的真实 TTIR，再固定 Triton Ascend 的 tts 来源并试验最小指针分析/结构状态移植。适配 LLVM 24、接口和授权；以这些源程序定义移植边界。",
       "S3-04",
       "Dialect/TritonStructured；适配记录",
-      "可构建的 Ascend TTS 子集",
+      "可构建的 Triton Ascend 的 tts 子集",
       "parse/print/verifier 和最小 pass 通过；二维/循环源程序能进入所选分析路径，不能仅用手写不可达 IR 宣布 TTS 接入完成。",
       "高",
       "待开始"
@@ -349,7 +349,7 @@
       "S4-03",
       "S4 TTS/Linalg",
       "处理循环携带结构状态",
-      "围绕 loop_sum 和 scalar_while 实现运行时 for/while/标量 if、循环携带指针及合流。按需要使用 Ascend get_structured_state 与 SCF，区分 index 和固定宽度整数。",
+      "围绕 loop_sum 和 scalar_while 实现运行时 for/while/标量 if、循环携带指针及合流。按需要使用 tts.get_structured_state 与 SCF，区分 index 和固定宽度整数。",
       "S4-02",
       "TritonToStructured；SCF 模式",
       "可验证的循环地址转换",
@@ -656,7 +656,7 @@
       "S1～S2"
     ],
     [
-      "tts（Ascend 版）",
+      "tts（Triton Ascend）",
       "选择性移植",
       "结构化指针状态和循环携带信息",
       "G3 通过后接入",
@@ -845,7 +845,7 @@
   ],
   "sources": [
     [
-      "Ascend 版 TTS 定义",
+      "Triton Ascend 的 tts 定义",
       "https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td"
     ],
     [
@@ -1536,7 +1536,7 @@
     {
       "stage": "S4",
       "syntax": "二维 stride/广播、reshape/transpose、动态 for/while/if",
-      "dialects": "同时移植最小 Ascend tts、Linalg/Tensor/SCF、Bufferization",
+      "dialects": "同时移植 Triton Ascend 的最小 tts、Linalg/Tensor/SCF、Bufferization",
       "task_ids": [
         "S4-01",
         "S4-02",
@@ -1585,7 +1585,7 @@
         "steps": [
           [
             "S4-01",
-            "接入适合当前 LLVM 的最小 Ascend TTS 子集。",
+            "移植 Triton Ascend 的最小 tts 子集。",
             "`structured-and-grid.test` 复跑源码。待补 TTS 构建、注册与真实 pass 的生成/解析检查。",
             "固定来源提交，只引入当前指针状态和循环语义所需的接口。"
           ],
@@ -2337,7 +2337,7 @@
       "S4",
       "二维 stride/广播、reshape/transpose、动态 for/while/if",
       "tt → 最小tts分析 + Linalg/Tensor/SCF → Bufferization",
-      "选择性移植Ascend tts，复用标准方言",
+      "选择性移植 Triton Ascend 的 tts，复用标准方言",
       "tl.sum/tl.max留S5，dot留S8"
     ],
     [

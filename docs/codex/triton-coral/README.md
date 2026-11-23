@@ -47,7 +47,7 @@
 - [4.4 节：用标准 JIT 验收单核基础能力](tutorials/ch04-jit-runtime/04-jit-acceptance.md) `[待实现]`
 
 ### 第 5 章：二维结构化访存与循环（TTS / Linalg）（阶段 S4）
-- [5.1 节：接入适合当前 LLVM 的最小 Ascend TTS 子集](tutorials/ch05-structured-tts/01-tts-subset.md) `[待实现]`
+- [5.1 节：移植 Triton Ascend 的最小 tts 子集](tutorials/ch05-structured-tts/01-tts-subset.md) `[待实现]`
 - [5.2 节：分析二维指针的基址、偏移、步长和有效范围](tutorials/ch05-structured-tts/02-stride-layout.md) `[待实现]`
 - [5.3 节：让循环状态与运行时分支保持源语义](tutorials/ch05-structured-tts/03-loop-dynamic-branch.md) `[待实现]`
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](tutorials/ch05-structured-tts/04-linalg-tensor.md) `[待实现]`

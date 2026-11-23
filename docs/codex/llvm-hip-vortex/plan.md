@@ -139,13 +139,22 @@ LLVM 源码回归按被测行为选择 Clang CodeGen/Driver、LLVM MC/CodeGen �
 
 2026-11-20 查阅 LLVM 分支。L02 的 CPU、TMC MC 和 kernel 标记已分别提交，L03 的 SDK 示例在提交 `ebb09fb51` 中。原实验记录报告 host 经 SDK 读回 42。[L02 源码示例](chapters/02-vortex-codegen/README.md) · [L03 SDK 实验](chapters/03-store42/04-sdk-launch.md)
 
-单独的直接 ELF 实验用新 Clang 编译设备函数，并用手写 `_start` 检查设备内存。2026-11-19 记录的预期 42 与故意期望 43 的两个用例分别退出 0 和 1。SDK 切换 42/43 镜像、L04 多线程和 L05 自动 HIP 启动仍按各节记录实际验证结果。[直接 ELF 实验](chapters/03-store42/00-direct-elf.md)
+单独的直接 ELF 实验用新 Clang 编译设备函数，并用手写 `_start` 检查设备内存。2026-11-19 记录的预期 42 与故意期望 43 的两个用例分别退出 0 和 1。两份 ELF 的设备函数都写 42，变化的是 `_start` 内的期望值。[直接 ELF 实验](chapters/03-store42/00-direct-elf.md)
 
 2026-11-20 重排课程时复跑三项检查。L01 的七项前端观察均通过，报告在 `/home/kaikai/vortex-word/artifacts/tutorial/l01/run-ntlsmsrf/report.json`。直接 ELF 再次得到 0 和 1。SDK 实验从独立目录重建设备镜像和 host 后读回 42，日志在 `/home/kaikai/vortex-word/artifacts/tutorial/l03/book-sdk-check-_8ywch8m/run.log`。本机 Clang 23.1.4 的版本字符串嵌入 `0d3d3fcd2`，本次 SDK 实验产出的实际 IR 可见 `vortex-hip-kernel`。分别记录源码 HEAD、二进制版本字符串和实际产物。
 
 2026-11-23 核对当前公共入口。LLVM 源码 HEAD 为 `ebb09fb51`。使用本机 Clang 23.1.4 对 L03 的 `store42.hip` 运行 `clang++ -### -mcpu=vortex <源码> -o <程序>`，退出 1，报 `invalid target ID 'vortex'`，预览的设备 job 为 `amdgcn-amd-amdhsa`。当前自动 HIP driver 的起点是把该命令路由到 Vortex RV64。[驱动接入](chapters/05-hip-runtime/05-offload-link.md)
 
 同日从独立目录复跑第 5 章的手工 SDK 启动，SimX 再次读回 42，程序退出 0。日志为 `/home/kaikai/vortex-word/artifacts/tutorial/l03/docs-sdk-check-y4d49z_z/run.log`。[SDK 启动实验](chapters/03-store42/04-sdk-launch.md)
+
+2026-11-23 审阅教程时补做了以下检查。命令、IR、对象与日志保存在 `/home/kaikai/vortex-word/artifacts/tutorial/vortex-doc-audit-rt154c2t/`。
+
+| 检查 | 实际结果 |
+|---|---|
+| 普通 RV64 HIP 的 kernel 属性 | `generic-rv64` 的 `store42` 已有 `vortex-hip-kernel`，当前门控覆盖过宽。helper 没有标记。[L02.2](chapters/02-vortex-codegen/02-emit-kernel-marker.md) |
+| RISC-V driver、内部 `-cc1` 与对象 | C 输入的 driver 下发 `lp64d` 与 Vortex 默认特征。原直接 `-cc1` 的 IR 只有 `+64bit,+i`，随后 `llc` 产出的对象仍有 double-float ABI 与 `xvortex`。显式传参的新示例已验证。[L02.5](chapters/02-vortex-codegen/05-device-object.md) |
+| TMC 的 MC 层 | 两个寄存器的编码与解码正确，关闭扩展及非法操作数均报错。[L02.4](chapters/02-vortex-codegen/04-tmc-mc.md) |
+| SDK 切换 42/43 镜像 | 在 `-O0/-O2` 下分别用同一份 host 读回 42 和 43。两份设备镜像的 SHA-256 有差异。旧 host 期望 42，所以读回 43 时退出 1。这里修改的是设备函数写入的值。[L03.5](chapters/03-store42/05-rebuild-and-check.md) |
 
 ### 0.4 旧课程与六阶段的对应关系
 

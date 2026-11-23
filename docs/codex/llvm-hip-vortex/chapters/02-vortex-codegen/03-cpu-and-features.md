@@ -36,7 +36,9 @@ def VORTEX : RISCVProcessorModel<"vortex",
 
 这个 CPU 定义的默认 ISA 为 RV64IMFD、Zicsr、Zifencei、Zicond 和 `xvortex`。A、C 按目标配置另行启用和测试。
 
-2026-11-23 用当前 Clang 检查 `--target=riscv32-unknown-elf -mcpu=vortex -###`，实际设备 triple 被调整为 RV64。将 CPU 与位宽的优先级记录为现状，按本节目标补齐冲突诊断与回归。
+2026-11-23 用当前 Clang 的 RISC-V C 编译 driver 做了两次 `-###` 检查。只选 RV64 与 `-mcpu=vortex` 时，driver 下发 `lp64d` 和 `+m/+f/+d/+xvortex`，并关闭 A、C。显式加 `-march=rv64imfd_zicsr_zifencei_zicond_xvortex1p0 -mabi=lp64d` 时，这组检查项一致。L02.5 直接使用 `-cc1`，由调用者补齐目标特征。[直接设备编译](05-device-object.md)
+
+同日观察到 `--target=riscv32-unknown-elf -mcpu=vortex -###` 会将 triple 调整为 RV64。RV32 冲突诊断是本节的实现目标，须另外做回归。
 
 ---
 

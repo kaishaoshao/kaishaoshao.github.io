@@ -16,7 +16,9 @@ rg 'target |define |store i32 42|attributes #' "$L01_OUT/device.ll"
 
 2026-11-19 对本机 Clang 23 的观察包括 `store i32 42`、target-cpu/target-features、convergent、optnone 和 uniform-work-group-size 等属性；两个函数都可带 uniform-work-group-size，不能据此唯一识别 kernel。参考 Clang 20 的属性形式略有不同，均以实际版本产物为准。
 
-**正确结论是：Clang 已识别 HIP 函数并生成普通 RISC-V IR；尚未建立供 Vortex 下游稳定消费的逻辑 kernel 标识、native 参数入口和启动链。** 不能说“IR 完全没有属性/信息”，也不能说“没有 SIMT 指令就说明编译失败”。
+这一步验收 HIP 的识别与标量 IR 生成。2026-11-23 用当前 Clang 23.1.4 跑同一条 `generic-rv64` 命令，`store42` 的属性组还包含 `vortex-hip-kernel`，`twice` 的属性组没有这个标记。该现象来自本地分支加入的标记逻辑。现有条件只检查设备模式和 `CUDAGlobalAttr`，因此普通 RV64 HIP 输入也会被标记。
+
+查看以 `define` 开头的两行对应哪个属性组，再检查该组的 `target-cpu` 和 `target-features`。本次 CPU 仍是 `generic-rv64`，有效特征里没有 `xvortex`。第 2 章把这个输出用作目标隔离的负例，native 入口和启动链在后面的章节验收。[标记隔离练习](../02-vortex-codegen/02-emit-kernel-marker.md)
 
 store42 的函数体只做一次普通 store，本来不必出现 SPLIT/JOIN。后续特殊指令主要来自启动环境和真正需要分歧控制/同步的程序。CPU 选择、逻辑 kernel 标记、native wrapper、SIMT 转换是四件不同的工作，详见 [桥接关系](../../architecture.md#hip-ir-bridge)。
 

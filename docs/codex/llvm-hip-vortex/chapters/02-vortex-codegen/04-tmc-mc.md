@@ -7,6 +7,8 @@
 - **实现注意** 在 `HasVendorXVortex` 的定义中，核对 `AssemblerPredicate` 的条件是否引用实际 feature，再确认指令使用了它。对照同文件的 `HasCheriot`。TMC 改变活跃 mask，其副作用在后续 IR lowering 也要保留。
 - **参考结果** 本机参考 `llvm-mc` 已核对这两条编码及反汇编，同时观察到旧工具在 `-mattr=-xvortex` 下仍接受 `vx_tmc`。旧工具用于校对编码，禁用测试按新实现的约定验收。[参考指令定义](https://github.com/vortexgpgpu/llvm/blob/f44a6bb2af4c62847585305bbdc760fbe0e3645f/llvm/lib/Target/RISCV/RISCVInstrInfoVX.td) · [编码实验](../../architecture.md#66-编码长什么样)
 
+2026-11-23 用本机 LLVM 23 工具复核了四类 MC 检查。启用了 `xvortex` 的 `llvm-mc` 生成上面的字节，`llvm-objdump --mattr=+xvortex` 解出对应的两个寄存器。关闭 `xvortex`、使用立即数或多余操作数均报错。这组记录覆盖汇编与反汇编，后续再验证 IR lowering 与执行。[核对记录](../../plan.md#03-已核对的教学实验与证据边界)
+
 ## 当前分支的指令定义
 
 `vx_tmc` 用 `rs1` 中的值更新活跃线程掩码。以 `a0`（x10）为例，按 R 型字段拼出 `0000000 00000 01010 000 00000 0001011`，得到字值 `0x0005000b`。

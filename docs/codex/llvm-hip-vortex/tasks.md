@@ -249,7 +249,7 @@ SDK 当前使用 sparse checkout；尚未出现在本地的参考文件先通过
 
 - 目标/阅读：阅读 V2 的 vortex.uniform/kernel、R3/R4，以及相关 Clang annotation 发射代码。
 - 练习：追踪 annotation 到 IR，再设计分析/转换中的消费方式；文档写明当前保留或尚未使用的标记。
-- 验收：测试 O0/O2 下信息的存续及实际用途；普通 RISC-V 不进入 Vortex 专用逻辑。
+- 验收：测试 O0/O2 下信息的存续及实际用途。对同一 HIP 输入分别使用 Vortex 和普通 RV64 device 配置检查目标隔离，再核对显式关闭 `xvortex` 的例子。[标记隔离练习](chapters/02-vortex-codegen/02-emit-kernel-marker.md)
 - 交付/排查：pipeline 图与 IR 测试。这里处理信息传递，完整 kernel alias 在 T04，CFG 变换在 T05。逻辑 HIP kernel 标记不等于 native vortex.kernel 入口；通用 uniform-work-group-size 属性不能作为唯一判据。
 
 ### T03.6 验证 CPU 选择贯穿 IR 与代码生成
@@ -434,6 +434,7 @@ SDK 当前使用 sparse checkout；尚未出现在本地的参考文件先通过
 - 目标/阅读：对照 V2、R2/R3 和本地 Clang CodeGen target/ABI 逻辑。
 - 练习：接通 HIP thread/block/dimension，明确 global/private 指针和 DataLayout 的选择，检查分歧分析能看见来源。
 - 验收：X/Y/Z 对应正确，设备指针运算与 RV64 地址宽度一致；生成 IR 不残留错误 AMD/NV 特定依赖。
+- 补充验收 使用已核对的 CTA CSR 读取选择测试输出槽，将待测 HIP builtin 的坐标写入记录，再与 CPU 枚举逐项比较。用一维索引写回检查覆盖，用独立槽位检查坐标映射。[坐标练习](chapters/04-simt-vecadd/01-thread-coordinates.md)
 - 交付/排查：HIP→IR/汇编测试及地址空间表；语言地址空间编号与实际硬件存储语义不可混淆。
 - 补充交付：global/private/shared 的语义、LLVM 数值映射、宽度/对齐、转换和 alias 规则；kernel wrapper 与普通 helper 的调用约定分开说明。
 

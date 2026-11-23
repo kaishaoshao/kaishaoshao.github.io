@@ -17,7 +17,9 @@ if (CGM.getLangOpts().CUDAIsDevice && FD->hasAttr<CUDAGlobalAttr>()) {
 }
 ```
 
-按这段条件，目前 RISC-V 设备模式的 `CUDAGlobalAttr` 定义都有可能被标记。用上面的负例检验普通 RV64 的 HIP device 模式，并据此补充 Vortex feature 门控。`noinline` 控制内联，链接保留与入口导出在 L03 单独检查。
+2026-11-23 复跑 L01.3 时，`generic-rv64` 的 `store42` 实际带标记，说明目前的门控比项目约定更宽。修正前先保留这个复现。用相同输入做两组 HIP device 编译。一组选择 Vortex 且启用 `xvortex`，另一组使用 `generic-rv64`。修正后只在第一组的 kernel 属性组看到标记，两个组的 helper 都保持原样。再验证 Vortex CPU 下有效 feature 被显式关闭的情况，保证门控使用最终解析的能力。
+
+`noinline` 控制内联。链接保留、SDK 入口导出和参数区解包在 L03 单独检查。[当前 IR 观察](../01-hip-frontend/03-device-ir.md)
 
 ---
 

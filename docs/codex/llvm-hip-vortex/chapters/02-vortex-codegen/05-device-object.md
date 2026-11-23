@@ -20,7 +20,7 @@
 
 ## Vortex 设备对象示例
 
-在已构建三个 L02 改动的环境中，使用 `llvm/unittests/Vortex/L03/store42.hip` 生成设备 IR 和对象。以下是该目录 `build-00.sh` 的前两个步骤，可在独立目录观察。
+用 `llvm/unittests/Vortex/L03/store42.hip` 生成设备 IR 和对象。下面沿用用户实验的 `clang -cc1` 到 `llc` 流程，在各自的调用里明确目标特征和 ABI。公开 Clang driver 的默认配置见 L02.3。
 
 ```bash
 root=/home/kaikai/vortex-word
@@ -28,12 +28,19 @@ llvm_bin="$root/build/llvm/bin"
 source="$root/llvm-project/llvm/unittests/Vortex/L03/store42.hip"
 out=$(mktemp -d)
 "$llvm_bin/clang" -cc1 -triple riscv64-unknown-elf -target-cpu vortex \
+  -target-feature +m -target-feature +f -target-feature +d \
+  -target-feature +zicsr -target-feature +zifencei -target-feature +zicond -target-feature +xvortex \
   -target-abi lp64d -x hip -fcuda-is-device -emit-llvm -O2 "$source" -o "$out/store42.ll"
-"$llvm_bin/llc" -mtriple=riscv64 -mcpu=vortex -filetype=obj "$out/store42.ll" -o "$out/store42.o"
+"$llvm_bin/llc" -mtriple=riscv64 -mcpu=vortex -target-abi=lp64d \
+  -filetype=obj "$out/store42.ll" -o "$out/store42.o"
+rg 'attributes #' "$out/store42.ll"
+"$llvm_bin/llvm-readelf" -h -A "$out/store42.o"
 "$llvm_bin/llvm-objdump" -d "$out/store42.o"
 ```
 
-用户实验记录中的设备函数为 `_Z7store42Pi`，用 `li a1, 0x2a` 和 `sw a1, 0(a0)` 存入 42，最后 `ret`。同时检查 IR 中的实际属性和对象的 ISA 标记。
+2026-11-23 核对了两条路径。原脚本的直接 `-cc1` 调用只把 `+64bit,+i` 写入 IR 函数的 `target-features`。随后带 `-mcpu=vortex` 的 `llc` 仍产出了 double-float ABI 与 `xvortex` 的对象。上面的示例给 `-cc1` 显式传入这组特征，便于同时确认 IR 属性和最终 ELF。
+
+在反汇编中找到实际设备函数。用户记录的符号为 `_Z7store42Pi`，由 `li`、`sw` 完成一次普通的 42 写入。MC 章节的 TMC 单独验收。
 
 ---
 

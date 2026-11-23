@@ -22,4 +22,49 @@
   --stage S9 --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/s9-types"
 ```
 
-已有用例只覆盖各行入门语义，其他承诺项需实际补上正、负及边界测试。继续 [8.2](02-single-core-acceptance.md) 核销覆盖表。
+已有用例只覆盖各行入门语义，其他承诺项需实际补上正、负及边界测试。完成后继续 [8.2](02-single-core-acceptance.md) 核销覆盖表。
+
+## 手写 RVV 数学函数
+
+以 `tl.exp` 为例，先在 lowering 保留指数语义。使用 `math.exp` 表达这一操作，等类型、布局、有效范围和目标特性已知，再选用设备数学例程。首版可以给连续 FP32 块定义一个普通 C ABI 接口。 [MLIR Math](https://mlir.llvm.org/docs/Dialects/MathOps/) · [RISC-V psABI](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/)
+
+```c
+#include <stdint.h>
+
+void coral_exp_f32(const float *input, float *output, uint32_t count);
+```
+
+1. lowering 按连续有效区间传指针与元素数。helper 内部按实际 `vl` 分段，`count=0` 时不访存。非连续 mask 需分解成连续有效区段，或提供明确接收 mask 的实现。先规定缓冲区别名契约和支持的浮点模式。
+2. 编译 helper 时使用与 kernel 一致的目标、ABI 和锁定 SDK。浮点向量实现需要目标具备相应浮点向量能力，例如 `Zve32f`。用实际 RTL 配置与指令探针确认。`Zve32x` 可用于 ch06 的整数路径。选择与当前目标匹配的合法 lowering，或给出不支持诊断。
+3. 在 `make_elf` 的设备端静态链接阶段加入 helper 对象或归档。检查调用目标解析、ITCM/DTCM 预算及向量状态。手写汇编按 ABI 保存需要保留的寄存器，避免在活跃的 Zvt 状态区间插入会改变向量配置的调用。JIT 编译缓存包含 helper 的版本或内容摘要。
+4. 增加数值参考并约定误差度量、NaN/无穷、下溢与上溢行为。覆盖零长度、单元素、跨 VLEN 长度和尾部哨兵。分别检查最终 ELF、实际调用与设备结果，再判定是否启用该实现。
+
+这是可选的实现接口。当前 `S9.fp32-ieee-add` 仍用于加法及位模式核对。启用 `coral_exp_f32` 时为指数函数单独登记参考和验证结果。
+
+## 可选阅读 TOSA 量化重缩放
+
+`tosa.rescale` 适合用来学习 Zvt INT32 累加结果如何变为 INT8 量化输出。定义输入和输出零点、整数 multiplier、shift、舍入模式以及最终饱和范围。下例采用每张量缩放和 `SINGLE_ROUND`。按锁定 SDK 的语法，把片段保存为 `"$CORAL_TEST_OUT/rescale.mlir"`。 [TOSA rescale 语义](https://mlir.llvm.org/docs/Dialects/TOSA/#tosarescale-mlirtosarescaleop)
+
+```mlir
+func.func @requantize(%acc: tensor<6xi32>) -> tensor<6xi8> {
+  %m = "tosa.const"() {values = dense<1073741824> : tensor<1xi32>} : () -> tensor<1xi32>
+  %s = "tosa.const"() {values = dense<31> : tensor<1xi8>} : () -> tensor<1xi8>
+  %izp = "tosa.const"() {values = dense<0> : tensor<1xi32>} : () -> tensor<1xi32>
+  %ozp = "tosa.const"() {values = dense<0> : tensor<1xi8>} : () -> tensor<1xi8>
+  %out = tosa.rescale %acc, %m, %s, %izp, %ozp {
+    scale32 = true, rounding_mode = SINGLE_ROUND, per_channel = false,
+    input_unsigned = false, output_unsigned = false
+  } : (tensor<6xi32>, tensor<1xi32>, tensor<1xi8>, tensor<1xi32>, tensor<1xi8>) -> tensor<6xi8>
+  return %out : tensor<6xi8>
+}
+```
+
+用至少 64 位的乘加和算术右移计算参考值。该例等效于 `clamp((x * 2**30 + 2**30) >> 31, -128, 127)`。输入 `[-300, -5, -4, 4, 5, 300]` 时，参考输出为 `[-128, -2, -2, 2, 3, 127]`，涵盖正负舍入和两端饱和。对照 MLIR lowering 时可运行：
+
+```bash
+"$CORAL_LLVM_BUILD/bin/mlir-opt" "$CORAL_TEST_OUT/rescale.mlir" \
+  --pass-pipeline='builtin.module(func.func(tosa-to-linalg))' \
+  -o "$CORAL_TEST_OUT/rescale-linalg.mlir"
+```
+
+观察生成的 `linalg.generic` 以及缩放、截幅和截断操作。该命令验证 TOSA 到 Linalg 的转换。Triton 的 `tl.dot` 仍按其累加类型和精度契约降级。量化重缩放由调用者显式请求，今后若增加 TOSA 模型入口，可由该入口降低到 Linalg。 [MLIR 的 TOSA 转换 pass](https://mlir.llvm.org/docs/Passes/#-tosa-to-linalg)

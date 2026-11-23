@@ -17,6 +17,12 @@
 
 verifier 检查 A 的 K 是否等于 B 的 K、C 的 M/N 是否匹配、符号与元素类型是否属于目标支持组合。接口要体现 A/B 的读取以及 C 的读取和写入，避免优化器把累加当成无副作用计算搬动。这里的 `K=32` 是 Triton 逻辑 tile，现有设备微内核处理的硬件子块是 `K=4`。降低时还要处理补零、有效写回范围，以及避免在 Zvt 状态活跃时插入会重置配置的 `vsetvli`。 [现有 INT8 Zvt 微内核](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/zvt.c)
 
+### 选读 HIVMAVE 的目标约束
+
+ch06 的 Vector/RVV 足以建立通用掩码访存和归约。进入 Zvt 时，可挑 Ascend 的 `ave.hir.masked_store` 看一次完整转换。源操作包含存储布局、向量值与谓词，转换测试再对照 `hivm_regbaseintrins` 的指令级表示。读这个测试时关注两个问题：目标约束在哪层验证，经过转换还剩下哪些信息可被下游核对。 [HIVMAVE 操作定义](https://github.com/Ascend/AscendNPU-IR/blob/master/bishengir/include/bishengir/Dialect/HIVMAVE/IR/HIVMAVEOps.td) · [转换回归](https://github.com/Ascend/AscendNPU-IR/blob/master/bishengir/test/Dialect/HIVMAVE/convert-hivmave-to-ave-intrin.mlir)
+
+Coral 可复用这种分层测试。先验证 `coral.tile_mma` 的布局、元素类型和累加效果，再验证合法 tile 降出的配置、计算和写回顺序。对 `msetmtype` 到最后一次 tile 使用的活跃区段，检查其中的指令调度满足 Zvt 配置状态约束。普通 RVV 运算继续走 ch06 的 Vector 路线。
+
 ## 3. 测试与验证
 
 先用 [7.1](01-dot-contract.md) 的标准源码生成实际 `tt.dot`。方言注册后，把合法 tile 与 K 不匹配、错误累加类型做成 verifier 正负例。下一步用 `S8.dot.17x19x35.mask1` 和 JIT 镜像检查 M/N/K 尾块，确认 C 的 padding 未改写，并记录实际 Zvt 指令。 [矩阵源码](../../examples/kernels/s8_dot.py) · [设备验收](04-single-core-matrix.md)

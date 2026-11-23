@@ -17,7 +17,9 @@ TTIR 地址表达
     → Tensor/Linalg 表达计算，Bufferization 落到 memref
 ```
 
-先看真实 TTIR 中的 `tt.addptr`、mask 和循环。固定 Triton Ascend 源码提交后，在 Coral 的转换组件中接所需的最小接口。分析和重写要约定偏移单位。本例用元素偏移，最后由类型大小换算字节地址。重写后，跨迭代状态应当是可追踪的 SSA 值。例如下面只展示 offset 的递推，实际访存还要用基址和 mask。
+先看真实 TTIR 中的 `tt.addptr`、mask 和循环。固定 Triton Ascend 源码提交后，在 Coral 的转换组件中接所需的最小接口。分析和重写要约定偏移单位。本例用元素偏移，最后由类型大小换算字节地址。重写后，跨迭代状态应当是可追踪的 SSA 值。`tts` 属于这个交接点。对已经能还原成基址和规则 stride 的访存，可用标准 `memref` view 表达物理布局。间接索引以及不能折成规则边界的 mask 继续用显式索引和逐 lane 谓词表达。
+
+下面只展示 offset 的递推，实际访存还要用基址和 mask。
 
 ```mlir
 %last = scf.for %i = %c0 to %rows step %c1

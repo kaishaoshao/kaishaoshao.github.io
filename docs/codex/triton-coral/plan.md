@@ -575,6 +575,8 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 
 ### 方言与结构化主线的接入规则
 
+需要选读上游或 Ascend 资料时，按 [方言选型与学习路线](tutorial.md#方言选型与学习路线) 对照章节。ch05 先读 Linalg 和 Bufferization，ch06 读 Vector 和 LLVM 的 RVV lowering，ch07 选读 HIVMAVE 的目标约束和测试，ch08 的数学例程和量化阅读按需要选择。
+
 - **S1/S2**：只实现有限 TTIR 子集的正确转换，用标准 LLVM/SCF 等表示，不先造 Coral 方言。
 - **S4**：以新增的二维 stride、广播和循环语法为驱动，在 AOT/JIT 数值基线上接入 Triton Ascend 的最小 tts 和 Linalg。所核对版本的 TTS 包含 `get_structured_state`，用于传递指针结构分析的 offset/stride 等循环状态；具体移植范围以固定来源提交为准。[Triton Ascend 源码定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td)
 - **S4**：优先在 tensor 阶段保留结构，随后做需要的 Bufferization。自定义 tensor 操作如参与该过程，应提供相应接口/外部模型。[MLIR Bufferization](https://mlir.llvm.org/docs/Bufferization/)

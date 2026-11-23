@@ -2,13 +2,15 @@
 
 更新日期：2026-11-23（Asia/Shanghai）。
 
-这是一套专为边缘 NPU/AI 芯片编译器开发者打造的实战教程，系统记录并教学如何在 OpenAI Triton 编译器体系下，从零实现 Google Coral Edge TPU / Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）的专用计算后端与执行运行时。
+这套教程从 Triton 插件骨架出发，为本项目的 RISC-V Coral NPU 实现编译后端和运行时。先让生成的 RV32 ELF 在 core0 上执行，再逐步接入 RVV、Zvt、多级存储和多核调度。各项指令能力以所选 RTL 和 SDK 配置为准。
 
 全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，共规划 **11 章、46 节**。每个小章节均独立成文，包含：**这节课做什么 + 核心代码实现 + 解释说明与注释 + 测试与验证代码**。
 
 ---
 
 现在先完成 [第 1、2 章](tutorials/README.md#本轮开发入口)，用 Triton 源码生成 ELF，在 core0 上执行并读回。第 1 章的正式选项已在 compiler-1 验证。在 WSL 先核对 [1.3](tutorials/ch01-skeleton/03-frontend-options.md)，再做 [2.1](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)。[实测基线](plan.md#实测基线) 记录各仓库的已有结果。
+
+阅读编译器资料可从 [方言选型与学习路线](#方言选型与学习路线) 按章节进入。
 
 ## 全书目录导航
 
@@ -107,6 +109,30 @@ Coral NPU 是一款面向边缘 AI 计算的高效能 RISC-V 协处理器：
 | `coral_rt` | [10.2 控制核启动计划](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) | `launch`、Grid、物理核掩码、依赖事件与完成状态。 |
 
 ch07 的 IR 随设备 kernel 降为 LLVM。ch09/ch10 的 IR 降到控制固件的任务队列。搬运和启动共用同一种事件，沿「搬入可见 → kernel 执行完成 → 回写可见」安排依赖。当前示例按三个 Coral 自研方言讲清接口，`tts` 单列为移植方言。若采用两个方言的实现，可把搬运操作并入 `coral_rt`，存储区域用属性表达。 [现有队列接口](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.h)
+
+### 方言选型与学习路线
+
+先完成 ch01–ch04 的标量 AOT、Block/Mask 和 JIT。之后跟着具体的语义缺口引入 IR。`tt` 是 Triton 前端方言，`tts` 来自 Triton Ascend，`linalg`、`tensor`、`scf`、`bufferization`、`memref`、`vector`、`math` 和 `tosa` 都可在上游 MLIR 方言索引查到。Coral 的三个拟议方言在上表单列。 [上游 MLIR 方言索引](https://mlir.llvm.org/docs/Dialects/)
+
+| 在哪一课读 | 重点资料 | 读完能在 Coral 做什么 |
+| --- | --- | --- |
+| [ch05 二维计算与循环](tutorials/ch05-structured-tts/01-tts-subset.md) | TTS 指针状态、SCF `iter_args`、Linalg `indexing_maps`、One-Shot Bufferize | 跟踪行 stride、列广播和循环 offset，检查 tensor 降到 memref 后出现的分配、拷贝与别名。 |
+| [ch06 Vector 到 RVV](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) | `vector.create_mask`、掩码访存和 LLVM RISC-V lowering | 区分 Triton `BLOCK`、目标 `VLEN`、本轮 `vl` 和逐 lane mask。验证尾部和非连续 mask。 |
+| [ch07 Zvt lowering](tutorials/ch07-matrix-zvt/02-tile-representation.md) | 选读 HIVMAVE 的掩码访存及其降到 `hivm_regbaseintrins` 的回归 | 学习在目标专用 IR 中保留布局、效果和类型约束，再用 verifier 与指令证据分别验证。 |
+| [ch08 单核数值扩展](tutorials/ch08-single-core-coverage/01-type-op-extension.md#手写-rvv-数学函数) | MLIR `math`、RISC-V ABI、可选设备数学例程 | 保留 `math.exp` 等数学语义，选择合法设备实现，单独检查误差、特殊值和最终链接。 |
+| [可选：量化扩展](tutorials/ch08-single-core-coverage/01-type-op-extension.md#可选阅读-tosa-量化重缩放) | TOSA `rescale` 及 `tosa-to-linalg` | 写清 INT32 累加结果到 INT8 的量化契约。将来接收 TOSA 模型 IR 时，可从模型侧共用 Linalg。 |
+
+查看 AscendNPU-IR 时，按要实现的语义挑资料。下表是 Coral 可以采用的表达方式。 [AscendNPU-IR 架构](https://github.com/Ascend/AscendNPU-IR/blob/master/docs/source/zh_cn/introduction/architecture.md)
+
+| Ascend 设计 | Coral 先采用的表达 |
+| --- | --- |
+| HFusion 保留算子级语义 | 用 Linalg 的索引映射、归约维和计算 Region 支持 tile、融合与优化。 |
+| HIVM 表达目标计算、搬运与同步 | 通用向量计算用 Vector，Zvt 约束由 `coral` 表达，跨存储搬运和控制侧依赖在 ch09/ch10 接入。 |
+| HACC 区分异构入口与参数约定 | 先用入口属性和版本化 ABI/镜像清单，ch10 再为物理启动引入 `coral_rt`。 |
+| Annotation 传递附加信息 | 用属性保存静态布局或目标能力，用 SSA 值传递运行时长度、偏移和事件。 |
+| Scope 组织局部执行上下文 | 用现有 Region 和 SSA 表达局部范围。若后续需要验证 Zvt 状态或本地资源归属，再评估专门的 Region op。 |
+
+当前编译主线保留两条降级路径。设备计算经标准 MLIR 和需要的 `coral` 操作降到 LLVM/RV32 ELF，控制侧将搬运和启动计划降到统一任务队列。TOSA 和 HIVMAVE 是学习参考，ch01–ch08 的既定验收照常推进。
 
 ### 3. 双层测试体系：开发内循环与阶段验收
 - **第一层（日常开发内循环 Inner Loop）**：使用简明 Python `assert` 测试 options/pipeline，使用 `llvm-lit` + `FileCheck` 验证 MLIR pass 的 IR 降级与未合法化负例报错。

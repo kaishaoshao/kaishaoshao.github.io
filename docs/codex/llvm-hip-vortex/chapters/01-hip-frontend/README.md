@@ -50,6 +50,8 @@ python3 "$VORTEX_DOCS_ROOT/examples/run_l01.py" \
 
 2026-11-19 记录中，新 Clang 23.1.4 与参考 Clang 20.1.8 的七项前端观察均通过。[历史证据](../../plan.md#03-已核对的教学实验与证据边界)
 
+交付本次 AST、诊断与 `device.ll` 的记录。第 2 章用这组 kernel/helper 输入建立逻辑 kernel 标记的正反例。
+
 ---
 
 [全书目录](../../tutorial.md) · [下一章](../02-vortex-codegen/README.md)

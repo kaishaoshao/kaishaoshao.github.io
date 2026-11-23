@@ -355,60 +355,7 @@ T09 完成后增加静态/动态 shared memory、block barrier、跨 warp reduct
 
 ### 6.2 用户最终怎样写程序
 
-将下面的目标输入保存为 `vecadd.hip`。它是 T08 实现后的验收用例，使用用户日常编写的 HIP 源码、主机控制与结果检查。
-
-```cpp
-#include <hip/hip_runtime.h>
-#include <cstdio>
-
-#define HIP_CHECK(call) do {                                      \
-  const hipError_t error = (call);                                \
-  if (error != hipSuccess) {                                      \
-    std::fprintf(stderr, "%s: %s\n", #call, hipGetErrorString(error)); \
-    return 1;                                                    \
-  }                                                              \
-} while (false)
-
-__global__ void vecadd(const float* a, const float* b, float* c, int n) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n)
-    c[i] = a[i] + b[i];
-}
-
-int main() {
-  constexpr int n = 37;
-  float a[n], b[n], c[n] = {};
-  for (int i = 0; i < n; ++i) {
-    a[i] = float(i);
-    b[i] = float(2 * i);
-  }
-  float *da = nullptr, *db = nullptr, *dc = nullptr;
-  HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&da), sizeof(a)));
-  HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&db), sizeof(b)));
-  HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&dc), sizeof(c)));
-  HIP_CHECK(hipMemcpy(da, a, sizeof(a), hipMemcpyHostToDevice));
-  HIP_CHECK(hipMemcpy(db, b, sizeof(b), hipMemcpyHostToDevice));
-  constexpr int block = 8; // 符合当前配置；正式运行先查询设备限制。
-  vecadd<<<(n + block - 1) / block, block>>>(da, db, dc, n);
-  HIP_CHECK(hipGetLastError());
-  HIP_CHECK(hipDeviceSynchronize());
-  HIP_CHECK(hipMemcpy(c, dc, sizeof(c), hipMemcpyDeviceToHost));
-  bool ok = true;
-  for (int i = 0; i < n; ++i)
-    ok = ok && (c[i] == a[i] + b[i]);
-  HIP_CHECK(hipFree(da));
-  HIP_CHECK(hipFree(db));
-  HIP_CHECK(hipFree(dc));
-  std::puts(ok ? "PASS" : "FAIL");
-  return ok ? 0 : 1;
-}
-```
-
-用户源文件只包含程序逻辑和普通 HIP API。参数布局、kernel 入口、镜像嵌入及 SDK 启动由编译器与 runtime 完成。按教程首页的公共命令编译后，`./vecadd` 应打印 `PASS` 并退出 0。[最终使用方式](tutorial.md#public-cli)
-
-示例遇到错误即返回非零；完整失败路径的资源回收还要通过 T06/T08 的生命周期测试。它要求 runtime 提供 launch 错误状态，不能仅以所有 API 都返回成功来通过。这个目标示例尚未由新后端编译执行。
-
-T08.5 验证 Clang 的真实 host/device jobs、嵌入镜像和 runtime 链接。T08.6 验证可执行文件单独放进空目录后仍能启动 SimX，校验设备计算并记录实际加载的设备镜像。[最终验收步骤](chapters/05-hip-runtime/06-hip-end-to-end.md)
+第 9 章收录了完整的 `vecadd.hip` 及其运行验收。用户源码包含普通的主机逻辑、HIP API、kernel 和 launch。编译器与 runtime 负责生成入口、参数表及启动代码，并将设备镜像嵌入可执行文件。T08.5 核对 host/device jobs、产物来源和链接，T08.6 验证空目录启动和设备结果。[完整目标程序](chapters/05-hip-runtime/06-hip-end-to-end.md#target-hip-program) · [最终使用方式](tutorial.md#public-cli)
 
 ### 6.3 最终仓库应交付什么
 

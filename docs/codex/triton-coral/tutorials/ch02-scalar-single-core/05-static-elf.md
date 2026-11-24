@@ -127,6 +127,18 @@ def _sdk_tool(name):
 
 保持 `add_stages()` 的 `ttir → llir → elf` 顺序和 `self.binary_ext = "elf"`。本章从源码树加载 Coral backend。以后构建 wheel 时，已有的这四个 runtime 文件也要作为包资源一同安装。
 
+### 从三个可重定位对象读链接结果
+
+| 对象 | 定义的符号 | 链接前仍需要谁 |
+| --- | --- | --- |
+| `start.o` | `_start` | 调用 `kernel_entry`。 |
+| `entry.o` | `kernel_entry` | 调用从 `metadata["name"]` 取出的 Triton kernel 符号。 |
+| `kernel.o` | 当次编译的 kernel，例如 `scalar_copy` | 标量样例只有自己的算术与访存。出现未定义辅助符号时查看 LLD 诊断。 |
+
+链接脚本的 `KEEP` 留住 `.text.start`，`ENTRY(_start)` 选择 ELF 的启动地址。`PHDRS` 决定加载器会看到的 RX/RW 段，`.riscv.attributes` 供工具检查 ISA。`FILL` 配合 `ALIGN(256)` 将 `.text` 尾端对齐到 256 字节边界，已对齐时不额外追加。这部分同样占 ITCM。`.bss (NOLOAD)` 的内存范围随 RW 段登记，需要 2.6 的加载镜像补零。
+
+如果只改 Python、`start.S` 或 `link.ld`，在新 Python 进程里重新调用 `triton.compile()` 就会重新走本课目标编译。若改了 C++ lowering，先执行 `scripts/build-coral.sh`。`llvm-readelf -l` 检查装载段，`llvm-nm -u` 检查是否仍有未解析符号。
+
 ## 4. 在仓库根目录执行
 
 这一节只改 Python 和 AOT 资源。`.venv/bin/python` 启动新进程加载 Python 文件，里面再调用锁定的 SDK 去编译目标二进制。

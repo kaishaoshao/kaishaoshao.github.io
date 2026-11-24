@@ -248,6 +248,17 @@ endif()
 - `add_triton_library` 沿用 LLVM SDK 的编译设置关闭 RTTI 和异常。`triton_coral.cc` 只暴露添加 pass 的接口。TableGen 负责生成 factory 声明和 pass 基类，生成头位于构建目录。[MLIR Pass Infrastructure](https://mlir.llvm.org/docs/PassManagement/#declarative-pass-specification)
 - 全局设备指针暂时映射到地址空间 0。模块上的 RV32 triple 和 ILP32 data layout 决定指针位宽与 ABI，后续链接与运行入口继续使用同一目标设置。
 
+### 从调用入口追到转换结果
+
+| 想确认什么 | 从哪行代码看起 |
+| --- | --- |
+| Python 能不能把 pass 加到流水线 | `coral.passes.add_to_llvmir(pm)` 进入 nanobind lambda，factory 创建 pass，`pm.addPass` 只登记。实际改写从 `pm.run` 开始。 |
+| 原函数如何迁到 LLVM | `FuncLowering` 检查 public、定义和 void 返回，标准工具转换签名并接管函数体，随后删除旧函数。`ReturnLowering` 把函数体结尾改成 `llvm.return`。 |
+| load 为什么在本节失败 | 合法性属于整份 module。`tt.load` 既属于非法源方言，又没有匹配的改写；即使外层函数可转换，pass 仍失败。 |
+| 两种产物如何区分 | `empty.llvm.mlir` 仍由 MLIR 持有函数和操作，交给 `triton-opt`。`empty.ll` 已由 `llvm.to_module()` 导出，交给 `opt` 或 `llc`。 |
+
+如果 `createConvertTritonCoralToLLVM` 编译时找不到，先核对生成头与 CMake 的 `DEPENDS`。如果编译通过而 Python 报没有 `coral.passes`，先确认实际加载的 `triton._C.libtriton` 路径，再检查构建产物是否同步到该包。这个故障发生在 pass 运行之前。
+
 ## 4. 测试与验证代码
 
 ### A. 验证原生转换

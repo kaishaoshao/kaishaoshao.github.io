@@ -95,6 +95,15 @@ struct StoreLowering : OpConversionPattern<tt::StoreOp> {
 - 两条访存显式写 `align 1`。类型为 `i32` 只能说明访问宽度是四字节。这里还没有来源证明指针至少四字节对齐。未来由 ABI 或地址分析提供证据后，可以提高到 `align 4`。RV32 工具链在保守对齐下可能拆成字节指令。[LLVM load](https://llvm.org/docs/LangRef.html#load-instruction) · [LLVM store](https://llvm.org/docs/LangRef.html#store-instruction)
 - mask 会改变访问是否发生，volatile 和访存策略也有自己的语义。此阶段只接受没有这些选项的标量全局访存。超出该范围时保留原操作的失败位置，`applyFullConversion()` 会报告未合法化的 op。
 
+以 `scalar_copy(X,Y)` 为例，按 `X → load → i32 SSA 值 → store → Y` 追踪两个 pattern。`replaceOpWithNewOp` 在重写 load 时用新结果替换原 SSA 的所有使用，store pattern 收到的 `adaptor.getValue()` 因而连接到该 i32。LLVM IR 的关键两行如下。具体的 SSA 名字由导出器决定。
+
+```llvm
+%value = load i32, ptr %x, align 1
+store i32 %value, ptr %y, align 1
+```
+
+这两行先证明 lowering 保留了数据流。`align 1` 是对允许地址的约定，指令数由最终目标决定。负例要分开检查。带 mask 的标量指针和张量指针分别在 `unsupported Coral scalar load options` 与 `expected a global scalar i32 pointer` 的检查点被挡住；外层异常可能统一表现为 pass 失败。
+
 ## 4. 增量编译与验证
 
 WSL 用下面的构建命令。在 compiler-1 运行时，先按 [2.1 的构建配置](01-empty-kernel-pass.md#4-测试与验证代码) 设置 `CORAL_DOCS`、`CORAL_BUILD`、`CORAL_MODULE_DIR` 和宿主编译器路径。

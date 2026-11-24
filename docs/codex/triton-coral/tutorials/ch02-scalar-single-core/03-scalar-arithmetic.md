@@ -57,9 +57,15 @@
 
 把第一行放在 `target.addIllegalDialect<tt::TritonDialect>()` 后，第二行放在自有 pattern 注册后。i32 操作按 32 位模运算处理，所以 `2147483647 + 1` 的结果位模式为 `0x80000000`。在 LLVM IR 中应看到普通的 `add i32`，有 `nsw` 或 `nuw` 会给溢出引入额外语义。
 
+### 顺着 DELTA 看两次特化
+
+在 Python 里，`signature["DELTA"] = "constexpr"` 声明参数性质，`constexprs["DELTA"] = delta` 赋予本次编译的实际值。因此 `add7.ttir` 和 `add_neg5.ttir` 的可调用形参相同，计算里的常量不同。之后 `populateArithToLLVMConversionPatterns()` 只负责把这些已存在的 Arith op 改写成 LLVM op。
+
+两步校验各负责一件事。`module.walk()` 约束本课接受的 Arith 子集，`applyFullConversion()` 检查剩余操作都完成了降级。减法负例能发现把标准库的所有 pattern 误当成教程开放范围的情况。验证回绕时，LLVM verifier 只能证明 IR 形式正确，最终的 `0x80000000` 需要在设备上读回。
+
 ## 3. 从 Triton 源码编译并保存产物
 
-工作目录为 WSL 中的 Triton 仓库。后续各节复用 `$out` 下的 AOT 编译脚本，也可在重新打开的终端里设置 `out` 为上次打印的路径。切到新的编译阶段时清理的只有验证所用的临时缓存，通过 `TRITON_ALWAYS_COMPILE=1` 重新编译。
+工作目录为 WSL 中的 Triton 仓库。后续各节复用 `$out` 下的 AOT 编译脚本，也可在重新打开的终端里设置 `out` 为上次打印的路径。验证使用独立的临时缓存目录，`TRITON_ALWAYS_COMPILE=1` 让本次调用重新编译。
 
 ```bash
 set -e

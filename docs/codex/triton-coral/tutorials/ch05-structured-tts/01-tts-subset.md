@@ -8,7 +8,66 @@
 
 在 Coral 工程中可以把移植代码放在 `third_party/coral/include/Dialect/TritonStructured/` 和配套的 `lib/Dialect/TritonStructured/`。目录归 Coral 后端维护，方言名由 TableGen 的 `let name = "tts"` 决定。Ch05 的转换 pass 加载独立的 `tts`。`tts.get_structured_state` 与后续 `coral.tile_mma` 各属自己的命名空间。如果按计划把两者都注册，`tts` 计作移植进来的方言，`coral` 计作 Coral 自研目标方言。
 
-## 2. 在转换流水线里放在哪里
+## 2. 固定并注册最小方言
+
+以下操作在 `triton-coral` 根目录执行。固定来源 `5a0947cc96edfdca91b986cb3f82f02cc2e54262`，只移植方言声明、op 与 verifier。保留来源提交和上游许可声明。`PtrAnalysis` 的 Coral 子集从 5.2 开始写。
+
+```bash
+src=$(mktemp -d /tmp/coral-tts-source-XXXXXX)
+git -C "$src" init -q
+git -C "$src" fetch --depth 1 https://github.com/triton-lang/triton-ascend.git \
+  5a0947cc96edfdca91b986cb3f82f02cc2e54262
+git -C "$src" checkout --detach FETCH_HEAD
+
+for side in include lib; do
+  dest="third_party/coral/$side/Dialect/TritonStructured/IR"
+  mkdir -p "$dest"
+  cp "$src"/third_party/ascend/"$side"/Dialect/TritonStructured/IR/* "$dest/"
+done
+```
+
+锁定的 LLVM 24 已不提供方言级 `usePropertiesForAttributes` 字段。移植后在 `TritonStructuredDialect.td` 删掉这一行，其余 `AttrSizedResultSegments` 和 verifier 都保留。保持仓库现有的 C++20 编译设置。
+
+```diff
+-  let usePropertiesForAttributes = 1;
+```
+
+移植前确认这些目标名在本项目唯一。在 Coral 根 `CMakeLists.txt` 中，由 include 和 lib 两棵树各进入一次，再从插件链接 `TritonStructuredIR`。放在现有 `if(TRITON_BUILD_PYTHON_MODULE)` 内，先添加 include、lib，再创建插件。
+
+```cmake
+# 生成文件路径与上游头文件 #include 一致。
+add_subdirectory(include/Dialect/TritonStructured/IR)
+add_subdirectory(lib/Dialect/TritonStructured/IR)
+# 在现有 add_triton_plugin(TritonCoral ...) 的 LINK_LIBS 添加：
+#   TritonStructuredIR
+```
+
+在 `triton_coral.cc` 增加头文件，然后在初始化 Coral 模块的函数里暴露加载接口。`backend/compiler.py` 的 `load_dialects()` 调用 `coral.load_structured_dialects(context)`。仅当 ch05 的注册入口已构建后才启用。
+
+```cpp
+#include "Dialect/TritonStructured/IR/TritonStructuredDialect.h"
+
+// 放到现有 init_triton_coral 的函数体。
+m.def("load_structured_dialects", [](mlir::MLIRContext &context) {
+  context.loadDialect<mlir::tts::TritonStructuredDialect>();
+});
+```
+
+移植头里若带有全局 `using namespace`，可改用局部限定名，避免污染其他 conversion 头文件。先检查 TableGen、库与绑定，再接指针重写。
+
+```bash
+./scripts/build-coral.sh
+.venv/bin/python - <<'PY'
+from triton._C.libtriton import coral, ir
+
+context = ir.context()
+ir.load_dialects(context)
+coral.load_structured_dialects(context)
+print("loaded Coral TTS dialect")
+PY
+```
+
+## 3. 在转换流水线里放在哪里
 
 ```text
 TTIR 地址表达
@@ -22,6 +81,7 @@ TTIR 地址表达
 下面只展示 offset 的递推，实际访存还要用基址和 mask。
 
 ```mlir
+// offset 是元素偏移。循环体用本轮值，回边再传递下一轮的 offset。
 %last = scf.for %i = %c0 to %rows step %c1
     iter_args(%offset = %initial_offset) -> (index) {
   %next = arith.addi %offset, %row_stride : index
@@ -29,7 +89,30 @@ TTIR 地址表达
 }
 ```
 
-## 3. 测试与验证
+解析出实际状态后，用已分析的值替换占位 op 的每个结果。下面的 helper 放在 `TritonCoralToLLVM.cpp` 的结构化转换里，包含本节的 TTS 头与 `mlir/IR/PatternMatch.h`。匹配时只在已验证的地址模式上调用，offset 与 stride 的段长由 op 的结果分段记录。
+
+```cpp
+static mlir::LogicalResult resolveStructuredState(
+    mlir::tts::GetStructuredStateOp op, mlir::Value structured,
+    mlir::ValueRange offsets, mlir::ValueRange strides,
+    mlir::PatternRewriter &rewriter) {
+  if (structured.getType() != op.getStructured().getType() ||
+      !llvm::equal(offsets.getTypes(), op.getOffsets().getTypes()) ||
+      !llvm::equal(strides.getTypes(), op.getStrides().getTypes()))
+    return rewriter.notifyMatchFailure(op, "inconsistent structured pointer state");
+
+  // 结果顺序与 TableGen 一致。替换后 scf.for 直接引用真实 offset/stride。
+  llvm::SmallVector<mlir::Value> replacements{structured};
+  llvm::append_range(replacements, offsets);
+  llvm::append_range(replacements, strides);
+  rewriter.replaceOp(op, replacements);
+  return mlir::success();
+}
+```
+
+匹配失败时保留诊断或走已定义的显式索引路径。每个成功渡过这一步的 module 进入 Bufferization 前都应清除所有状态占位。
+
+## 4. 测试与验证
 
 按 [第一次运行](../../plan.md#第一次运行) 配好环境，先观察两个已有标准 Triton kernel 的 TTIR。
 

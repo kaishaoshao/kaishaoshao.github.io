@@ -6,6 +6,8 @@
 
 已搭好环境可直接跳到[第一次运行](#第一次运行)。全书路线图与章节目录请参考[教程全景总览](tutorial.md)。需要复核插件发现、构建和 C++ 注册时读[第 1 章：验证骨架](tutorials/ch01-skeleton/01-toolchain-discovery.md)。开始实现代码生成时读[第 2 章：标量单核闭环](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)。完整的阶段、任务和依赖另存于 [plan.json](plan.json) 与 [tasks.xlsx](tasks.xlsx)。
 
+先看源码和编译产物时，从 [第 0 章](tutorials/ch00-triton-ir/README.md) 开始，按 Triton 源码、TTIR、逐 pass 日志、LLVM IR 与 ELF 的顺序核对。
+
 ## 第一次运行
 
 在 Linux 上进入文档仓库顶层。以下路径已在 `compiler-1` 核对，其他环境修改对应变量即可。

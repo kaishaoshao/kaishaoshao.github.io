@@ -19,6 +19,7 @@ func.func @masked_other(%x: !llvm.ptr, %y: !llvm.ptr, %n: i32,
   %other = arith.constant 7 : i32
   scf.for %lane = %zero to %block step %one : i32 {
     %ok = arith.cmpi slt, %lane, %n : i32
+    // 真分支才能读取 X。两个分支把选定的 i32 交给后面的 store。
     %value = scf.if %ok -> i32 {
       %src = llvm.getelementptr %x[%lane] : (!llvm.ptr, i32) -> !llvm.ptr, i32
       %loaded = llvm.load %src {alignment = 4 : i64} : !llvm.ptr -> i32

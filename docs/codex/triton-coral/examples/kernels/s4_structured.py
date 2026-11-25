@@ -4,7 +4,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("M", "N", "SX", "SY"))
 def strided_bias(X, Bias, Y, M, N, SX, SY, BM: tl.constexpr, BN: tl.constexpr):
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     cols = tl.arange(0, BN)
@@ -14,7 +14,7 @@ def strided_bias(X, Bias, Y, M, N, SX, SY, BM: tl.constexpr, BN: tl.constexpr):
     tl.store(Y + rows[:, None] * SY + cols[None, :], value + bias[None, :], valid)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("N", "R", "STRIDE"))
 def loop_sum(X, Y, N, R, STRIDE, BLOCK: tl.constexpr):
     cols = tl.arange(0, BLOCK)
     acc = tl.full((BLOCK,), 0, tl.int32)
@@ -32,7 +32,7 @@ def transpose_tile(X, Y):
     tl.store(Y + offsets, tl.reshape(tl.trans(tile), (8,)))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("R", "FLAG"))
 def scalar_while(X, Y, R, FLAG):
     value = tl.load(X)
     index = 0

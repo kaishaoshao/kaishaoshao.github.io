@@ -22,6 +22,55 @@ cat "$CORAL_TEST_OUT/column-bias-bufferized.mlir"
 
 确认生成的 `linalg.generic` 使用 `memref`，并复用可写的输出缓冲。`outs` 给出候选目标。能否原地复用还取决于别名、可写性以及旧 tensor 值是否继续被读。发生读写冲突时，追踪新增的分配和复制，再检查它们的峰值活跃容量是否进入 DTCM 预算。 [One-Shot Bufferize 与拷贝诊断](https://mlir.llvm.org/docs/Bufferization/)
 
+### 先验证预算，再导出 RV32 LLVM IR
+
+在已有转换组件中，Bufferization 之后检查 `memref.alloc/alloca` 和复制产生的暂存。首版可把同时存活的静态临时区放进同一线性 arena，记录每个对齐后的偏移。动态尺寸要先拿到可验证的上界。下面是计算 arena 偏移的等价宿主参考，不能替代真实 pass 的分配和活跃区分析。
+
+```python
+def reserve_static_scratch(requests, budget):
+    # requests 按分配顺序保存 (byte_count, alignment)。此版按全体同时存活估算。
+    cursor = 0
+    offsets = []
+    for size, alignment in requests:
+        if size < 0 or alignment <= 0 or alignment & (alignment - 1):
+            raise ValueError("invalid scratch size or alignment")
+        start = (cursor + alignment - 1) & -alignment
+        if start + size > budget:
+            raise ValueError("NC_DTCM_CAPACITY")
+        offsets.append(start)
+        cursor = start + size
+    return offsets
+
+
+assert reserve_static_scratch([(20, 16), (12, 16)], 44) == [0, 32]
+try:
+    reserve_static_scratch([(20, 16), (12, 16)], 43)
+except ValueError as error:
+    assert str(error) == "NC_DTCM_CAPACITY"
+else:
+    raise AssertionError("scratch exceeded capacity")
+```
+
+可用预算先扣除 ABI 参数、栈和已分配的静态 DTCM 范围。需要动态内存或出现 copy 时，先落实设备侧分配、生命周期及预算，避免把宿主 `malloc` 和 `memrefCopy` 直接链接进固件。接下来的练习观察 memref 描述符怎样经过标准 pass 变成 LLVM 参数。列广播可复用输出。转置后展平要求连续内存，默认动态布局的结果可能插入 `alloc/copy`。可用 `rg 'memref\.(alloc|copy)'` 定位，再核对 copy 的来源及大小。对于本课明确连续的静态实验，可另试 `--one-shot-bufferize='bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map'`。真实的 stride=11/9 视图仍要保留布局。
+
+```bash
+tools="$CORAL_LLVM_BUILD/bin"
+out="$CORAL_TEST_OUT"
+"$tools/mlir-opt" "$out/column-bias-bufferized.mlir" \
+  --convert-linalg-to-loops --convert-scf-to-cf \
+  --expand-strided-metadata --lower-affine \
+  --finalize-memref-to-llvm='index-bitwidth=32' \
+  --convert-arith-to-llvm='index-bitwidth=32' \
+  --convert-func-to-llvm='index-bitwidth=32' \
+  --convert-cf-to-llvm='index-bitwidth=32' \
+  --reconcile-unrealized-casts -o "$out/column-bias-llvm.mlir"
+"$tools/mlir-translate" --mlir-to-llvmir "$out/column-bias-llvm.mlir" \
+  -o "$out/column-bias.ll"
+"$tools/opt" -passes=verify -disable-output "$out/column-bias.ll"
+```
+
+描述符包含分配指针、访问指针、offset、各维 size 与 stride。正式 kernel 入口仍走第 4 章 ABI，先在内部构造描述符或明确建立同样的调用签名。这个实验中的 memref 函数默认采用标准 MLIR 描述符约定。
+
 ## 4. 用后端产物复核
 
 对 `S4.stride-broadcast.jit` 查看结构化 IR、bufferized IR、LLVM IR 和 ELF。对照输入行步长 11、输出行步长 9 及 padding 的初值，检查 bufferization 前后逻辑视图与写回位置。再用 `S2.inplace.jit` 回归已有原地路径。每个案例同时核对真实数值和 scratch 预算。 [S4 测试入口](../../plan.md#s4-二维访存与循环--tts-linalg)

@@ -134,6 +134,7 @@ struct ConvertTritonCoralToLLVM
     MLIRContext &context = getContext();
     ModuleOp module = getOperation();
     LowerToLLVMOptions options(&context);
+    // MLIR 类型转换和后续 LLVM 导出采用同一 RV32 布局。
     options.dataLayout = llvm::DataLayout(coralDataLayout);
     LLVMTypeConverter converter(&context, options);
     converter.addConversion([](tt::PointerType type) -> std::optional<Type> {

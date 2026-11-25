@@ -31,6 +31,7 @@ func.func @vector_add(%x: !llvm.ptr, %y: !llvm.ptr, %z: !llvm.ptr,
   %block = arith.constant 16 : i32
   %pid_addr = llvm.getelementptr %ctx[2] : (!llvm.ptr) -> !llvm.ptr, i32
   %pid = llvm.load %pid_addr {alignment = 4 : i64} : !llvm.ptr -> i32
+  // pid 选择当前逻辑块。这里的 i32 偏移均按元素计算。
   %base = arith.muli %pid, %block : i32
   scf.for %lane = %zero to %block step %one : i32 {
     %idx = arith.addi %base, %lane : i32

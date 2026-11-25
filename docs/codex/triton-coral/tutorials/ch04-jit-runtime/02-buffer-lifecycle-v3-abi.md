@@ -1,29 +1,201 @@
 # 4.2 节：实现 buffer 生命周期和 v3 六运行参数
 
 ## 1. 这节课做什么
-- **功能目标**：实现 buffer 生命周期和 v3 六运行参数。
-- **支持语法**：`v3 结构体 (128B, 8 bindings, 12 scalars)`
-- **涉及方言**：task_abi v3 契约
-- **阶段标记**：`S3-02`（所属章节：第 4 章：JIT 运行时与动态特化）
-- **实现注意**：保留 v2 兼容。按函数签名分别分配 binding/scalar 槽位，constexpr 仅用于编译。
 
-从 [3.0 的 v2 签名和逻辑坐标](../ch03-block-mask/00-abi-v2-program-context.md) 继续。先用相同签名映射回归 v2，再用 `S3.abi-v3` 与 `S3.abi-v3.jit` 验证六个运行时标量。矩阵章沿用 v3 承载 M/N/K 和三组 stride。`S3.abi-v2-capacity` 要在启动前诊断超出槽位的请求。
+`S3-02` 把设备缓冲区和运行时参数绑定到已确定的 v2 或 v3 ABI。v2 维持 68 字节，v3 是 128 字节，能容纳 8 个指针和 12 个 32 位标量。指针与标量各自编号，调用仍按函数原形参顺序。
 
-另用 `S3.abi-v3-order` 和 `S3.abi-v3-order.jit` 检查签名 `(A, X, B, C, Y, D, E, F)`。X、Y 是指针，其余六项是运行时 i32。宿主参考对各槽位加不同权重，正确写回 `-2004195`。交换任意两个标量槽位都会改变结果。传参时按源码形参顺序还原指针和标量，JSON 对象里的键顺序不参与 ABI。
+## 2. 写宿主绑定与 ABI 选择
 
-```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S3 --case S3.abi-v3-order \
-  --output "$CORAL_TEST_OUT/abi-order-ir"
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S3 \
-  --case S3.abi-v3-order --case S3.abi-v3-order.jit \
-  --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/abi-order"
+在 `third_party/coral/backend/runtime_abi.py` 中先放入经过主机自检的 [ABI codec](../../examples/abi.py)，继续添加下面的代码。v2/v3 使用同一个 `pack_frame()`。分配器保留至会话结束，适合 G3 的单核同步用例。
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True, eq=False)
+class DeviceBuffer:
+    session: object
+    address: int
+    length: int
+    dtype: str = "int32"
+
+    def data_ptr(self):
+        # JIT binder 用它读指针特化信息。返回的是 Coral 地址。
+        return self.address
+
+    def read_i32(self):
+        with self.session.lock:
+            if self.session.failed or self.session.allocations.get(self.address) is not self:
+                raise ValueError("NC_INVALID_BUFFER")
+            if not self.length:
+                return []
+            data = self.session.transport.read(self.address, 4 * self.length)
+        return list(struct.unpack(f"<{self.length}i", data))
+
+
+def allocate_i32(session, values):
+    with session.lock:
+        if session.failed:
+            raise RuntimeError("NC_INVALID_SESSION")
+        data = b"".join(struct.pack("<I", word(v)) for v in values)
+        for index, (first, end) in enumerate(session.free_windows):
+            address = (first + 15) & ~15
+            limit = address + max(4, len(data))
+            if limit > end:
+                continue
+            if data:
+                try:
+                    session.transport.write(address, data)
+                except Exception:
+                    session.failed = True
+                    raise
+            # 只在写入成功后登记句柄。本课先做可重现的 bump 分配。
+            buffer = DeviceBuffer(session, address, len(values))
+            session.allocations[address] = buffer
+            session.free_windows[index] = (limit, end)
+            return buffer
+    raise MemoryError("NC_DEVICE_CAPACITY")
+
+
+def select_abi(kinds, requested=0):
+    if any(kind not in ("*i32", "i32") for kind in kinds):
+        raise ValueError("NC_UNSUPPORTED_ARG")
+    np = kinds.count("*i32")
+    ns = kinds.count("i32")
+    version = requested or (2 if np <= 3 and ns <= 4 else 3)
+    if version not in CAPACITY:
+        raise ValueError("NC_ABI_VERSION")
+    np_max, ns_max = CAPACITY[version]
+    if np > np_max or ns > ns_max:
+        raise ValueError("NC_ABI_CAPACITY")
+    return version
+
+
+def pack_runtime_args(version, kinds, args, session):
+    select_abi(kinds, version)
+    bindings, scalars = [], []
+    for kind, arg in zip(kinds, args, strict=True):
+        if kind == "*i32":
+            if (not isinstance(arg, DeviceBuffer) or arg.session is not session
+                    or arg.dtype != "int32"
+                    or session.allocations.get(arg.address) is not arg):
+                raise ValueError("NC_INVALID_BUFFER")
+            bindings.append(arg.address)
+        else:
+            if type(arg) is not int or not -2**31 <= arg < 2**31:
+                raise ValueError("NC_UNSUPPORTED_ARG")
+            # pack_frame 把负 i32 保留为同一 32 位位模式。
+            scalars.append(arg)
+    return bindings, scalars
 ```
 
-## 2. 核心代码实现
-> 待实现
+精确别名直接把同一个 `DeviceBuffer` 交给两个形参，并按输入初始化一次。会话更新不能把旧句柄迁移到新会话。回收或复用已经分配的地址要等设备任务确实结束，本课的 bump 分配器只在会话回收时重置。
 
-## 3. 解释说明与注释
-> 待实现
+## 3. 设备定义、wrapper 和控制端必须一起改
 
-## 4. 测试与验证代码
-> 待实现
+在 `coralnpu/experiments/multicore/device/task_abi.h` 的 v2 定义之后、头文件保护的 `#endif` 之前加入 v3。然后按 2.4 同步后端 runtime 资源。
+
+```c
+#define NC_KERNEL_ABI_V3 3u
+typedef struct {
+  uint32_t abi, size, program_id[3], grid[3], core_id;
+  uint32_t binding_count, scalar_count, done;
+  uint32_t bindings[8], scalars[12];
+} NcKernelArgsV3;
+```
+
+在 [3.0 的 `emit_v2_entry()`](../ch03-block-mask/00-abi-v2-program-context.md) 基础上将入口生成器改为以下实现。`_start` 仍用 `a0` 传入帧地址。两个版本的逻辑坐标都在偏移 8/20，所以已实现的坐标 lowering 可以复用。
+
+```python
+import re
+
+from .runtime_abi import CAPACITY, FRAME_SIZE, select_abi
+
+
+def emit_entry(symbol, kinds, version):
+    version = select_abi(kinds, version)
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
+        raise ValueError("invalid Coral kernel symbol")
+    frame = "NcKernelArgs" if version == 2 else "NcKernelArgsV3"
+    arguments = []
+    types = []
+    np = ns = 0
+    for kind in kinds:
+        if kind == "*i32":
+            types.append("int32_t *")
+            arguments.append(f"(int32_t *)(uintptr_t)args->bindings[{np}]")
+            np += 1
+        else:
+            types.append("uint32_t")
+            arguments.append(f"args->scalars[{ns}]")
+            ns += 1
+    types.append(f"const {frame} *")
+    arguments.append("args")
+    expected_counts = (f"\n  if (args->binding_count != {np}u || args->scalar_count != {ns}u)"
+                       "\n    return;" if version == 3 else "")
+    bindings_offset, scalars_offset, done_offset = ((36, 48, 64) if version == 2
+                                                     else (48, 80, 44))
+    return f'''#include <stdint.h>
+#include <stddef.h>
+#include "task_abi.h"
+
+_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
+_Static_assert(sizeof({frame}) == {FRAME_SIZE[version]}, "unexpected frame size");
+_Static_assert(offsetof({frame}, program_id) == 8, "unexpected program_id");
+_Static_assert(offsetof({frame}, grid) == 20, "unexpected grid");
+_Static_assert(offsetof({frame}, bindings) == {bindings_offset}, "unexpected bindings");
+_Static_assert(offsetof({frame}, scalars) == {scalars_offset}, "unexpected scalars");
+_Static_assert(offsetof({frame}, done) == {done_offset}, "unexpected done");
+
+extern void {symbol}({", ".join(types)});
+
+void kernel_entry(const {frame} *args) {{
+  if (args->abi != {version}u || args->size != sizeof(*args))
+    return;{expected_counts}
+  {symbol}({", ".join(arguments)});
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1;
+}}
+'''
+```
+
+这个生成器可以放在 `backend/entry_codegen.py`。`make_elf()` 把返回文本写到本次临时目录的 `entry.c`。用 `-I "$rt"` 让 clang 读取 backend runtime 里的头文件。删除固定 `-DCORAL_KERNEL=...` 参数，符号已在生成的源码中。
+
+控制端保留 3.3 的启动次序，把固定 17 个字的循环换为版本感知的写帧。下面这段读取的是由控制端安全复制或接收的字数组。调用方先核验该指针和实际字数，使用 3.3 的 `done` 清零与启动。失败返回 0 字节数，提交方据此拒绝，不能启动。
+
+```c
+static unsigned checked_frame_bytes(const uint32_t *words, unsigned word_count,
+                                    unsigned bindings, unsigned scalars) {
+  if (word_count < 2u)
+    return 0u;
+  if (words[0] == 2u && words[1] == 68u && word_count == 17u &&
+      bindings <= 3u && scalars <= 4u && words[16] == SHARED_BASE + 0xc00u)
+    return 68u;
+  if (words[0] == 3u && words[1] == 128u && word_count == 32u &&
+      bindings <= 8u && scalars <= 12u && words[9] == bindings &&
+      words[10] == scalars && words[11] == SHARED_BASE + 0xc00u) {
+    for (unsigned i = bindings; i < 8u; ++i)
+      if (words[12u + i] != 0u)
+        return 0u;
+    for (unsigned i = scalars; i < 12u; ++i)
+      if (words[20u + i] != 0u)
+        return 0u;
+    return 128u;
+  }
+  return 0u;
+}
+```
+
+用校验过的字数写入 `NC_ARGS_ADDRESS`。逻辑坐标、kernel 的访问范围、buffer 字段与读写权限仍按 3.3 检查。v3 传六个标量时，按编译元数据传入预期 binding/scalar 数。JIT 有一个容易漏掉的细节，本 checkout 会把部分运行时整数 `1` 自动特化成 constexpr，因此六参数测试显式标注 `do_not_specialize`，确保六项都真实过 ABI。
+
+## 4. 核对位模式与顺序
+
+```bash
+"$CORAL_PYTHON" -m unittest discover -s "$CORAL_TUTORIAL" -p test_suite.py -k v3 -v
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S3 --case S3.abi-v3-order \
+  --output "$CORAL_TEST_OUT/abi-order-ir"
+"$CORAL_FILECHECK" "$CORAL_TUTORIAL/ir_checks.txt" --check-prefix=ABIORDER \
+  --input-file="$CORAL_TEST_OUT/abi-order-ir/S3.abi-v3-order.0.ttir"
+```
+
+交错签名 `(A, X, B, C, Y, D, E, F)` 的设备读回应为 `-2004195`。从启动前捕获的 128 字节 frame 对照 9–11 字和 12–31 字。`S3.abi-v2-capacity` 应在启动前明确拒绝。真实 AOT/JIT 回归见 [4.4](04-jit-acceptance.md)。

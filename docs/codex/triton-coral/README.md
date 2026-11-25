@@ -18,6 +18,8 @@
 
 先从 core0 的 AOT、标准 JIT 和逻辑 Grid 做起。第 7 章完成单核矩阵，第 8 章用覆盖表验收整条单核语法路径。随后依次验证单核多级存储、共享 SRAM 多核及多核分层。
 
+### [第 0 章：读懂 Triton 源码和中间 IR](tutorials/ch00-triton-ir/README.md)（导读）
+
 ### 第 1 章：验证 Triton 后端发现与 C++ 插件骨架（阶段 S0）
 - [1.1 节：确认工具链、后端发现与 C++ 扩展](tutorials/ch01-skeleton/01-toolchain-discovery.md) `[已完成]`
 - [1.2 节：约定 RV32 v2 参数与地址约定](tutorials/ch01-skeleton/02-abi-contract.md) `[已完成]`

@@ -20,6 +20,7 @@ static uint32_t run_core0_grid(const NcKernelArgs *args, uint32_t entry) {
   for (uint32_t z = 0; z < args->grid[2]; ++z) {
     for (uint32_t y = 0; y < args->grid[1]; ++y) {
       for (uint32_t x = 0; x < args->grid[0]; ++x) {
+        // x 最快变化。只更新逻辑坐标，继续使用同一份绑定和网格尺寸。
         const uint32_t words[] = {
           NC_KERNEL_ABI, sizeof(*args), x, y, z,
           args->grid[0], args->grid[1], args->grid[2], 0u,
@@ -30,10 +31,12 @@ static uint32_t run_core0_grid(const NcKernelArgs *args, uint32_t entry) {
 
         write32(csr, 3u);  // Reset and gate core0 before rewriting its frame.
         write32(csr + 4u, entry);
+        // 清掉上一个 program 的完成字，再让 core0 看到新一帧。
         write32(done, 0u);
         for (unsigned i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
           write32(coral_address(0, NC_ARGS_ADDRESS + 4u * i), words[i]);
         coral_start_mask(1u);
+        // 等待本次写回和停核后，下一轮才能覆盖参数帧。
         const uint32_t status = coral_wait_mask(1u, 100000u);
         if (status) {
           write32(csr, 3u);
@@ -52,7 +55,7 @@ static uint32_t run_core0_grid(const NcKernelArgs *args, uint32_t entry) {
 
 ## 3. 跟踪坐标怎样到达输出
 
-三维用例的源码保存在 [s6_grid.py](../../examples/kernels/s6_grid.py)，和后续 [多核章](../ch10-multicore-rt/01-core-mask.md) 共用。当前 `x` 最快变化。kernel 依据各轴的坐标和值域计算输出位置，输入 `(2,4,4)` 时，`x + nx*(y+ny*z) = 74`，写入 `2+10*4+100*4+1000*5 = 5442`。`core_id=0` 只用于物理执行和追踪。
+三维用例的源码保存在 [s6_grid.py](../../examples/kernels/s6_grid.py)，和后续 [多核章](../ch10-multicore-rt/01-core-mask.md) 共用。当前 `x` 最快变化。kernel 依据各轴的坐标和值域计算输出位置，逻辑坐标为 `(2,4,4)` 时，`x + nx*(y+ny*z) = 74`，写入 `2+10*4+100*4+1000*5 = 5442`。`core_id=0` 只用于物理执行和追踪。
 
 | 用例 | 要观察什么 |
 | --- | --- |

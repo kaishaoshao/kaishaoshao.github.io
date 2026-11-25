@@ -21,6 +21,40 @@
 | `arith.cmpi slt`、`tt.load/store` | 按源 TTIR 比较谓词计算 mask。访存只在对应谓词为真时执行。 |
 | `arith.select` | 对已经计算出的标量值做相同的逐 lane 选择。`if POSITIVE` 在前端按 constexpr 特化，`tl.where` 的动态谓词仍在。 |
 
+### 在现有转换组件构造 lane 循环
+
+在 `TritonCoralToLLVM.cpp` 加入 `mlir/Dialect/Arith/IR/Arith.h`、`mlir/Dialect/SCF/IR/SCF.h`，在 `Passes.td` 现有 `dependentDialects` 中登记 Arith 和 SCF 方言。`CMakeLists.txt` 的链接库追加 `MLIRArithDialect`、`MLIRSCFDialect`。下面放在匿名命名空间中，供 block lowering 在完成匹配后调用。
+
+```cpp
+static void emitLaneLoop(OpBuilder &builder, Location loc, int32_t block,
+                         llvm::function_ref<void(Value)> emitLane) {
+  auto i32 = builder.getI32Type();
+  Value zero = arith::ConstantIntOp::create(builder, loc, i32, 0);
+  Value limit = arith::ConstantIntOp::create(builder, loc, i32, block);
+  Value one = arith::ConstantIntOp::create(builder, loc, i32, 1);
+  auto loop = scf::ForOp::create(builder, loc, zero, limit, one);
+
+  // 循环体代表任意一个 lane，构造 IR 时只调用一次。
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(loop.getBody()->getTerminator());
+  emitLane(loop.getInductionVar());
+}
+
+static Value elementAddress(OpBuilder &builder, Location loc, Value base, Value index) {
+  // 使用元素索引，i32 GEP 在 RV32 上按每元素 4 字节计算地址。
+  return LLVM::GEPOp::create(builder, loc, base.getType(), builder.getI32Type(),
+                             base, ValueRange{index});
+}
+```
+
+第一轮支持 `vector_add` 展示的算子图。以唯一一个 `tt.store` 为根，沿 SSA 操作数检查下面几项。检查成功后，在整组 tensor 操作的位置调用 `emitLaneLoop()`。匹配失败时保留原 IR，由转换报告缺少支持。
+
+1. store 的值来自 tensor `arith.addi`，左右都来自 `tt.load`。确认两次 load 和 store 的 mask 是同一个 SSA 值。
+2. 三个 `tt.addptr` 的索引来自同一个 `splat(pid * BLOCK) + make_range(0, BLOCK)`。每个基址从对应 `tt.splat` 拿出标量指针。比较必须是同一个索引对运行时 `N` 做有符号小于。
+3. 在循环体用 `lane` 生成 `idx` 和谓词，在 `scf.if` 内依次调用 `elementAddress()`、生成两次 load、一次加法和一次 store。`scf.if` 构造方式见 [3.2](02-mask-guard.md#3-把-mask-变成构造器代码)。生成后从 store 反向清理已匹配且无用户的 TTIR 操作。标量的 `pid * BLOCK` 和隐藏参数仍由标量转换处理。
+
+以上 helper 负责生成循环和地址。匹配、清理及 pass 接入是本节练习，单独复制 helper 不会让 `triton.compile()` 接受 block kernel。
+
 下面把 `BLOCK=16` 的 `vector_add` 手工翻译成中间 IR，保存为 `"$s2/vector-add.mlir"`。这是编译器要生成的参考形状，可独立验证 lowering 和链接。实际 pass 从 op 的数据流提取基址、mask 和算术，按支持范围匹配，避免依赖 kernel 名字或 TTIR 的打印文本。
 
 ```mlir
@@ -34,6 +68,7 @@ func.func @vector_add(%x: !llvm.ptr, %y: !llvm.ptr, %z: !llvm.ptr,
   // pid 选择当前逻辑块。这里的 i32 偏移均按元素计算。
   %base = arith.muli %pid, %block : i32
   scf.for %lane = %zero to %block step %one : i32 {
+    // 最后一个 program 的 idx 可超过 N，访存统一在 guard 内。
     %idx = arith.addi %base, %lane : i32
     %valid = arith.cmpi slt, %idx, %n : i32
     scf.if %valid {
@@ -68,6 +103,7 @@ cat > "$s2/lower-block.sh" <<'SH'
 set -euo pipefail
 tools=$1
 stem=$2
+# 先把结构化循环拆成基本块，再把剩余操作转换到 LLVM 方言。
 "$tools/mlir-opt" "$stem.mlir" --convert-scf-to-cf --convert-arith-to-llvm \
   --convert-func-to-llvm='index-bitwidth=32' --convert-cf-to-llvm \
   --reconcile-unrealized-casts -o "$stem.llvm.mlir"
@@ -100,4 +136,23 @@ link_block() {
 link_block vector-add vector-entry
 ```
 
-`VECADD` 检查真实源码 TTIR 的两个 load 和一个 store。参考 `.ll` 里应看到 `icmp slt` 与条件分支，load/store 位于条件允许的路径。最后一次链接要求 [2.4](../ch02-scalar-single-core/04-runtime-wrapper.md) 的 `start.S` 与 [2.5](../ch02-scalar-single-core/05-static-elf.md) 的 `link.ld`。该 ELF 用来核对新入口和相同加载契约。编译器接入后，用实际 pass 输出替换参考 IR，随 3.4 运行 `S2.vector-add`、`S2.constexpr.0` 与 `S2.constexpr.1`。
+`VECADD` 检查真实源码 TTIR 的两个 load 和一个 store。参考 `.ll` 里应看到 `icmp slt` 与条件分支，load/store 位于条件允许的路径。最后一次链接要求 [2.4](../ch02-scalar-single-core/04-runtime-wrapper.md) 的 `start.S` 与 [2.5](../ch02-scalar-single-core/05-static-elf.md) 的 `link.ld`。该 ELF 用来核对新入口和相同加载契约。编译器接入后，把下面存为 `"$s2/vector_add_compile.py"`。它复用教程仓库的 Triton kernel，走和 3.0 相同的真实编译入口。
+
+```python
+import triton
+from kernels.s2_block import vector_add
+from triton.backends.compiler import GPUTarget
+from triton.compiler import ASTSource
+
+# N 留在运行时签名中，BLOCK 从本次特化进入 TTIR。
+source = ASTSource(vector_add, {"X": "*i32", "Y": "*i32", "Z": "*i32", "N": "i32",
+                               "BLOCK": "constexpr"}, constexprs={"BLOCK": 16})
+compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
+print(compiled.asm["llir"])
+```
+
+```sh
+PYTHONPATH="$CORAL_TUTORIAL" TRITON_ALWAYS_COMPILE=1 "$CORAL_PYTHON" "$s2/vector_add_compile.py"
+```
+
+在实际 `llir` 中核对 `vector_add` 的三个指针、`N` 和 context，接着看参考 IR 中同样的条件分支及访存顺序。随 3.4 运行 `S2.vector-add`、`S2.constexpr.0` 与 `S2.constexpr.1`。

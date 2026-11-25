@@ -27,6 +27,7 @@ func.func @masked_other(%x: !llvm.ptr, %y: !llvm.ptr, %n: i32,
     } else {
       scf.yield %other : i32
     }
+    // store 本身没有 mask，假分支返回的 7 也会写入 Y。
     %dst = llvm.getelementptr %y[%lane] : (!llvm.ptr, i32) -> !llvm.ptr, i32
     llvm.store %value, %dst {alignment = 4 : i64} : i32, !llvm.ptr
   }
@@ -34,14 +35,49 @@ func.func @masked_other(%x: !llvm.ptr, %y: !llvm.ptr, %n: i32,
 }
 ```
 
-## 3. 读条件块和它的结果
+## 3. 把 mask 变成构造器代码
+
+在 3.1 的 `elementAddress()` 后新增以下两个 helper。调用时传入当前 lane 的标量 SSA 值。这个版本先接显式 `other` 的动态 masked load。无 mask 的访存直接生成 `llvm.load/store`，省略 `other` 的 load 在支持它之前应由匹配器诊断。
+
+```cpp
+static Value emitMaskedLoadI32(OpBuilder &builder, Location loc, Value enabled,
+                               Value base, Value index, Value other) {
+  auto i32 = builder.getI32Type();
+  auto branch = scf::IfOp::create(builder, loc, TypeRange{i32}, enabled,
+                                 /*withElseRegion=*/true);
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(&branch.getThenRegion().front());
+  // 地址和读取都在真分支里构造。
+  Value addr = elementAddress(builder, loc, base, index);
+  Value loaded = LLVM::LoadOp::create(builder, loc, i32, addr, /*alignment=*/4);
+  scf::YieldOp::create(builder, loc, ValueRange{loaded});
+
+  builder.setInsertionPointToStart(&branch.getElseRegion().front());
+  scf::YieldOp::create(builder, loc, ValueRange{other});
+  return branch.getResult(0);
+}
+
+static void emitMaskedStoreI32(OpBuilder &builder, Location loc, Value enabled,
+                               Value base, Value index, Value value) {
+  auto branch = scf::IfOp::create(builder, loc, enabled, /*withElseRegion=*/false);
+  OpBuilder::InsertionGuard guard(builder);
+  // 无结果 if 自动带终结指令，把 store 插在它前面。
+  builder.setInsertionPoint(branch.getThenRegion().front().getTerminator());
+  Value addr = elementAddress(builder, loc, base, index);
+  LLVM::StoreOp::create(builder, loc, value, addr, /*alignment=*/4);
+}
+```
+
+同 3.1，`alignment=4` 依赖启动器已校验的地址契约。将 load 的结果放进当前 lane 的 SSA 映射。生成 store 时读它自己的 mask，`masked_other` 的无掩码 store 直接使用 load helper 返回的值。若 load 与 store 共用分支，仍须先证明访存顺序和别名安全。
+
+## 4. 读条件块和它的结果
 
 - 输入只有 3 项。lane `3..15` 走假分支，连输入地址对应的 load 都不会执行。把 load 提到分支外并在结果上加 `select` 会提前触发非法读取。
 - 输出有 16 项，store 没有 mask，所以每个 lane 都要写。LLVM IR 中，load 分支合流后的值通常由 `phi` 代表，合流之后才执行 store。输出为 `[3,4,5] + [7]*13`。
 - `S2.mask.n0.b16` 用的是不同 kernel。它的 load 和 store 都有 mask，所以一个 program 仍正常完成，输入和输出数据区都无访存。设备轨迹应区分 kernel 参数帧的读取、控制 MMIO 和数据访问。
 - 本例的两个缓冲区不相交。把这段按 lane 交错实现推广到别名参数前，先应用 [3.1 的依赖检查](01-vector-add-loop.md#3-为什么这条融合循环成立)。
 
-## 4. 先验 IR 和 ELF，再验真实访问
+## 5. 先验 IR 和 ELF，再验真实访问
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" \

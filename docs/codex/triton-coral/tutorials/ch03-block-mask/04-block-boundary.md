@@ -10,6 +10,7 @@
 
 ```python
 def validate_block(block):
+    # arange 的范围来自 constexpr，这里校验受限路径需要的 2 的幂。
     if type(block) is not int or block <= 0 or block & (block - 1):
         raise ValueError("NC_UNSUPPORTED_SHAPE")
     return block
@@ -18,6 +19,7 @@ def validate_block(block):
 def can_fuse_pointwise(src, dst, byte_count):
     if byte_count < 0:
         raise ValueError("negative access size")
+    # 允许精确原地和相离区间，调用方已验证索引映射一致。
     return (byte_count == 0 or src == dst or
             src + byte_count <= dst or dst + byte_count <= src)
 ```
@@ -28,7 +30,7 @@ AOT 驱动从请求取 `N`，验证其可表示为非负 i32。对于本节按 `
 
 ## 3. 用一个手算例子确认别名依赖
 
-读四个元素再整体写回时，输出若从输入后一个元素开始，正确结果依赖写入前的四个旧值。下面的断言分别计算整块语义和错误的逐元素交错结果。
+读四个元素再整体写回时，输出若从输入后一个元素开始，正确结果依赖写入前的四个旧值。将第 2 节的两个函数和下面的断言顺序保存到 `/tmp/coral-ch03-alias.py`。断言分别计算整块语义和错误的逐元素交错结果。
 
 ```python
 assert validate_block(16) == 16
@@ -46,12 +48,19 @@ assert not can_fuse_pointwise(0x1000, 0x1004, 16)
 
 data = [1, 2, 3, 4, 0]
 ordered = data.copy()
+# 先读完旧输入，再一次性写回结果。
 ordered[1:5] = [x + 10 for x in ordered[0:4]]
 interleaved = data.copy()
+# 逐 lane 交错会让下一轮读取上一轮刚写入的值。
 for lane in range(4):
     interleaved[lane + 1] = interleaved[lane] + 10
 assert ordered == [1, 11, 12, 13, 14]
 assert interleaved == [1, 11, 21, 31, 41]
+print("PASS: BLOCK and alias checks")
+```
+
+```sh
+python3 /tmp/coral-ch03-alias.py
 ```
 
 `S2.inplace` 的设备用例是精确别名。它让 `Y.alias_of=X`，所以运行时只分配一份缓冲，帧中的两个 binding 相同。初始化按 X 的输入执行一次。若给 Y 再写一遍哨兵，就会破坏待加载的 X。

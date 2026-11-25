@@ -95,6 +95,9 @@
 ### [第 8 章：补齐单核语法与累计验收](ch08-single-core-coverage/)
 - [8.1 节：逐项补齐单核类型和算子](ch08-single-core-coverage/01-type-op-extension.md)
 - [8.2 节：完成单核语法与指令的累计验收](ch08-single-core-coverage/02-single-core-acceptance.md)
+- [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](ch08-single-core-coverage/03-official-fp32-vector-add.md)
+- [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](ch08-single-core-coverage/04-softmax-dropout-layernorm.md)
+- [8.5 节：补齐 FP16 点积与官方矩阵工作负载](ch08-single-core-coverage/05-fp16-dot-and-attention.md)
 
 ### [第 9 章：单核多级存储与显式 DMA（coral_mem）](ch09-single-core-memory/)
 - [9.1 节：定义存储区域、权限、owner 及容量](ch09-single-core-memory/01-region-resource-model.md)

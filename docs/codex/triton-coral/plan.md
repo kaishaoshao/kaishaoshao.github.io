@@ -285,6 +285,8 @@ triton-coral/
 
 从 FP32 加法的源码出发，逐项覆盖类型、数值和间接访存。每个条目登记合法组合、AOT/JIT 实现路径及测试。已有形状、双向扫描、带掩码直方图、descriptor padding 和 CAS 用例及 RV32 参考；累计命令还会覆盖更早阶段与单核矩阵。 [第 8 章](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) [Kernel](examples/kernels/s9_extended.py) · [用例和参考](examples/stage_cases/s9_extended.py)
 
+官方工作负载练习按 [8.3 FP32 Vector Add](tutorials/ch08-single-core-coverage/03-official-fp32-vector-add.md) → [8.4 Softmax、Dropout 和 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md) → [8.5 FP16 点积和 Attention](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md) 推进，再回到 8.2 核对累计设备证据。使用既有 S9-03 实现与 S9-04 验收范围。
+
 **动手入口**  生成源码 TTIR。
 
 ```bash

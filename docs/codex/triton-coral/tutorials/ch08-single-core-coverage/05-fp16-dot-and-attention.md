@@ -1,0 +1,71 @@
+# 8.5 节：补齐 FP16 点积与官方矩阵工作负载
+
+## 1. 这节课做什么
+
+先接官方 `03-matrix-multiplication.py` 的 FP16 输入、FP32 累加及输出转换。再扩展普通指针版 Persistent/Grouped GEMM 和 FP16 Attention。第 7 章的 INT8 Zvt 路径继续使用它的类型和 K 分块契约。FP16 需要本身的目标能力与数值证据。
+
+## 2. 接通前端并限制支持组合
+
+在 `backend/compiler.py` 的 `CoralOptions` 中补齐 `tl.dot` 读取的字段。已有 INT8 设置保留。
+
+```python
+backend_name: str = "coral"
+default_dot_input_precision: str = "ieee"
+allowed_dot_input_precisions: tuple[str, ...] = ("ieee",)
+max_num_imprecise_acc_default: int = 0
+supported_fp8_dtypes: tuple[str, ...] = ()
+deprecated_fp8_dot_operand_dtypes: tuple[str, ...] = ()
+```
+
+然后在模块顶部 `import triton.language as tl`，在模块级定义回调，在 `get_codegen_implementation()` 的已有字典里登记 `"min_dot_size": coral_min_dot_size`。
+
+```python
+def coral_min_dot_size(lhs, rhs):
+    if lhs.scalar == tl.int8 and rhs.scalar == tl.int8:
+        return (16, 16, 32)
+    if lhs.scalar == tl.float16 and rhs.scalar == tl.float16:
+        return (16, 16, 16)
+    raise ValueError("NC_UNSUPPORTED_DTYPE")
+```
+
+这两个下界用于生成合法 TTIR；后端转换还要验证实际 `tt.dot` 的 tile、输入类型、FP32 累加、输出和精度选项。
+
+仅修改 Python 后，从 Triton 根目录直接检查 Coral 前端，看到 `tt.dot`、FP16 输入和 FP32 累加以后再做 LLVM 降级。
+
+```bash
+guide=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples
+TRITON_BACKENDS_IN_TREE=1 PYTHONPATH="$guide" .venv/bin/python -B - <<'PY'
+from dataclasses import replace
+from pathlib import Path
+from tutorial_gallery import PROBES, frontend_probe
+
+case = replace(PROBES["matmul.fp16"], frontend="coral")
+text = frontend_probe(Path("python/tutorials").resolve(), case)
+print(next(line for line in text.splitlines() if " = tt.dot " in line))
+PY
+```
+
+## 3. 建立 FP16 软件基线
+
+[PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c) 给出 `coral_half_to_float` 和 `coral_dot_f16_f32`，可作为 RV32 设备叶函数。结合第 5 章的 tile 和布局，传入裁剪后的 M/N/K 及三组 stride。外层初始化 C，下一段 K 从当前 C 值继续累加。最后再按源程序做激活和舍入写回 FP16。
+
+```c
+float acc = c[row * sc + col];
+for (uint32_t step = 0; step < k; ++step)
+  acc += coral_half_to_float(a[row * sa + step]) *
+         coral_half_to_float(b[step * sb + col]);
+c[row * sc + col] = acc;
+```
+
+设备版先验证地址与 scratch 上界。采用 Zvt FP16 实现时，用相同输入对照软件基线，独立验证该 FP16 配置的指令和结果。
+
+## 4. 按工作负载扩展
+
+| 顺序 | 实现和测试 |
+| --- | --- |
+| FP16 Matmul | 保留 `tt.dot → Linalg/tile` 的精度和布局；测 M/N/K 尾块、K 分段、leaky-ReLU 和输出 padding。 |
+| Persistent / Grouped GEMM | 用逻辑 Grid 枚举 tile，验证每个合法 tile 只写一次；指针表要核对设备位宽、leading dimension 和地址范围。 |
+| FP16 Attention | 先关闭 warp specialization 与 FP8。普通指针构造 descriptor，保留 shape/stride/padding。测 causal、非 causal、多 head、K/V 尾部、在线归一化，再验收完整反向。 |
+| 厂商专用和低精度分支 | FP8、`dot_scaled`、Gluon layout、TMA、GDC 单独登记能力与诊断。 |
+
+复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 9 章再验证这些已经通过的 kernel 经外存搬运后结果一致。

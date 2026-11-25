@@ -68,6 +68,9 @@
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/)（阶段 S9）
 - [8.1 节：逐项补齐单核类型和算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待实现]`
 - [8.2 节：完成单核语法与指令的累计验收](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待实现]`
+- [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](tutorials/ch08-single-core-coverage/03-official-fp32-vector-add.md)
+- [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md)
+- [8.5 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md)
 
 ### [第 9 章：单核多级存储与显式 DMA（coral_mem）](tutorials/ch09-single-core-memory/)（阶段 S7）
 - [9.1 节：定义存储区域、权限、owner 及容量](tutorials/ch09-single-core-memory/01-region-resource-model.md) `[待实现]`
@@ -151,6 +154,20 @@ Coral NPU 是一款面向边缘 AI 计算的高效能 RISC-V 协处理器：
   - **ITCM（指令紧耦合内存）**：8 KiB（基址 `0x00000000`）。流水线有预取特性，`.text` 尾部需填充 256 字节 NOP（`0x13000000`）。
   - **DTCM（数据紧耦合内存）**：32 KiB（基址 `0x00010000`）。`0x00010000~0x000100FF` 为 256 字节参数预留区，`0x00010100` 起为数据区，顶部 `0x00018000` 为 16 字节对齐的栈顶。
   - **共享 SRAM / 3D DRAM / HBF**：更大容量的外部或片上存储，通过显式 DMA 搬运。
+
+#### 同一套 RISC-V ISA 下，Coral 单核与通用 CPU 的差别
+
+ISA 规定软件可见的指令语义。假设 CPU 与 Coral 支持完全相同的扩展及语义，包括比较时涉及的定制指令，并采用相容的初始状态、ABI 和访存映射，那么同一段 kernel 指令应得到同一结果。同样的 ISA 仍允许不同的执行宽度、流水线、带宽和能耗。同一 ELF 能否直接加载还取决于入口、链接布局、运行模式和启动约定。 [RISC-V ISA 与执行环境](https://docs.riscv.org/reference/isa/v20250508/unpriv/intro.html)
+
+| 看哪一层 | 通用 RISC-V CPU 的常见做法 | 此教程的 Coral 单核 |
+| --- | --- | --- |
+| 计算 | 资源为通用指令流和多种任务平衡，可实现相同标量、向量或定制指令。 | 标量执行地址、控制和小运算，RVV 执行向量计算，Zvt 执行所选配置支持的矩阵指令。 |
+| 存储 | 应用常经地址转换和缓存访问内存，也可使用片上暂存和 DMA。 | kernel 链接到 ITCM/DTCM；本项目的运行时显式管理工作区、共享内存和分层 DMA。 |
+| 启动 | 常由进程/线程及 OS ABI 运行。 | [2.4](tutorials/ch02-scalar-single-core/04-runtime-wrapper.md) 用裸机入口和版本化参数帧。多核 SoC 模型的 PicoRV32 执行控制固件，Triton kernel 在 Coral 计算核执行。 |
+
+Google 公开的 Coral 架构包含标量、向量和矩阵组件。多核控制及分层存储按本项目的模型和分支配置验证。 [Coral NPU 数据手册](https://developers.google.com/coral/guides/hardware/datasheet)
+
+编译器第一个目标是同一计算核上的正确性。`fadd.s` 可以在两种兼容实现上给出相同结果，指令测试只能证明标量 FP32 这条路径。Triton 的逻辑 `BLOCK` 由 kernel 定义，RVV 实际每轮 `vl` 由目标硬件和长度决定，Zvt tile 还要单独核对 dtype、布局和状态。QEMU 验证标准 RV32 指令及实验 ABI；真实 Coral 用例核对 ITCM 装载、状态、向量/矩阵指令执行和搬运完成。
 
 ### 2. TTS 的归属与 Coral 方言的使用位置
 

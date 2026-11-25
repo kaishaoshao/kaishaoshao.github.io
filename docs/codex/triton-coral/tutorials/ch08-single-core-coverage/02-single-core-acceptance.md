@@ -59,6 +59,8 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 
 `report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。
 
+实现练习见 [8.3 FP32 Vector Add](03-official-fp32-vector-add.md)、[8.4 向量数学与随机数](04-softmax-dropout-layernorm.md) 和 [8.5 FP16 点积与 Attention](05-fp16-dot-and-attention.md)。完成各自的构建、数值和设备断言后回到本节验收。
+
 ## 5. 用官方 python/tutorials 交叉检查
 
 对本地 `3077efcb0d` 的 `python/tutorials` 清点得到 11 篇标准 Triton 教程和 14 篇 Gluon 教程，`gluon/conftest.py` 是测试配置。G9 验收固定版本中可移植的单核语义。G7 在此基础上验收 core0 的多级存储和 DMA。一篇教程可以包含多个不同契约的路径，每条路径分别登记。

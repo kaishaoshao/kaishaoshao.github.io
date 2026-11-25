@@ -27,6 +27,58 @@ def expect(call, error):
         raise AssertionError(f"expected {error}")
 
 
+def check_model_boundaries():
+    """Exercise logical lengths and fault points using independent host arithmetic."""
+    guard = b"\x5a\xa5\x5a\xa5"
+    report = {"shapes": [], "faults": [], "negative_shapes": []}
+    shapes = [(1, 1), (3, 16), (15, 16), (16, 16), (17, 16), (63, 64),
+              (64, 64), (65, 64), (256, 16), (257, 16), (959, 64), (960, 64)]
+    for n, block in shapes:
+        words = [(0x7fffffff - i * 2654435761) & 0xffffffff for i in range(n)]
+        initial = struct.pack(f"<{n}I", *words)
+        delta = -11 if n % 2 else 7
+        expected = [(word + delta) & 0xffffffff for word in words]
+        tasks = build_plan(n, block)
+        tiles = (n + block - 1) // block
+        assert [t.pid for t in tasks[2::4]] == list(range(tiles))
+        assert len(tasks) == 4 * tiles
+        assert tasks[-1].target.size == 4 * (n - (tiles - 1) * block)
+        model = Model()
+        model.put(HBF, initial)
+        model.put(OUTPUT - 4, guard)
+        model.put(OUTPUT + 4 * n, guard)
+        ticket = model.execute(tasks, delta)
+        actual = [value & 0xffffffff for value in model.output(ticket, n)]
+        assert actual == expected, (n, block, actual)
+        assert model.read(HBF, len(initial)) == initial
+        assert model.read(OUTPUT - 4, 4) == model.read(OUTPUT + 4 * n, 4) == guard
+        report["shapes"].append({"n": n, "block": block, "tasks": len(tasks)})
+
+    for n, block in ((0, 16), (961, 64), (17, 0), (17, 3), (1, True)):
+        expect(lambda: build_plan(n, block), "unsupported fixture dimensions")
+        report["negative_shapes"].append({"n": n, "block": block})
+
+    tasks = build_plan(17, 16)
+    initial = struct.pack("<17i", *range(17))
+    # Inject a partial output write as well as both input transfers.
+    for signal in (1, 2, 4):
+        copy = tasks[signal - 1]
+        for progress in (4, copy.target.size - 4):
+            model = Model()
+            model.put(HBF, initial)
+            model.put(copy.target.address, guard * (copy.target.size // 4))
+            expect(lambda: model.execute(tasks, 7, fault=(signal, progress)), "NC_DMA_ERROR")
+            assert len(model.history) == signal and model.done == signal - 1
+            assert model.history[-1] == ("dma_error", signal, progress)
+            assert model.read(copy.target.address, progress) == model.read(copy.source.address, progress)
+            assert model.read(copy.target.address + progress, copy.target.size - progress) == guard * (
+                (copy.target.size - progress) // 4)
+            expect(lambda: model.execute(tasks, 7), "NC_SESSION")
+            expect(lambda: model.output(Event(model.generation, signal), 17), "NC_STALE")
+            report["faults"].append({"signal": signal, "bytes": progress})
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
@@ -92,6 +144,8 @@ def main():
     expect(lambda: model.output(ticket, n), "NC_STALE")
     assert model.output(second, n) == expected
     contract["negative"] = [code for _, code in diagnostics] + ["NC_DMA_ERROR", "NC_STALE"]
+    contract["boundaries"] = check_model_boundaries()
+    print("PASS DMA model boundaries: 12 shapes, 5 rejections, 6 partial faults")
     firmware = pinned_firmware(args.coralnpu, out)
     # Include the generated plan in a real translation unit for the firmware build.
     native = out / "guide-controller.c"

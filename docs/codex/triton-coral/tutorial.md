@@ -127,6 +127,8 @@ chmod +x "$qemu_rvv"
 
 每个脚本打印临时产物目录和测试结论。`summary.json` 标记本次验证环境。生成 ELF 后可以核对目标指令；确认一个语法项可用，还要用同一份编译产物完成设备执行和独立数值对照。
 
+检查官方教程兼容性时，先使用 [ch08 的逐文件覆盖表与测试](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md#5-用官方-pythontutorials-交叉检查)。它分别记录源码能否生成 TTIR、CPU 参考结果和正式 Coral 编译的缺口。
+
 ## 第 9 章结束后的交付边界
 
 这条路线先完成单核语法，再验证单核多级存储，最后加入物理多核。第 6–9 章的参考程序可以验证代表算子的 IR、数值和 DMA 计划。G9 和 G7 都使用正式 Coral 流水线及适配器。 [完整兼容范围](plan.md#triton-兼容目标与芯片支持边界)

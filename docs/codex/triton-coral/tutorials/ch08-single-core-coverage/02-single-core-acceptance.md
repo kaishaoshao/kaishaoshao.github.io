@@ -58,3 +58,47 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 ```
 
 `report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。
+
+## 5. 用官方 python/tutorials 交叉检查
+
+对本地 `3077efcb0d` 的 `python/tutorials` 清点得到 11 篇标准 Triton 教程和 14 篇 Gluon 教程，`gluon/conftest.py` 是测试配置。G9 验收固定版本中可移植的单核语义。G7 在此基础上验收 core0 的多级存储和 DMA。一篇教程可以包含多个不同契约的路径，每条路径分别登记。
+
+| 官方教程 | 可作为 Coral 用例的部分 | 正式接入仍要解决的问题 |
+| --- | --- | --- |
+| 01 Vector Add | FP32 加法、空 Grid、跨 block 尾部、保护区 | 现有空 kernel pass 拒绝 `!tt.ptr<f32>`。先接 FP32 buffer、mask 和 `arith.addf`。 |
+| 02 Fused Softmax | 长度 1、非 2 的幂、带 padding 的行、多个逻辑 program 处理不同的行 | FP32 max/sum、`exp` 和除法、运行时循环及 scratch。宿主的 SM/warp/寄存器估算要换成 Coral 配置。 |
+| 03 Matrix Multiplication | FP16 输入、FP32 累加、FP16 输出、融合激活及 M/N/K 尾块 | 当前 INT8 Zvt 参考不能签核 FP16 dot。需实现对应硬件或设备软件路径，另外验证 FP8 路径。 |
+| 04 Low-memory Dropout | 显式 mask、Philox seeded dropout、不同 block 划分下同 seed 的一致性 | 需要 FP32 除法、比较/select、32 位乘积的高位和随机数转换；核对同一 seed/offset 的输出。 |
+| 05 Layer Norm | 前向 mean/rstd/输出、列尾部和常量输入；后向分段归约 | 锁式反向有 9 个指针，当前 v3 上限为 8，还需要原子 CAS/exchange、核内 barrier、锁进展。应明确选择扩展 ABI 或等价拆分，并测试两个反向 kernel。 |
+| 06 Fused Attention | 先用 FP16、普通指针创建 descriptor、关闭 warp specialization、核对在线 softmax；可独立测反向预处理 | 扩展 FP16 dot、descriptor 的 stride/padding 和 DTCM 分块，分别测 causal、非 causal 与完整反向。FP8 输出及专用 warp 路径单独登记。 |
+| 07 Extern Functions | 用 Coral 数学库实现 `asin`，验证符号解析、定义域和误差 | 原教程使用 CUDA/ROCm device library。Coral 要为 RV32 提供符号映射及目标库。 |
+| 08 Grouped GEMM | 普通指针表分支，支持不同问题尺寸与 leading dimension | 把指针表内容转换成合法设备地址，验证端序、位宽与范围；FP16 dot 和 TMA 各自验证。 |
+| 09 Persistent Matmul | 保留指针版循环和 tile 分派，用逻辑 worker 数代替 GPU SM 计数 | 核对 tile 不重不漏，另处理 autotune、descriptor。TMA、CLC、2-CTA 有各自硬件契约。 |
+| 10 Block Scaled Matmul | 独立建立 FP4/FP8 解包、E8M0 scale 广播和 `dot_scaled` 数值参考 | 需单独实现格式、舍入、资源上界。CDNA4 MFMA、NVIDIA MMA/TMA 和 cuBLAS 基准各需要目标适配。 |
+| 11 Programmatic Dependent Launch | `USE_GDC=False` 的同一向量 kernel | `USE_GDC=True` 依赖 CUDA grid dependency 及提前启动。串行提交可以验证相同最终结果，提前启动及进展语义要单独定义与验收。 |
+
+Gluon 01–02 可作为未来显式 layout 的可移植入口，需先接 Gluon 前端与 lane/register 布局转换。03–14 分别涉及 NVIDIA `cp.async`、TMA/mbarrier、WGMMA、TCGen05/TMEM、warp specialization、CLC、im2col 或多 CTA。报告按文件列出目标依赖。Coral 的 DMA、RVV、Zvt 可以承载相应算法，复刻厂商指令接口和多 CTA 同步属于独立工作。
+
+### 运行新增的官方源码测试
+
+从教程仓库根目录执行。脚本只加载原文件中的 kernel 和显式列出的 JIT helper；原始 kernel 的源码和行号保留。这样可以在 WSL 走编译前端，无需运行教程顶层的 Torch 分配、autotune 和 benchmark。
+
+```bash
+cd /home/kaikai/private/kaishaoshao.github.io
+repo=/home/kaikai/work/coral/triton-coral
+py="$repo/.venv/bin/python"
+examples="$PWD/docs/codex/triton-coral/examples"
+"$py" -B "$examples/tutorial_gallery.py" --repo "$repo" \
+  --output /tmp/coral-gallery --probe-coral
+```
+
+打开 `gallery.json`，报告记录每个教程的 SHA256、19 组验证成功的 TTIR 特化及实际使用的前端。矩阵/注意力部分使用离线 CUDA 前端，scaled dot 使用离线 HIP 前端。GDC 开关各生成一份 IR，关闭时应无 `tt.grid_dependency_*`，开启时应保留 wait 和 launch。`--probe-coral` 另外用当前实际 Coral 后端编译 FP32 add、FP16 dot 和 LayerNorm 锁式反向。当前 FP32 add 在 LLVM lowering 失败，后两者分别缺 `allowed_dot_input_precisions` 和 `backend_name`。设备可执行性以 ELF 和设备回读继续核验。
+
+安装 NumPy 后可运行 26 项 CPU 数值测试。它使用原 kernel 和同进程的独立数值参考。用独立计算做断言，覆盖 softmax 行和为一、尾部 padding、dropout seed/分段一致性、LayerNorm 统计量、FP16 矩阵的 K 尾块以及 attention 反向预处理。
+
+```bash
+"$py" -B "$examples/gallery_reference.py" --repo "$repo" \
+  --output /tmp/coral-gallery/numerical.json
+```
+
+这些报告用于构建后续正式验收用例。推进时按 `FP32 add → softmax/dropout → LayerNorm fwd → FP16 dot → attention/grouped/persistent` 的依赖顺序补实现，对同一源 kernel 保存真实设备的 LLVM IR、ELF、AOT/JIT 读回和地址范围。对 backward 原子和厂商专用分支单独添加诊断及设备检验。第 9 章还要验证同一已验收 kernel 在不同位置的搬运和回写。

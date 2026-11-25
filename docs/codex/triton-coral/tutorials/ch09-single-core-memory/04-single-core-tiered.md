@@ -21,6 +21,18 @@
 
 [images.py](../../examples/ch09/images.py) 按固定芯片提交 `f9ab975c` 生成固件并链接控制器。预期打印 `PASS ch09: DMA model, preflight/recovery tests, PicoRV32 image, and Triton-derived block ELF`。报告里的 `reference-model` 证据用于验证计划规则。真实 RTL 的 host/适配器还要预装 `hbf-input.bin`，加载 `controller.bin`，采集实际数据搬运和完成证据。
 
+### 增加 DMA 的边界与失败回归
+
+同一个 runner 会打印 `PASS DMA model boundaries: 12 shapes, 5 rejections, 6 partial faults`。打开 `summary.json` 的 `boundaries` 核对用例。
+
+| 测试 | 模型断言 |
+| --- | --- |
+| 12 个形状 | N 从 1 到 960，覆盖恰好整块、刚跨 16/64 边界、单元素尾块和 DTCM 分区上限。检查包数、最后一个 DMA 字节数、整数回绕、HBF 原值和输出两侧哨兵。 |
+| 5 个非法形状 | 当前 DMA fixture 拒绝 N=0、越过分区、BLOCK=0/3 和 bool 类型。零工作由 JIT 门禁检查零启动。 |
+| 6 个部分写入 | 在 HBF→DRAM、DRAM→DTCM、DTCM→DRAM 三条路径各注入靠前和靠后的故障。只允许写成功前缀，检查未写后缀、后继停止以及失效票据。 |
+
+参考 runner 只为主用例生成真实镜像；边界矩阵在模型中执行。选其中的尾块、超容量和输出失败用例接真实 RTL，再把 [官方教程盘点](../ch08-single-core-coverage/02-single-core-acceptance.md#5-用官方-pythontutorials-交叉检查) 中已通过 G9 的 kernel 纳入多级存储回归。
+
 ## 3. G7 设备验收
 
 在真实适配器中实现预置 HBF、镜像装载、trace 收集和错误注入后运行：

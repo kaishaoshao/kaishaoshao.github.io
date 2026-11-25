@@ -65,7 +65,7 @@
 
 ## 3. 从 Triton 源码编译并保存产物
 
-把 `/tmp/coral-ch02/scalar_copy.py` 复制成 `/tmp/coral-ch02/scalar_add.py`。这一次给同样的拷贝加上 `DELTA`。把 kernel 和 `source` 换成下面这段，保留 `target` 和打印部分。
+把 `/tmp/coral-ch02/scalar_copy.py` 复制成 `/tmp/coral-ch02/scalar_add.py`。这一次给同样的拷贝加上 `DELTA`。把 kernel 和 `source` 换成下面这段，保留 `target`、打印和保存 `.ll` 的代码。
 
 ```python
 @triton.jit
@@ -86,8 +86,23 @@ source = ASTSource(
 TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/scalar_add.py
 ```
 
+LLVM IR 在 `load` 和 `store` 之间多出一条 `add i32 %value, 7`。函数参数仍只有两个指针。结果保存在 `scalar_add.ll`。
+
+### 用 LLVM 看加法立即数
+
+```bash
+../coralnpu-compiler/out/llvm-zvt/install/bin/llc \
+  -mattr=+m,+f -target-abi=ilp32 -filetype=asm \
+  /tmp/coral-ch02/scalar_add.ll -o /tmp/coral-ch02/scalar_add.s
+grep -w addi /tmp/coral-ch02/scalar_add.s
+```
+
+```asm
+    addi a0, a0, 7
+```
+
 ## 4. 通过标准
 
-LLVM IR 在 `load` 和 `store` 之间应该多出一条 `add i32 %value, 7`。函数参数仍只有两个指针。现在只把 `constexprs={"DELTA": 7}` 改成 `constexprs={"DELTA": -5}`，直接重跑 Python。看加法常量是否变成 `-5`，确认编译确实取到了这一次传入的值。
+只把 `constexprs={"DELTA": 7}` 改成 `constexprs={"DELTA": -5}`，重新运行 Python 和上面的 `llc` 命令。`scalar_add.ll` 的 `add i32` 和汇编的 `addi` 都应使用 `-5`，函数参数仍是两个指针。
 
 数值和整数回绕留到 core0 读回时验证。下一节先给生成的两指针函数准备启动入口。 [2.4 运行时入口](04-runtime-wrapper.md)

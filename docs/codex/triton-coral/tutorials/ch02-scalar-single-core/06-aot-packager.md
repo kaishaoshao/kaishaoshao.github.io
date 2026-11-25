@@ -114,15 +114,30 @@ if __name__ == "__main__":
 
 ## 3. 打包实际产物并验证拒绝路径
 
-直接用 2.5 保存的 `copy.elf`。这一步只是把已链接的程序拆成装载器可写入的段。
+### 用刚才的 ELF 生成装载清单
+
+直接用 2.5 保存的 `copy.elf`，从中提取装载器要写入的段。
 
 ```bash
 .venv/bin/python third_party/coral/tools/pack_aot.py \
   /tmp/coral-ch02/copy.elf /tmp/coral-ch02/packed
 cat /tmp/coral-ch02/packed/manifest.json
+wc -c /tmp/coral-ch02/packed/segment-0.bin
 ```
 
-把清单的 `entry`、`address` 和 `memsz` 和上一节 `llvm-readelf -l` 的输出对照。`segment-0.bin` 就是从 ELF 里取出来的第一个加载段。可以用一个最短的负例确认打包器会拒绝截断输入。
+用 2.5 的拷贝样例，`entry` 为 `0`。第一个加载段的关键字段如下。
+
+```text
+"address": 0
+"flags": 5
+"filesz": 256
+"memsz": 256
+"image": "segment-0.bin"
+```
+
+把 `address` 和 `memsz` 与上一节 `llvm-readelf -l` 中的 `PhysAddr`、`MemSiz` 对照。`flags=5` 对应 `R E`，`wc -c` 应打印 `256`，即这个样例的 `0x100` 字节。其他 ELF 的段大小用它自己的 `MemSiz` 核对。
+
+### 用截断的 ELF 检查错误
 
 ```bash
 head -c 16 /tmp/coral-ch02/copy.elf > /tmp/coral-ch02/truncated.elf

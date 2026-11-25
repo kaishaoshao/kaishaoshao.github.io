@@ -121,6 +121,8 @@ def scalar_copy(X, Y):
 source = ASTSource(scalar_copy, {"X": "*i32", "Y": "*i32"})
 ```
 
+### 编译拷贝并查看 LLVM IR
+
 改好 2.2 的 C++ pattern 后，在 Triton 根目录运行。
 
 ```bash
@@ -135,6 +137,32 @@ TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch
 store i32 %value, ptr %1, align 1
 ```
 
-成功后会有 `scalar_copy.ll`。把 [2.1 的 `llc` 命令](01-empty-kernel-pass.md#用-llvm-生成-risc-v-指令) 里的文件名 `empty_kernel` 换成 `scalar_copy`，就能看拷贝生成的 RISC-V 指令。
+### 用 LLVM 看拷贝指令
+
+上一条 Python 命令会保存 `scalar_copy.ll`。像 2.1 一样，直接交给 `llc`。
+
+```bash
+../coralnpu-compiler/out/llvm-zvt/install/bin/llc \
+  -mattr=+m,+f -target-abi=ilp32 -filetype=asm \
+  /tmp/coral-ch02/scalar_copy.ll -o /tmp/coral-ch02/scalar_copy.s
+cat /tmp/coral-ch02/scalar_copy.s
+```
+
+用本课的 `align 1` 和锁定 SDK，`scalar_copy` 的指令是下面这样。`a0` 和 `a1` 起初分别持有 `X` 和 `Y` 的地址。
+
+```asm
+scalar_copy:
+    lbu a2, 0(a0)
+    lbu a3, 1(a0)
+    lbu a4, 2(a0)
+    lbu a0, 3(a0)
+    sb  a2, 0(a1)
+    sb  a3, 1(a1)
+    sb  a4, 2(a1)
+    sb  a0, 3(a1)
+    ret
+```
+
+**通过标准**  LLVM IR 中的 `store` 使用同一个 `load` 的结果。汇编从 `X` 读四个字节，按原顺序写到 `Y`。在 `align 1` 下，LLVM 可以拆成字节访存。
 
 若仍报 `tt.load` 未合法化，核对 `LoadLowering` 的注册与已构建的扩展。通过后把 `scalar_copy.py` 留下来，2.5 会给这份代码加上保存 ELF 的几行。 [2.3 标量算术](03-scalar-arithmetic.md)

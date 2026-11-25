@@ -32,6 +32,10 @@ print("PASS: core0 copied -37")
 .venv/bin/python /tmp/coral-ch02/read_copy.py
 ```
 
+```text
+PASS: core0 copied -37
+```
+
 第一条确定只有 core0 启动一次，第二条比较输入和输出的 32 位值，第三条确认本次调用发布了完成。
 
 ## 3. 跑完整回归
@@ -42,7 +46,7 @@ print("PASS: core0 copied -37")
 .venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py report
 ```
 
-回归会分别用 O2 和 O0 生成 ELF 并执行。脚本打印产物目录，里面的 `O2/summary.json` 和 `O0/summary.json` 各有五个用例。遇到错误时，先打开对应 `runs/` 下的 `readback.json`。
+回归会分别用 O2 和 O0 生成 ELF 并执行。最后打印 `PASS ch02 report`，产物目录里的 `O2/summary.json` 和 `O0/summary.json` 各有五个用例。遇到错误时，先打开对应 `runs/` 下的 `readback.json`。
 
 ## 4. 通过标准
 

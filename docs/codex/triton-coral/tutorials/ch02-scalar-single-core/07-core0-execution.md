@@ -45,13 +45,23 @@ git -C ../coralnpu show feat/coralnpu-sim:utils/coral_sim/examples/link.ld \
   /tmp/coral-ch02/scalar_copy.ll -o /tmp/coral-ch02/copy-rtl.elf
 ```
 
-回到仿真器目录，把完整 ELF 直接交给二进制。看到 `Exit status: 0` 和 `output` 的 i32 值 `-37` 就通过这一步。
+### 运行 ELF 并查看输出
+
+在仿真器目录运行，把完整 ELF 直接交给已编译的程序。如果仿真器在 `compiler-1`，先把 `copy-rtl.elf` 放到该机器，再使用对应的文件路径。
 
 ```bash
 ./out/coral-sim/bin/coral-rtl-sim /tmp/coral-ch02/copy-rtl.elf --show output:i32
 ```
 
-之后每次修改 Triton kernel，只重编 `copy-rtl.elf` 并重跑这条命令。这个 ELF 的 `main` 把两个地址传给 Triton 函数，`start.S` 在成功时执行 `mpause`。下文的整机路径进一步验证设备的 ABI v2 帧、PicoRV32 调度、`done` 与 `wfi`。2.5 的 `copy.elf` 依赖这些整机启动条件。
+从终端找这三行，程序返回值和实际内存值都要检查。符号地址可能随 ELF 的链接布局变化。
+
+```text
+[程序返回] main() = 0
+[SRAM] output @ 0x00010004 (i32): [-37]
+Exit status: 0; main returned 0
+```
+
+**通过标准**  `output` 读回 `-37`，程序退出码为 `0`。之后每次修改 Triton kernel，只重编 `copy-rtl.elf` 并重跑这条命令。这个 ELF 的 `main` 把两个地址传给 Triton 函数，`start.S` 在成功时执行 `mpause`。下文的整机路径进一步验证设备的 ABI v2 帧、PicoRV32 调度、`done` 与 `wfi`。2.5 的 `copy.elf` 依赖这些整机启动条件。
 
 ## 1. 这节课做什么
 
@@ -327,7 +337,17 @@ cat /tmp/coral-ch02/copy-run/jobs.json
 cat /tmp/coral-ch02/copy-run/readback.json
 ```
 
-先只看 `launches: 1` 和结果行里的 X、Y、done。它们应分别对应 `-37`、`-37`、`1`。`S1.reload` 的三次调用留到下一节一起跑。
+对照结果 JSON。`rows` 里只有一次调用，从左到右依次是序号、启动次数、状态、X、Y、两个保护字和完成字。
+
+```json
+{
+  "core_mask": 1,
+  "launches": 1,
+  "rows": [[1, 1, 0, 4294967259, 4294967259, 2779096485, 1515870810, 1]]
+}
+```
+
+这次启动的 X、Y 都是 `-37` 的 i32 位模式，最后的 `1` 表示已完成。`S1.reload` 的三次调用留到下一节一起跑。
 
 ## 6. 通过标准
 

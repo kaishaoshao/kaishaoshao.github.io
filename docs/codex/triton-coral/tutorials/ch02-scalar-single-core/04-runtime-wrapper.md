@@ -85,7 +85,9 @@ void kernel_entry(const NcKernelArgs *args) {
 
 ## 3. 编译入口对象并检查 ABI
 
-先单独编译 `entry.c`。这条命令只生成一个 RV32 对象，`-c` 让 clang 到此为止。
+### 编译包装函数
+
+和 2.1 的 `llc -filetype=obj` 一样，这里先看可重定位对象。输入换成 `entry.c`，用 `clang -c` 生成 `entry.o`。
 
 ```bash
 ../coralnpu-compiler/out/llvm-zvt/install/bin/clang \
@@ -95,9 +97,31 @@ void kernel_entry(const NcKernelArgs *args) {
 ../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-nm -u /tmp/coral-ch02/entry.o
 ```
 
-预期看到 `U coral_kernel`。这表示包装函数已经编译完，仍需要链接器告诉它真正该调用哪个 kernel。用 `llvm-objdump -dr` 查看 `entry.o`，可以跟踪两次参数读取、调用、`fence` 和完成字写入。
+```text
+         U coral_kernel
+```
 
-再编译启动汇编。
+`U` 表示目标符号要等链接时解析。再看调用前后的指令。
+
+```bash
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-objdump -dr /tmp/coral-ch02/entry.o
+```
+
+在 `kernel_entry` 中找下面几行。偏移 `0x24`、`0x28` 是两个指针槽，`R_RISCV_CALL_PLT` 标出需要链接的调用。调用返回后，`fence` 排序写回，然后从偏移 `0x40` 取出完成字地址。
+
+```text
+lw      a2, 0x24(a0)
+lw      a1, 0x28(a0)
+...
+        R_RISCV_CALL_PLT  coral_kernel
+...
+fence   rw, rw
+lw      a0, 0x40(s0)
+```
+
+### 编译启动汇编
+
+再把输入换成 `start.S`。
 
 ```bash
 ../coralnpu-compiler/out/llvm-zvt/install/bin/clang \
@@ -106,7 +130,11 @@ void kernel_entry(const NcKernelArgs *args) {
 ../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-nm -u /tmp/coral-ch02/start.o
 ```
 
-预期看到 `U kernel_entry`。如果刚改了第 2 节 C 的 C++ 签名检查，运行 `./scripts/build-coral.sh` 更新扩展。设备 C 和汇编对象使用上面的 clang 命令独立编译。
+```text
+         U kernel_entry
+```
+
+这两个未解析符号勾勒出下一节要链接的调用链 `_start → kernel_entry → coral_kernel`。对 `start.o` 也用 `llvm-objdump -dr`，可看到设置栈和参数帧地址的 `lui`，以及返回后的 `wfi`。如果刚改了第 2 节 C 的 C++ 签名检查，运行 `./scripts/build-coral.sh` 更新扩展。设备 C 和汇编对象使用上面的 clang 命令独立编译。
 
 ## 4. 通过标准
 

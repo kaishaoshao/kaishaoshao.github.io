@@ -140,11 +140,11 @@ def _sdk_tool(name):
 
 ## 4. 在仓库根目录执行
 
-回到 2.2 的 `/tmp/coral-ch02/scalar_copy.py`。在末尾加下面几行，直接保存同一次编译返回的 ELF。
+### 保存编译器生成的 ELF
+
+回到 2.2 的 `/tmp/coral-ch02/scalar_copy.py`。保留 `scalar_copy.py` 里的 `Path` 导入，在末尾加三行保存同一次编译返回的 ELF。
 
 ```python
-from pathlib import Path
-
 elf = compiled.asm["elf"]
 assert elf.startswith(b"\x7fELF")
 Path("/tmp/coral-ch02/copy.elf").write_bytes(elf)
@@ -153,11 +153,30 @@ Path("/tmp/coral-ch02/copy.elf").write_bytes(elf)
 ```bash
 CORAL_LLVM_ROOT=../coralnpu-compiler/out/llvm-zvt/install \
   TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/scalar_copy.py
+```
+
+### 核对 ELF 格式、入口和符号
+
+```bash
 ../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-readelf -h -l /tmp/coral-ch02/copy.elf
 ../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-nm -n /tmp/coral-ch02/copy.elf
 ```
 
-先看 ELF 头的 `ELF32`、`RISC-V` 和 `EXEC`，再看 `LOAD`。最后比较 `coral_kernel` 和 `scalar_copy` 的地址。两个地址相同，就确认了 2.4 留下的调用符号已绑定到刚编译的函数。
+用本章的拷贝样例，ELF 头和符号表里的关键行如下。编译选项变化时符号的具体地址可能不同。
+
+```text
+Class:                             ELF32
+Type:                              EXEC (Executable file)
+Machine:                           RISC-V
+Entry point address:               0x0
+
+00000000 T _start
+00000018 T kernel_entry
+00000074 T coral_kernel
+00000074 T scalar_copy
+```
+
+`_start` 是装载后要执行的入口。`coral_kernel` 和 `scalar_copy` 地址相同，说明 2.4 的调用符号已由链接器绑定。保留这份 `copy.elf`，下一节用 `LOAD` 的范围核对打包结果。
 
 想先在独立单核 RTL 上跑一遍生成的函数，可以用 [2.7 的直接 ELF 路径](07-core0-execution.md#先用独立-rtl-仿真器执行-elf)。
 

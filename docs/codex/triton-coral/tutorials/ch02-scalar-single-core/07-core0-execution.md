@@ -1,5 +1,64 @@
 # 2.7 节：启动 core0 并关联每次加载与完成
 
+## 先用独立 RTL 仿真器执行 ELF
+
+先验证 `scalar_copy` 在真实单核 RTL 上能写回 `-37`。2.2 生成 `copy.ll` 后就能走这条路径，先用本节的命令链接一个可独立执行的 ELF。`coralnpu` 的 `feat/coralnpu-sim` 已有直接接收 ELF 的 `coral-rtl-sim`。进入该分支的检出目录，构建一次。
+
+```bash
+./build-sim.sh --target rtl
+```
+
+### 用最小的 main 调用 Triton 生成的函数
+
+回到 `triton-coral` 根目录。把下面两行加到 [2.2 的 `scalar_copy.py`](02-scalar-load-store.md#4-增量编译与验证) 末尾，重跑同一个 Python 命令，保存 Triton 生成的 LLVM IR。
+
+```python
+from pathlib import Path
+
+Path("/tmp/coral-ch02/copy.ll").write_text(compiled.asm["llir"])
+```
+
+把下面存为 `/tmp/coral-ch02/copy_main.c`。输入和输出都放在 ELF 的数据段，模拟器装载时一起读入。
+
+```c
+#include <stdint.h>
+
+extern void scalar_copy(int32_t *x, int32_t *y);
+
+int32_t input = -37;
+int32_t output = 1;
+
+int main(void) {
+  scalar_copy(&input, &output);
+  return output == -37 ? 0 : 1;
+}
+```
+
+从同一个模拟器分支取现成的 `start.S` 和链接脚本，与 C 测试入口、Triton LLVM IR 链成一个 ELF。下面的命令读取 Git 中的文件，当前多核工作树可以继续保持在开发分支。
+
+```bash
+git -C ../coralnpu show feat/coralnpu-sim:utils/coral_sim/examples/start.S \
+  > /tmp/coral-ch02/rtl-start.S
+git -C ../coralnpu show feat/coralnpu-sim:utils/coral_sim/examples/link.ld \
+  > /tmp/coral-ch02/rtl-link.ld
+
+../coralnpu-compiler/out/llvm-zvt/install/bin/clang \
+  --target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 \
+  -O2 -mno-relax -msmall-data-limit=0 -ffreestanding -nostdlib \
+  --ld-path=../coralnpu-compiler/out/llvm-zvt/install/bin/ld.lld \
+  -Wl,-T,/tmp/coral-ch02/rtl-link.ld \
+  /tmp/coral-ch02/rtl-start.S /tmp/coral-ch02/copy_main.c \
+  /tmp/coral-ch02/copy.ll -o /tmp/coral-ch02/copy-rtl.elf
+```
+
+回到仿真器目录，把完整 ELF 直接交给二进制。看到 `Exit status: 0` 和 `output` 的 i32 值 `-37` 就通过这一步。
+
+```bash
+./out/coral-sim/bin/coral-rtl-sim /tmp/coral-ch02/copy-rtl.elf --show output:i32
+```
+
+之后每次修改 Triton kernel，只重编 `copy-rtl.elf` 并重跑这条命令。这个 ELF 的 `main` 把两个地址传给 Triton 函数，`start.S` 在成功时执行 `mpause`。下文的整机路径进一步验证设备的 ABI v2 帧、PicoRV32 调度、`done` 与 `wfi`。2.5 的 `copy.elf` 依赖这些整机启动条件。
+
 ## 1. 这节课做什么
 
 让 PicoRV32 控制核加载 2.6 校验过的段、写 ABI v2 参数帧并启动 Coral core0。仿真宿主从共享 SRAM 读回实际输出、完成字和调用记录。本节只跑 `S1.copy`。下一节再跑 `S1.reload` 的三次调用。这节对应 `S1-05`。

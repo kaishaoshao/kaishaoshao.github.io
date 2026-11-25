@@ -159,6 +159,8 @@ CORAL_LLVM_ROOT=../coralnpu-compiler/out/llvm-zvt/install \
 
 先看 ELF 头的 `ELF32`、`RISC-V` 和 `EXEC`，再看 `LOAD`。最后比较 `coral_kernel` 和 `scalar_copy` 的地址。两个地址相同，就确认了 2.4 留下的调用符号已绑定到刚编译的函数。
 
+想先在独立单核 RTL 上跑一遍生成的函数，可以用 [2.7 的直接 ELF 路径](07-core0-execution.md#先用独立-rtl-仿真器执行-elf)。
+
 ## 5. 通过标准
 
 - 头是 `ELF32`、小端、`RISC-V`、`EXEC`。入口是 `0x0` 并与 `_start` 一致。`ilp32` 使用软浮点调用 ABI，`rv32imf` 表示允许的指令集。两者各自独立。

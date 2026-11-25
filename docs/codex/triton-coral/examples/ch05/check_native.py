@@ -50,10 +50,10 @@ def main():
                    "-I", args.triton_build / "include", "-I", scratch]
         for source in (target / "TritonStructuredDialect.cpp", target / "TritonStructuredOps.cpp",
                        ROOT / "ResolveStructuredState.cpp", ROOT / "StaticTransposeLowering.cpp",
-                       ROOT / "StandardPipeline.cpp"):
+                       ROOT / "StandardPipeline.cpp", ROOT / "StructuredBuilders.cpp"):
             subprocess.run([*command, source], check=True)
             print(f"PASS {source.name}", flush=True)
-    print("PASS ch05 native: TableGen and 5 C++ translation units (syntax)")
+    print("PASS ch05 native: TableGen and 6 C++ translation units (syntax)")
 
 
 if __name__ == "__main__":

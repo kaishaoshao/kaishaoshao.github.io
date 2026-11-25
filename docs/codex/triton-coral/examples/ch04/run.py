@@ -17,12 +17,14 @@ def main():
     parser.add_argument("--sdk", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--qemu", default="qemu-riscv32")
+    parser.add_argument("--s2-aot", action="store_true", help="run the Chapter 3 block/mask AOT subset")
     args = parser.parse_args()
     qemu = shutil.which(args.qemu)
     if not qemu:
         parser.error("qemu-riscv32 is required; install qemu-user or pass --qemu")
     args.out.mkdir(parents=True, exist_ok=True)
-    output = Path(tempfile.mkdtemp(prefix="ch04-", dir=args.out.resolve()))
+    chapter = "ch03" if args.s2_aot else "ch04"
+    output = Path(tempfile.mkdtemp(prefix=chapter + "-", dir=args.out.resolve()))
     print(f"artifacts: {output}", flush=True)
     os.environ.update(TRITON_CACHE_DIR=str(output / "cache"), TRITON_BACKENDS_IN_TREE="1",
                       TRITON_ALWAYS_COMPILE="0", TRITON_STORE_BINARY_ONLY="0")
@@ -50,9 +52,14 @@ def main():
     knobs.runtime.jit_post_compile_hook = lambda **event: keys.append(event["key"])
 
     report = {}
-    for case_id in ("S1.copy.jit", "S2.vector-add.jit", "S2.inplace.jit", "S3.cache",
+    if args.s2_aot:
+        selected = ("S2.abi-grid-tail", "S2.vector-add", "S2.other", "S2.mask.n0.b16",
+                    "S2.mask.n37.b16", "S2.mask.n37.b64", "S2.inplace")
+    else:
+        selected = ("S1.copy.jit", "S2.vector-add.jit", "S2.inplace.jit", "S3.cache",
                     "S3.zero-grid", "S3.abi-v3", "S3.abi-v3.jit", "S3.abi-v3-order",
-                    "S3.abi-v3-order.jit", "S3.bad-buffer"):
+                    "S3.abi-v3-order.jit", "S3.bad-buffer")
+    for case_id in selected:
         case = all_cases[case_id]
         request = request_for(case)
         transport = QemuTransport(qemu, images)
@@ -76,14 +83,16 @@ def main():
                     compiled, invocation = launch(step, buffers, request_sha256=request["request_sha256"],
                                                    step_index=step_index)
                 else:
-                    # These AOT fixtures contain only runtime arguments.
                     fn = getattr(kernels, step["kernel"])
-                    signature = {name: "*i32" if name in buffers else "i32" for name in fn.arg_names}
-                    compiled = triton.compile(ASTSource(fn, signature),
+                    constants = step["constants"]
+                    signature = {name: "constexpr" if name in constants else "*i32" if name in buffers else "i32"
+                                 for name in fn.arg_names}
+                    compiled = triton.compile(ASTSource(fn, signature, constexprs=constants),
                                               target=CoralDriver().get_current_target(),
                                               options={"abi_version": request["abi_version"]})
-                    packed = [buffers[name] if name in buffers else step["scalars"][name]
-                              for name in fn.arg_names]
+                    arguments = buffers | step["scalars"] | constants
+                    # CompiledKernel's launcher takes the full ordered list and packs runtime arguments only.
+                    packed = [arguments[name] for name in fn.arg_names]
                     compiled[tuple(step["grid"])](*packed)
                     invocation = {"compiled_elf_sha256": hashlib.sha256(compiled.asm["elf"]).hexdigest()}
             except ValueError as error:
@@ -118,17 +127,18 @@ def main():
         report[case_id] = rows
         print(f"PASS {case_id}", flush=True)
 
-    src = ASTSource(sum_scalars, {"X": "*i32", "Y": "*i32", **dict.fromkeys("ABCDEF", "i32")})
-    try:
-        triton.compile(src, target=CoralDriver().get_current_target(), options={"abi_version": 2})
-    except ValueError as error:
-        assert str(error) == "NC_ABI_CAPACITY"
-    else:
-        raise AssertionError("v2 accepted six scalar arguments")
-    report["S3.abi-v2-capacity"] = {"diagnostic": "NC_ABI_CAPACITY", "launches": 0}
-    print("PASS S3.abi-v2-capacity", flush=True)
+    if not args.s2_aot:
+        src = ASTSource(sum_scalars, {"X": "*i32", "Y": "*i32", **dict.fromkeys("ABCDEF", "i32")})
+        try:
+            triton.compile(src, target=CoralDriver().get_current_target(), options={"abi_version": 2})
+        except ValueError as error:
+            assert str(error) == "NC_ABI_CAPACITY"
+        else:
+            raise AssertionError("v2 accepted six scalar arguments")
+        report["S3.abi-v2-capacity"] = {"diagnostic": "NC_ABI_CAPACITY", "launches": 0}
+        print("PASS S3.abi-v2-capacity", flush=True)
     (output / "summary.json").write_text(json.dumps({"execution": "qemu-user", "cases": report}, indent=2) + "\n")
-    print(f"PASS ch04: {len(report)} cases (QEMU reference); report: {output / 'summary.json'}")
+    print(f"PASS {chapter}: {len(report)} cases (QEMU reference); report: {output / 'summary.json'}")
 
 
 if __name__ == "__main__":

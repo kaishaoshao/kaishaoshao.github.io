@@ -10,6 +10,26 @@
 ## 2. 核心代码实现
 已有 INT8→INT32 microkernel 在 `coralnpu` 的 `experiments/multicore/device/zvt.c`。入口验证 v2 参数帧，用三个 binding 读取 A/B/C 地址。先设置 `mstatus` 中的 `0x60000000`，再用 `msetmtype`、`msettn`、`vtzero` 配置并清零 tile。接着四次 `vle8.v` 取数和 `vtmms.tvv` 累加，最后以 `vtmv.v.t`、`vse32.v` 写回各行并执行 `vtdiscard`。[含完整汇编与寄存器约束的源码](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/zvt.c)
 
+[matmul.c](../../examples/ch07/matmul.c) 把已打包的 A/B 和部分输出 C 放进设备叶函数使用的 v2 帧。外层 kernel 仍接收第 4 章的 v3 帧。构建时把固定 `zvt.c` 的入口改名为 `coral_zvt_tile_entry`，两个入口便可同时链接。
+
+```c
+extern void coral_zvt_tile_entry(volatile NcKernelArgs *tile);
+
+static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
+  volatile uint32_t done = 0;
+  NcKernelArgs tile;
+  // Only these fields are read by the pinned leaf microkernel.
+  tile.abi = 2;
+  tile.size = sizeof(tile);
+  tile.bindings[0] = (uint32_t)(uintptr_t)a;
+  tile.bindings[1] = (uint32_t)(uintptr_t)b;
+  tile.bindings[2] = (uint32_t)(uintptr_t)c;
+  tile.done = (uint32_t)(uintptr_t)&done;
+  coral_zvt_tile_entry(&tile);
+  return done != 1;
+}
+```
+
 ## 3. 解释说明与注释
 现有微内核的 16×16×4 分块使用有符号 INT8，结果逐项验证为 INT32。加载、配置、累加和取行放在同一 asm 块内，避免中间的 `vsetvli` 重置矩阵状态。已有 LLVM 补丁提供指令编码及工具链支持。后续 Triton 的 dot lowering 要从真实 TTIR 决定如何调用或生成该内核。[固定 LLVM 补丁](https://github.com/Learn-Compiler/coralnpu-compiler/blob/5c68026/llvm-project-0001-add-zvt-support.patch)
 

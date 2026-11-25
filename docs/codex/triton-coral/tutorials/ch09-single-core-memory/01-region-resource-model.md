@@ -24,6 +24,28 @@
 [plan.py](../../examples/ch09/plan.py) 将这些边界变成可执行的 preflight。DTCM 在控制/DMA 侧使用 core0 的总线窗口，设备指针使用核内局部地址。资源判断先扣除参数和栈，再检查访问区间、owner、方向和 4B 对齐。
 这两个外存窗口由 RTL 分流。Verilator 使用 `storage_model.h` 的稀疏功能模型响应访问。地址窗口、物理容量和测量带宽是三个独立参数。本分支的 3D DRAM 只存储，算术在 Coral RVV/Zvt 核执行。Triton 的 region/owner 表示需要按这个契约建模。[原型设计与边界](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/hbf_3ddram.md)
 
+在 [plan.py](../../examples/ch09/plan.py) 中，调用方先为每个源/目标创建 `Span`，再执行以下检查。`high` 是窗口的排他上界，用 `high-size` 直接检验最后一个可用起点。
+
+```python
+@dataclass(frozen=True)
+class Span:
+    region: str
+    address: int
+    size: int
+    owner: int | None = None
+
+    def check(self, write=False):
+        if self.region == "dtcm" and self.owner != 0:
+            raise ValueError("NC_OWNER")
+        low, high = WINDOWS[self.region]
+        if self.size <= 0 or not low <= self.address <= high - self.size:
+            raise ValueError("NC_REGION_RANGE")
+        if write and self.region == "hbf":
+            raise ValueError("NC_READ_ONLY")
+        if (self.address | self.size) & 3:
+            raise ValueError("NC_DMA_ALIGNMENT")
+```
+
 ## 4. 测试与验证代码
 使用固定 SDK 构建并运行现有模型。下列命令复跑该仓库的功能验证。
 

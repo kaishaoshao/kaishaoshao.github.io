@@ -47,7 +47,9 @@
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/Linalg/Passes.h"
 #include "mlir/Dialect/Linalg/Transforms/BufferizableOpInterfaceImpl.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/IR/DialectRegistry.h"
@@ -99,8 +101,36 @@ void addCoralStandardLLVM(mlir::PassManager &pm) {
 ```cpp
 passBindings.def("add_bufferize", &addCoralBufferize);
 passBindings.def("add_standard_llvm", &addCoralStandardLLVM);
+m.def("set_structured_target", &setCoralStructuredTarget);
 ```
-`make_llir()` 改为消费 `bufferized`，执行 [5.5](05-bufferization-llvm.md) 的容量检查与布局收尾后调用 `add_standard_llvm`。保持 ch02 的 RV32 triple、data layout 和 `llvm.to_module()` 导出。若需要新建内部 memref 函数，先落实其设备描述符桥接和最终签名检查。
+将下面的函数和上面的 pass helper 放到同一个编译单元，确保声明位于注册函数之前。完整 C++ 可直接对照 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp)。
+
+```cpp
+void setCoralStructuredTarget(mlir::ModuleOp module) {
+  // Same RV32/ILP32 target as the scalar conversion in Chapter 2.
+  auto *context = module.getContext();
+  module->setAttr(mlir::LLVM::LLVMDialect::getTargetTripleAttrName(),
+                  mlir::StringAttr::get(context, "riscv32-unknown-unknown-elf"));
+  module->setAttr(mlir::LLVM::LLVMDialect::getDataLayoutAttrName(),
+                  mlir::StringAttr::get(context, "e-m:e-p:32:32-i64:64-n32-S128"));
+}
+```
+
+在 `compiler.py` 的新路径里替换 `make_llir()`。其输入已经是 `bufferized`，在安排 LLVM 转换之前执行 5.5 的容量与生命周期检查。下面给的是完成检查后的导出部分。
+
+```python
+  @staticmethod
+  def make_llir(src, metadata, options):
+    coral.set_structured_target(src)
+    pm = ir.pass_manager(src.context)
+    pm.enable_debug()
+    coral.passes.add_standard_llvm(pm)
+    pm.run(src, "coral_make_structured_llir")
+    context = llvm.context()
+    return str(llvm.to_module(src, context))
+```
+
+保留 `make_elf()` 的静态链接流程。MemRef 内部函数由 5.5 的 wrapper 桥接，逐 kernel 核对描述符和公开 ABI。开始替换前可保留旧 AOT/JIT 路径做数值差分。切换后用累计用例验证旧语法也能走结构化主线。
 
 ## 4. 运行完整参考测试
 
@@ -114,10 +144,10 @@ sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 examples="$PWD/docs/codex/triton-coral/examples"
 out=$(mktemp -d /tmp/coral-chapters-XXXXXX)
 
-"$py" -B "$examples/ch05/run.py" --sdk "$sdk" --out "$out"
+"$py" -B "$examples/ch05/run.py" --sdk "$sdk" --out "$out" --qemu qemu-riscv32
 ```
 
-预期先看到 `PASS TTIR/FileCheck, structured→bufferized→LLVM verifier and RV32 object`，最后是 `PASS ch05: 7 numerical cases`。脚本把 `structured.mlir`、两种布局配置的 bufferized IR、`llvm-dialect.mlir`、`kernel.ll`、`kernel-rv32.o` 以及 `summary.json` 写到报告目录。
+预期先看到 `PASS TTIR/FileCheck, structured→bufferized→LLVM verifier and RV32 object`，最后是 `PASS ch05: 7 numerical cases`。脚本把 `structured.mlir`、两种布局配置的 bufferized IR、`llvm-dialect.mlir`、`kernel.ll`、`kernel-rv32.o` 以及 `summary.json` 写到报告目录。使用 `--qemu` 时另外生成 `strided-bias.elf` 与 `strided-bias-linux.elf`，执行两个逻辑 program 并验证 v2 帧的完成字和输出 padding。省略参数可以只跑宿主对照。
 
 | 检查 | 预期 |
 | --- | --- |
@@ -127,7 +157,7 @@ out=$(mktemp -d /tmp/coral-chapters-XXXXXX)
 | `S4.transpose` | 从真实 TTIR 生成 `linalg.transpose`，读回 `[-7,5,-4,8,-1,11,2,14]`。 |
 | 暂存预算 | 对齐后 44 字节通过，43 字节返回 `NC_DTCM_CAPACITY`。 |
 
-[run.py](../../examples/ch05/run.py) 从全部七个 Triton 源码正例生成 TTIR。转置经过 [TTIR lowering](../../examples/ch05/transpose_lowering.py)，二维 stride 和循环使用参考 SCF/Linalg 模块。数值在宿主运行，并另外生成可检查的 RV32 对象。正式后端接入时，在同样的导出点对照实际 pass 输出，不用参考 IR 替换适配器返回的产物。
+[run.py](../../examples/ch05/run.py) 从全部七个 Triton 源码正例生成 TTIR。二维广播和转置分别由 [strided_lowering.py](../../examples/ch05/strided_lowering.py) 和 [transpose_lowering.py](../../examples/ch05/transpose_lowering.py) 匹配实际 TTIR。动态循环仍使用独立的 SCF 示例。宿主核对七组数值，RV32/QEMU 核对二维 stride 的 ABI 和回读。正式后端接入时，在同样的导出点对照实际 pass 输出，不用参考 IR 替换适配器返回的产物。
 
 ### 可选的 TTS 和 C++ 检查
 
@@ -141,7 +171,7 @@ ascend_src="$src"
   --ascend-src "$ascend_src"
 ```
 
-预期 `PASS ch05 native: TableGen and 5 C++ translation units (syntax)`。正式注册在 [5.1](01-tts-subset.md) 按项目构建验证。
+预期 `PASS ch05 native: TableGen and 6 C++ translation units (syntax)`。正式注册在 [5.1](01-tts-subset.md) 按项目构建验证。
 
 ## 5. 正式后端的 G4 设备门禁
 

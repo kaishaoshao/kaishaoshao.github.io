@@ -58,7 +58,32 @@ func.func @scalar_while(%initial: i32, %rounds: i32, %flag: i32) -> i32 {
 
 `scalar_while` 示例只展开计算，正式转换还要保留源函数的初始 load 和最终 store。`rounds=0` 时，`loop_sum` 仍向有效列写入初始累加值 0，`scalar_while` 写回原输入。整个循环的状态应在重写后保留，即使某个结果随后被 DCE 消除。
 
-## 3. 对照源码和结构化 IR
+## 3. 在转换组件构造循环体
+
+将下面的函数放在 5.2 的 builder 旁边。先在外层生成有效列循环，再把当前 `col`、`R` 和 `STRIDE` 传入。三个值都转换成 `index`，累加值保留 i32。使用 `loop.getResult(1)` 生成输出 store。`R=0` 时该结果来自初始值，循环体的 load 不执行。 [完整 C++ 文件](../../examples/ch05/StructuredBuilders.cpp)
+
+```cpp
+Value emitColumnSum(OpBuilder &builder, Location loc, Value input,
+                    Value col, Value rounds, Value rowStride) {
+  Value zero = arith::ConstantIndexOp::create(builder, loc, 0);
+  Value one = arith::ConstantIndexOp::create(builder, loc, 1);
+  Value initial = arith::ConstantIntOp::create(builder, loc, 0, 32);
+  // Carry both the element offset and the value; zero rounds return initial.
+  auto loop = scf::ForOp::create(
+      builder, loc, zero, rounds, one, ValueRange{col, initial},
+      [&](OpBuilder &body, Location at, Value, ValueRange state) {
+        Value data = memref::LoadOp::create(body, at, input, ValueRange{state[0]});
+        Value offset = arith::AddIOp::create(body, at, state[0], rowStride);
+        Value sum = arith::AddIOp::create(body, at, state[1], data);
+        scf::YieldOp::create(body, at, ValueRange{offset, sum});
+      });
+  return loop.getResult(1);
+}
+```
+
+`scalar_while` 的源 TTIR 已经含有 `scf.while`、`scf.condition` 和 `scf.if`。其状态都是标量 i32，首版保留原 region，只转换入口、load 和 store。核对 before/after region 参数顺序一致，并用标准 SCF-to-CF 降低。与 `loop_sum` 的张量指针状态相比，此例无需把迭代参数改成 MemRef。
+
+## 4. 对照源码和结构化 IR
 
 ```bash
 "$CORAL_LLVM_BUILD/bin/mlir-opt" "$CORAL_TEST_OUT/dynamic-control.mlir" \

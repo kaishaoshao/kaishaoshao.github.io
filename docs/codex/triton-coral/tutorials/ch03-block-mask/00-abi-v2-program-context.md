@@ -194,12 +194,12 @@ print(compiled.asm["llir"])
 assert compiled.asm["elf"].startswith(b"\x7fELF")
 ```
 
-在当前 WSL 构建目录为 `build/coral-llvm24` 时执行以下命令。其他安装使用自己原有的 CMake build 目录。本例应在同一个 `pid_only` 函数内看到从 context 的第 2 个字偏移读取坐标，再向 `Y` 执行 `store i32`。
+沿用 [1.1 的增量脚本](../ch01-skeleton/01-toolchain-discovery.md) 构建并更新 venv 导入的扩展。其他安装可用 `CORAL_BUILD_DIR` 指定已有 CMake build 目录。本例应在同一个 `pid_only` 函数内看到从 context 的第 2 个字偏移读取坐标，再向 `Y` 执行 `store i32`。
 
 ```sh
 cd "$CORAL_REPO"
 export CORAL_LLVM_ROOT="$CORAL_REPO/../coralnpu-compiler/out/llvm-zvt/install"
-cmake --build build/coral-llvm24 --target triton --parallel 4
+./scripts/build-coral.sh
 TRITON_ALWAYS_COMPILE=1 "$CORAL_PYTHON" "$s2/pid_only.py"
 ```
 

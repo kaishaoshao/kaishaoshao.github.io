@@ -320,17 +320,35 @@ compiler-1 使用已配置的脚本。只有首次构建或修改 native/CMake �
 bash /home/compiler-1/work/coral/build-triton-llvm24-python.sh
 ```
 
-在 WSL 可复用已配置的 `build/coral-llvm24`。
+在 WSL 可复用已配置的 `build/coral-llvm24`。在仓库根目录执行 `mkdir -p scripts`，把以下完整脚本保存为 Triton 仓库的 `scripts/build-coral.sh`。从仓库根目录运行，脚本会增量构建扩展，并把新出的 `libtriton.so` 安装到同一源码树的 Python 包。首次配置沿用前面的锁定 SDK。
 
 ```bash
-cd /home/kaikai/work/coral/triton-coral
-sdk="$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install"
-build="$PWD/build/coral-llvm24"
-export PATH="$sdk/bin:$PATH"
-make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
-install -m 755 "$build/python-module/libtriton.so" python/triton/_C/libtriton.so.new
-mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+build="${CORAL_BUILD_DIR:-$repo/build/coral-llvm24}"
+package="$repo/python/triton/_C"
+
+if [[ ! -f "$build/CMakeCache.txt" ]]; then
+    printf 'Configure the Coral CMake build first: %s\n' "$build" >&2
+    exit 1
+fi
+cmake --build "$build" --target triton --parallel "${CORAL_BUILD_JOBS:-4}"
+
+# Build 输出和开发环境导入的位置不同。完成复制后再替换扩展。
+temp=$(mktemp "$package/libtriton.so.XXXXXX")
+trap 'rm -f -- "$temp"' EXIT
+install -m 755 "$build/python-module/libtriton.so" "$temp"
+mv -T -- "$temp" "$package/libtriton.so"
 ```
+
+```bash
+chmod +x scripts/build-coral.sh
+./scripts/build-coral.sh
+```
+
+修改 C++、TableGen 或 CMake 后执行脚本。只改 `backend/compiler.py`、`driver.py` 或测试脚本时，用同一 venv 直接重跑。下一节的 `import` 能发现新扩展后再继续。
 
 ### Step 8 跑已有冒烟测试并检查编译产物
 

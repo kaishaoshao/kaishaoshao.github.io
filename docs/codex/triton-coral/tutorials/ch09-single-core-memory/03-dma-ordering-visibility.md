@@ -38,6 +38,32 @@ coral_rt.wait %written
 [controller.c](../../examples/ch09/controller.c) 给出单核串行执行器。它先写 DMA 地址、长度和 tag，再启动并等待最终状态、tag 与 progress。到达可见完成后才放行后继。kernel 用 v2 帧启动 core0，等待 done 和 WFI 后才回写。任一任务出错立刻终止本次计划；平台必须确认停止或复位后才重启下一会话。ch10 再把这套依赖翻译到多核队列和带 generation 的事件。
 DMA 校验地址和长度至少 4 字节对齐、范围合法且不重叠。最后一个写响应成功后发布完成。固件同时核对 `DONE_TAG` 与搬运进度，再让依赖开始。满四核的分层用例提交 28 个任务，包含 24 次 DMA。最后的 SRAM 搬运供测试台读回。Triton 端的 copy/launch/wait lowering 仍需要对接这套 C 接口。
 
+控制器真正消费的是 `PlanTask` 数组。下面是 [controller.c](../../examples/ch09/controller.c) 中的串行调度入口。只有 `copy_sync()` 或 `launch_sync()` 成功返回才推进 `completed`，下一条任务才能使用新版本的数据。
+
+```c
+uint32_t run_plan(const PlanTask *tasks, unsigned count, uint32_t entry,
+                  uint32_t n, uint32_t grid, uint32_t timeout) {
+  // Caller validates the entire generated plan, loads the kernel and preloads HBF.
+  uint32_t completed = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    const PlanTask *task = &tasks[i];
+    if (task->wait != completed || task->signal != completed + 1)
+      return DIE_BAD_CONFIG;
+    uint32_t error;
+    if (task->kind == TASK_COPY)
+      error = copy_sync(task, timeout);
+    else if (task->kind == TASK_KERNEL)
+      error = launch_sync(task, entry, n, grid, timeout);
+    else
+      return DIE_BAD_CONFIG;
+    if (error)
+      return error;  // Stop submitting. Caller resets/revalidates before reuse.
+    completed = task->signal;
+  }
+  return 0;
+}
+```
+
 ## 4. 测试与验证代码
 
 用现有 runner 准备一核分层请求，核对源区域、目标区域和 core mask。

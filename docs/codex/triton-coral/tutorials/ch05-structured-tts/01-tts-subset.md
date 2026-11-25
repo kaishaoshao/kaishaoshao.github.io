@@ -10,7 +10,7 @@
 
 ## 2. 先定位完整代码与测试
 
-本章的 IR、lowering 与测试在 [examples/ch05](../../examples/ch05/) 中，可以按 [5.6 的完整命令](06-converge-structured.md#4-运行完整参考测试) 验证。先用 [check_native.py](../../examples/ch05/check_native.py) 核对移植源码与 TableGen；运行 numerics 时不要求先构建 TTS 插件。
+本章的 IR、lowering 与测试在 [examples/ch05](../../examples/ch05/) 中，可以按 [5.6 的完整命令](06-converge-structured.md#4-运行完整参考测试) 验证。先用 [check_native.py](../../examples/ch05/check_native.py) 核对移植源码与 TableGen；数值实验可以先独立运行。5.2 用真实 TTIR 验证矩形地址模式，5.6 用锁定 SDK 验证 TTS TableGen 和 C++ 源码。
 
 ## 3. 固定并注册最小方言
 
@@ -46,7 +46,13 @@ add_subdirectory(lib/Dialect/TritonStructured/IR)
 #   TritonStructuredIR
 ```
 
-在 `triton_coral.cc` 增加头文件，然后在初始化 Coral 模块的函数里暴露加载接口。`backend/compiler.py` 的 `load_dialects()` 调用 `coral.load_structured_dialects(context)`。仅当 ch05 的注册入口已构建后才启用。
+在 `triton_coral.cc` 增加头文件，然后在初始化 Coral 模块的函数里暴露加载接口。`backend/compiler.py` 的 `load_dialects()` 调用 `coral.load_structured_dialects(context)`。增量编译后启用这个方法。在 `CoralBackend` 中替换原来的空实现。
+
+```python
+  def load_dialects(self, context):
+    # 载入结构化转换要生成的方言，随后按 5.6 注册 Bufferization 接口。
+    coral.load_structured_dialects(context)
+```
 
 ```cpp
 #include "Dialect/TritonStructured/IR/TritonStructuredDialect.h"

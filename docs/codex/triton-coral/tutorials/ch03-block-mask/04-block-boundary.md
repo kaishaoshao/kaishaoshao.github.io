@@ -76,6 +76,16 @@ python3 /tmp/coral-ch03-alias.py
   --output "$s2/boundary-ttir"
 ```
 
+在正式 C++ block 转换接好前，可以用同一组标准 Triton kernel 先验证 core0 AOT 的数值和 ABI。从教程仓库根目录执行下列命令，使用 [参考 compiler](../../examples/ch04/compiler.py) 读取真正的 TTIR、生成 RV32 ELF 并在 QEMU 回读。`--s2-aot` 运行的是 `triton.compile(ASTSource(...))` 路径。
+
+```bash
+workspace=/home/kaikai/work/coral
+"$workspace/triton-coral/.venv/bin/python" -B docs/codex/triton-coral/examples/ch04/run.py \
+  --sdk "$workspace/coralnpu-compiler/out/llvm-zvt/install" --out /tmp/coral-ch03-aot --s2-aot
+```
+
+预期 `PASS ch03: 7 cases (QEMU reference)`。检查两次启动的 `S2.abi-grid-tail`，以及 `S2.other` 的 13 项尾部填 7。`S2.mask.n0.b16` 保持空数据路径，设备实际访问范围仍由下面的 G2 回归检查。二维和三维逻辑 Grid 按 3.3 固件与设备用例验收。
+
 下列命令使用 [协议 2 适配器](../../plan.md#真实执行适配器协议版本2) 执行累计回归，要求返回真实设备产物、启动、访问轨迹和读回数据。
 
 ```bash

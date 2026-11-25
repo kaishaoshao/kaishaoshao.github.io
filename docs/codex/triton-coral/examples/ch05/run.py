@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ def run(*args, **kwargs):
 
 def compile_examples(sdk, output):
     os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+    from strided_lowering import lower_strided_bias
     from transpose_lowering import lower_transpose
 
     tools = sdk / "bin"
@@ -33,9 +35,22 @@ def compile_examples(sdk, output):
         run(tools / "FileCheck", EXAMPLES / "ir_checks.txt", f"--check-prefix={prefix}",
             f"--input-file={ttir / (case + '.0.ttir')}")
 
+    stride_input = ttir / "S4.stride-broadcast.0.ttir"
+    strided = output / "strided-from-ttir.mlir"
+    strided.write_text(lower_strided_bias(stride_input))
+    bad_mask = output / "bad-rectangular-mask.ttir"
+    bad_mask.write_text(stride_input.read_text().replace("arith.cmpi slt", "arith.cmpi sge", 1))
+    try:
+        lower_strided_bias(bad_mask)
+    except ValueError as error:
+        if str(error) != "expected the signed rectangular mask":
+            raise
+    else:
+        raise AssertionError("changed rectangle predicate was accepted")
+
     source = output / "structured.mlir"
-    source.write_text("\n".join((HERE / name).read_text() for name in (
-        "strided-bias.mlir", "dynamic-control.mlir", "column-bias.mlir"))
+    source.write_text(strided.read_text() + "\n" + "\n".join((HERE / name).read_text() for name in (
+        "dynamic-control.mlir", "column-bias.mlir"))
         + "\n" + lower_transpose(ttir / "S4.transpose.0.ttir"))
     buf_args = "--one-shot-bufferize=bufferize-function-boundaries"
     default = output / "bufferized-default.mlir"
@@ -128,6 +143,53 @@ define void @call_transpose(ptr %x, ptr %y) {
     return checked
 
 
+def check_rv32_strided(sdk, output, qemu):
+    sys.path.insert(1, str(EXAMPLES / "ch04"))
+    from abi import pack_frame
+    from runtime_elf import decode_elf
+    from suite import cases
+    from transport import DONE, SHARED, QemuTransport, segment_key
+
+    tools = sdk / "bin"
+    device = EXAMPLES / "ch04/device"
+    target = ("--target=riscv32-unknown-elf", "-march=rv32imf", "-mabi=ilp32", "-mno-relax")
+    flags = ("-O2", "-ffreestanding", "-fno-stack-protector", "-ffunction-sections", "-I", device)
+    sources = {"start": device / "start.S", "linux-start": device / "linux_start.S",
+               "harness": device / "linux_harness.c", "entry": HERE / "strided_entry.c"}
+    objects = {}
+    for name, source in sources.items():
+        objects[name] = output / (name + ".o")
+        run(tools / "clang", *target, *flags, "-c", source, "-o", objects[name])
+
+    link = ("-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined", "--gc-sections")
+    kernel = output / "kernel-rv32.o"
+    coral, linux = output / "strided-bias.elf", output / "strided-bias-linux.elf"
+    run(tools / "ld.lld", *link, "-T", device / "link.ld",
+        objects["start"], objects["entry"], kernel, "-o", coral)
+    run(tools / "ld.lld", *link, "-T", device / "linux_link.ld",
+        objects["linux-start"], objects["harness"], objects["entry"], kernel, "-o", linux)
+    entry, segments = decode_elf(coral.read_bytes())
+    transport = QemuTransport(qemu, {segment_key(segments): linux})
+    transport.load_core0(segments)
+
+    step = next(case["steps"][0] for case in cases() if case["id"] == "S4.stride-broadcast")
+    bindings = [SHARED, SHARED + 0x400, SHARED + 0x800]
+    for name, address in zip(("X", "Bias", "Y"), bindings, strict=True):
+        values = step["buffers"][name]["values"]
+        transport.write(address, struct.pack(f"<{len(values)}i", *values))
+    scalars = [step["scalars"][name] for name in ("M", "N", "SX", "SY")]
+    grid = step["grid"]
+    for pid in range(grid[0]):
+        frame = pack_frame(2, bindings, scalars, program_id=[pid, 0, 0], grid=grid, core_id=0, done=DONE)
+        transport.run_core0(entry, frame)
+    expected = step["expected"]["Y"]
+    observed = list(struct.unpack(f"<{len(expected)}i", transport.read(bindings[2], 4 * len(expected))))
+    if observed != expected:
+        raise AssertionError(("S4.stride-broadcast", observed, expected))
+    print("PASS S4.stride-broadcast (RV32/QEMU, v2 frame and output padding)")
+    return observed
+
+
 def check_budget():
     from scratch import reserve_static_scratch
 
@@ -145,6 +207,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--qemu", help="also execute the RV32 ABI bridge under QEMU")
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
         parser.error("the documented host numeric runner needs x86-64 Linux/WSL")
@@ -154,7 +217,10 @@ def main():
     final = compile_examples(args.sdk, output)
     results = check_results(args.sdk, output, final)
     check_budget()
-    (output / "summary.json").write_text(json.dumps({"execution": "host", "cases": results}, indent=2) + "\n")
+    summary = {"execution": "host", "cases": results}
+    if args.qemu:
+        summary["rv32_qemu"] = {"S4.stride-broadcast": check_rv32_strided(args.sdk, output, args.qemu)}
+    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"PASS ch05: {len(results)} numerical cases; report: {output / 'summary.json'}")
 
 

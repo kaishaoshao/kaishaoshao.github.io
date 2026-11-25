@@ -71,7 +71,23 @@ out="$CORAL_TEST_OUT"
 
 描述符包含分配指针、访问指针、offset、各维 size 与 stride。正式 kernel 入口仍走第 4 章 ABI，先在内部构造描述符或明确建立同样的调用签名。这个实验中的 memref 函数默认采用标准 MLIR 描述符约定。
 
-## 4. 用后端产物复核
+## 4. 从 Coral ABI 调用 MemRef 计算
+
+在 kernel 内调用 `strided_bias` 前，从设备帧拆出指针及 `M/N/SX/SY`，构造内部函数的展开描述符。下面是 [完整 strided_entry.c](../../examples/ch05/strided_entry.c) 的调用。入口先检查帧及尺寸。发起方负责验证分配边界和缓冲不相交。
+
+```c
+  // 2D 描述符依次是 allocated/aligned 指针、offset、两维 size、两维 stride。
+  // Bias 为 1D，只有一个 size 和一个 stride。
+  strided_bias(x, x, 0, m, n, sx, 1, bias, bias, 0, n, 1,
+               y, y, 0, m, n, sy, 1, m, n, pid);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+```
+
+`allocated` 与 `aligned` 指针在这个连续分配起点相同，子视图的相对偏移由内部 MemRef 计算。公开入口仍接收 v2 帧，`index` 的描述符字段随 LLVM 降低使用 32 位。`5.6` 的 `--qemu` 测试将同一份计算对象与 wrapper 链接到两个 ELF，分别检查 Coral 装载契约和 RV32 回读。
+
+## 5. 用后端产物复核
 
 对 `S4.stride-broadcast.jit` 查看结构化 IR、bufferized IR、LLVM IR 和 ELF。对照输入行步长 11、输出行步长 9 及 padding 的初值，检查 bufferization 前后逻辑视图与写回位置。再用 `S2.inplace.jit` 回归已有原地路径。每个案例同时核对真实数值和 scratch 预算。 [S4 测试入口](../../plan.md#s4-二维访存与循环--tts-linalg)
 

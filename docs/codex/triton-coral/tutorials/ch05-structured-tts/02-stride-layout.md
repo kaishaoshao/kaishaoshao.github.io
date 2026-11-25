@@ -57,7 +57,39 @@ func.func @strided_bias(%x: memref<?x?xi32, strided<[?, 1], offset: ?>>,
 
 5.1 的 `tts.get_structured_state` 是分析与重写的占位。真正的 view 只在分解成功、得到有效尺寸之后生成。这个示例直接展示可写入的 buffer 形式，5.4 还有 tensor 形式，用于先做计算变换再 bufferize。
 
-## 3. 手算第二个 program
+## 3. 把地址分析接到转换代码
+
+[完整 SSA 匹配代码](../../examples/ch05/strided_lowering.py) 从真实 Triton TTIR 取出唯一的 `tt.store`，逐层检查 mask、load、广播和实际基指针。它从 `tt.make_range` 推导 `BM/BN`，并分别验证 X 使用 `SX`、Y 使用 `SY`。例如，下列代码检查最外层的列偏移与内层的行偏移。两个源操作必须复用 mask 中的同一组行列 SSA。
+
+```python
+    def check_view(ptr, base, stride):
+        address = producer(ptr, "tt.addptr", 2)
+        same(axis_expand(unary(address.get_operand(1), "tt.broadcast"), 0), cols)
+        row_ptr = producer(unary(address.get_operand(0), "tt.broadcast"), "tt.addptr", 2)
+        same(unary(row_ptr.get_operand(0), "tt.splat"), base)
+        offset = producer(row_ptr.get_operand(1), "arith.muli", 2)
+        same(axis_expand(offset.get_operand(0), 1), rows)
+        same(unary(offset.get_operand(1), "tt.splat"), stride)
+```
+
+教学 runner 用通过验证的参数实例化上面的 MLIR。在正式 C++ 转换中，把下面的 builder 放在结构化转换组件中。在非空分支分别给 X、Y 调用，传入 5.5 的内部描述符、计算好的行起点与有效尺寸。列偏移固定为 0，两个相对 stride 均为 1，底层行步长从各自原视图保留。CMake 链接 `MLIRMemRefDialect`，pass 声明依赖 `mlir::memref::MemRefDialect`。 [完整 C++ 文件](../../examples/ch05/StructuredBuilders.cpp)
+
+```cpp
+Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
+                         Value row, Value rows, Value cols) {
+  // Called inside the nonempty branch. Relative strides of 1 keep the
+  // base descriptor's physical row stride, which may be dynamic.
+  const auto zero = builder.getIndexAttr(0);
+  const auto one = builder.getIndexAttr(1);
+  return memref::SubViewOp::create(builder, loc, base,
+                                  ArrayRef<OpFoldResult>{row, zero},
+                                  ArrayRef<OpFoldResult>{rows, cols},
+                                  ArrayRef<OpFoldResult>{one, one})
+      .getResult();
+}
+```
+
+## 4. 手算第二个 program
 
 `M=5,N=7,BM=4,BN=8` 时，`pid=1` 得到 `row=4`。X 最后一行从元素 44 开始，Y 从元素 36 开始。切片形状 `1×7`，输入读到元素 50，输出写到 42。Y 下标 43、44 为本行 padding，保持初值。遇到全空 program，在创建 view 前退出，避免非法起始偏移。
 
@@ -71,4 +103,4 @@ func.func @strided_bias(%x: memref<?x?xi32, strided<[?, 1], offset: ?>>,
   -k test_access_oracle_known_masks_and_strides -v
 ```
 
-实际 pass 接入后，应从真实 TTIR 生成等价 view，核对 X、Y 各自的 stride 与循环合法范围。保留 `S4.stride-broadcast` 的 AOT/JIT 读回及 padding 断言。 [独立参考](../../examples/stage_cases/s4_structured.py)
+运行 [5.6 参考测试](06-converge-structured.md#4-运行完整参考测试) 后，打开 `strided-from-ttir.mlir` 查动态 stride 和 X/Y 的 `memref.subview`。将第一个 `arith.cmpi slt` 换成 `sge` 的合法 TTIR 会被矩形匹配拒绝。带 `--qemu` 运行时，从 RV32 执行结果核对所有 45 个物理输出位置。正式 pass 用同一输入与断言检查自己的产物。保留 `S4.stride-broadcast` 的 AOT/JIT 读回及 padding 断言。 [独立参考](../../examples/stage_cases/s4_structured.py)

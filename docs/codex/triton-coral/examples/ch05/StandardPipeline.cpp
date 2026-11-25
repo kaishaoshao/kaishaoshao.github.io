@@ -4,9 +4,11 @@
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/Linalg/Passes.h"
 #include "mlir/Dialect/Linalg/Transforms/BufferizableOpInterfaceImpl.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/Pass/PassManager.h"
 
@@ -44,4 +46,13 @@ void addCoralStandardLLVM(mlir::PassManager &pm) {
   pm.addPass(mlir::createConvertFuncToLLVMPass(funcOptions));
   pm.addPass(mlir::createConvertControlFlowToLLVMPass(cfOptions));
   pm.addPass(mlir::createReconcileUnrealizedCastsPass());
+}
+
+void setCoralStructuredTarget(mlir::ModuleOp module) {
+  // Same RV32/ILP32 target as the scalar conversion in Chapter 2.
+  auto *context = module.getContext();
+  module->setAttr(mlir::LLVM::LLVMDialect::getTargetTripleAttrName(),
+                  mlir::StringAttr::get(context, "riscv32-unknown-unknown-elf"));
+  module->setAttr(mlir::LLVM::LLVMDialect::getDataLayoutAttrName(),
+                  mlir::StringAttr::get(context, "e-m:e-p:32:32-i64:64-n32-S128"));
 }

@@ -23,7 +23,49 @@ ch06 的 Vector/RVV 足以建立通用掩码访存和归约。进入 Zvt 时，�
 
 Coral 可复用这种分层测试。先验证 `coral.tile_mma` 的布局、元素类型和累加效果，再验证合法 tile 降出的配置、计算和写回顺序。对 `msetmtype` 到最后一次 tile 使用的活跃区段，检查其中的指令调度满足 Zvt 配置状态约束。普通 RVV 运算继续走 ch06 的 Vector 路线。
 
-## 3. 测试与验证
+## 3. 生成 K-major 数据和尾块写回
+
+这是 [matmul.c](../../examples/ch07/matmul.c) 的主循环。`tile` 是下一节接入的设备回调，宿主参考用同一回调签名。只有实际读取的元素来自源矩阵，未覆盖的 M/N/K 项在暂存区写 0。C 写回使用原始行 stride，且只覆盖有效行列。
+
+```c
+static int multiply_program(const int8_t *a, const int8_t *b, uint32_t *c,
+                            uint32_t m, uint32_t n, uint32_t k, uint32_t sa,
+                            uint32_t sb, uint32_t sc, uint32_t px, uint32_t py,
+                            Tile tile) {
+  uint32_t r0 = px * TM, c0 = py * TN;
+  if (r0 >= m || c0 >= n)
+    return 0;
+  uint32_t acc[TM * TN];
+  int32_t partial[TM * TN];
+  int8_t ap[TK * TM], bp[TK * TN];
+  for (unsigned i = 0; i < TM * TN; ++i)
+    acc[i] = 0;
+  uint32_t valid_m = m - r0 < TM ? m - r0 : TM;
+  uint32_t valid_n = n - c0 < TN ? n - c0 : TN;
+  for (uint32_t t0 = 0; t0 < k; t0 += TK) {
+    for (unsigned t = 0; t < TK; ++t) {
+      // Hardware reads four K-major rows. Padding is introduced before the tile.
+      for (unsigned r = 0; r < TM; ++r)
+        ap[t * TM + r] = r < valid_m && t0 + t < k ? a[(r0 + r) * sa + t0 + t] : 0;
+      for (unsigned col = 0; col < TN; ++col)
+        bp[t * TN + col] = col < valid_n && t0 + t < k ? b[(t0 + t) * sb + c0 + col] : 0;
+    }
+    if (tile(ap, bp, partial))
+      return 1;
+    for (unsigned i = 0; i < TM * TN; ++i)
+      acc[i] += (uint32_t)partial[i];
+  }
+  // Never write the padding of C, including the last physical row.
+  for (unsigned r = 0; r < valid_m; ++r)
+    for (unsigned col = 0; col < valid_n; ++col)
+      c[(r0 + r) * sc + c0 + col] = acc[r * TN + col];
+  return 0;
+}
+```
+
+将这组布局、读写范围和累加语义放进转换 verifier。随后把合法 `coral.tile_mma` 降到布局准备、叶函数调用和有效写回。上面的 C 实现可先用于数值对照。
+
+## 4. 测试与验证
 
 [matmul.c](../../examples/ch07/matmul.c) 实现 `pack → tile → 累加 → 有效区写回`。A 和 B 搬入 K-major 临时行，只给缺失元素补零。C 的逻辑范围外保持初值。参考的 host tile 和真正 Zvt leaf 调用共用 pack/writeback 代码，可以在同样输入上定位尾块错误。
 

@@ -80,7 +80,7 @@ TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
 预期打印 `PASS ch08: 19 RV32/QEMU reference checks`。C 程序验证标量展开的数值，CAS 部分只模拟隔离调用的结果。`summary.json` 标明 QEMU 参考执行，G9 的证据仍由正式适配器收集。
 
 
-预期 `PASS ch08: 10 RV32/QEMU reference checks`。打开 `ttir/` 区分按地址的 gather/scatter 与 `tt.gather`，打开 `extended.dis` 核对 `fadd.s`。IEEE 用例检查负零、无穷和次正规数的位模式，并允许 NaN payload 变化。非法轴执行前拒绝写出。`S9.atomic-add` 的参考只验证单 program 的旧值和新值。并发原子性、scope 和内存序需要正式设备的专门竞争测试。
+打开 `ttir/` 区分按地址的 gather/scatter 与 `tt.gather`，打开 `extended.dis` 核对 `fadd.s`。IEEE 用例检查负零、无穷和次正规数的位模式，并允许 NaN payload 变化。非法轴执行前拒绝写出。`S9.atomic-add` 的参考只验证单 program 的旧值和新值。并发原子性、scope 和内存序需要正式设备的专门竞争测试。
 
 ## 手写 RVV 数学函数
 

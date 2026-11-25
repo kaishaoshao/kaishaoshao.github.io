@@ -23,6 +23,22 @@
 3. 列出要看的几行 IR、汇编、ELF 信息或设备读回，并说明各自证明了什么。
 4. 写清通过条件和本次验证环境。整章回归放在小课之后。
 
+## 第 1 到 9 章源码与运行入口
+
+先打开对应小课查看要改的文件、插入点和注释，再用表中的命令验证这一步。第 1–2 章按正文修改自己的 `triton-coral` checkout。第 3–9 章的独立实验可从 `examples` 中运行，适合对照正式实现的 IR、指令和结果。它们各自保存产物，设备门禁仍按章节执行。
+
+| 章 | 实现源码 | 最短入口和可以确认的结果 |
+| --- | --- | --- |
+| 1 | [后端发现与 C++ 插件](ch01-skeleton/01-toolchain-discovery.md)、[ABI 结构](ch01-skeleton/02-abi-contract.md)、[CoralOptions](ch01-skeleton/03-frontend-options.md) | 1.1 检查加载与重建，1.3 从 Triton 生成 TTIR。 |
+| 2 | [原生 pass](ch02-scalar-single-core/01-empty-kernel-pass.md)、[包装与 ELF](ch02-scalar-single-core/04-runtime-wrapper.md)、[装载和回读](ch02-scalar-single-core/07-core0-execution.md) | 2.1 先跑空 kernel 的 LLVM IR 与 RV32 反汇编，2.7 用 `scalar_copy` 的真实 ELF 验收。 |
+| 3 | [ABI 坐标 pattern](ch03-block-mask/00-abi-v2-program-context.md)、[block 循环](ch03-block-mask/01-vector-add-loop.md)、[mask 构造器](ch03-block-mask/02-mask-guard.md)、[标准 Triton kernels](../examples/kernels/s2_block.py) | [3.4 的 AOT runner](ch03-block-mask/04-block-boundary.md#4-分层跑完-g2) 复用参考 compiler，回读尾块、other 和精确原地。正式 Grid 和物理访存证据由 G2 核对。 |
+| 4 | [完整 JIT compiler/driver/ABI 源码](../examples/ch04/) | [4.4](ch04-jit-runtime/04-jit-acceptance.md#2-先跑可执行的参考测试) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
+| 5 | [真实 TTIR 的 stride 转换](../examples/ch05/strided_lowering.py)、[C++ 构造器](../examples/ch05/StructuredBuilders.cpp)、[标准 pass](../examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](../examples/ch05/strided_entry.c) | [5.6](ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
+| 6 | [RVV 归约和扫描 C 实现](../examples/ch06/collectives.c)、[runner](../examples/ch06/run.py) | [6.3](ch06-vector-rvv/03-rvv-instructions.md#2-编译运行并检查指令) 核对两个 VLEN 与反汇编。 |
+| 7 | [dot 契约](../examples/ch07/dot_contract.py)、[Zvt 打包、调用与写回](../examples/ch07/matmul.c)、[runner](../examples/ch07/run.py) | [7.4](ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF，按宿主参考核对两组矩阵。 |
+| 8 | [扩展算子 C 实现](../examples/ch08/extended.c)、[runner](../examples/ch08/run.py)、[G9 设备汇总](../examples/run_stage.py) | [8.1](ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |
+| 9 | [DMA 计划](../examples/ch09/plan.py)、[PicoRV32 控制器](../examples/ch09/controller.c)、[镜像生成器](../examples/ch09/images.py) | [9.4](ch09-single-core-memory/04-single-core-tiered.md#2-生成计划与设备镜像) 出 Triton ELF、启动镜像和 68 项串行计划。硬件 DMA 用 G7 验收。 |
+
 ## 章节目录
 
 先从 core0 的 AOT、标准 JIT 和逻辑 Grid 做起。第 7 章完成单核矩阵，第 8 章通过 G9 验收固定 Triton 版本的全部可移植单核语义。第 9 章验证 core0 的多级存储与 DMA，第 10–11 章再进入物理多核。

@@ -6,7 +6,27 @@
 
 ## 2. 接入前端与后端 verifier
 
-[dot_contract.py](../../examples/ch07/dot_contract.py) 给出 `min_dot_size(lhs, rhs)`。在 `get_codegen_implementation()` 保留已有字典，加入同名回调：
+把 [dot_contract.py](../../examples/ch07/dot_contract.py) 的两个函数放到 `backend/compiler.py` 的模块级作用域。前端回调给出目标下界，转换时再用形状检查限制首版叶函数支持的组合。
+
+```python
+import triton.language as tl
+
+MIN_DOT = (16, 16, 32)
+HW_STEP = (16, 16, 4)
+
+
+def min_dot_size(lhs, rhs):
+    if lhs.scalar != tl.int8 or rhs.scalar != tl.int8:
+        raise ValueError("NC_UNSUPPORTED_DTYPE")
+    return MIN_DOT
+
+
+def verify_tile(m, n, k):
+    if (m, n, k) != MIN_DOT:
+        raise ValueError("NC_UNSUPPORTED_SHAPE")
+```
+
+在 `get_codegen_implementation()` 保留已有字典，加入同名回调。
 
 ```python
 implementation["min_dot_size"] = min_dot_size

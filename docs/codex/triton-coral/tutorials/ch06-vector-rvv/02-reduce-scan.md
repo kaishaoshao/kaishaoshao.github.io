@@ -17,6 +17,47 @@
 
 累加使用 i32 位模式；每轮的输入指针、输出指针和余量同步更新。G5 首批用例只处理连续有效区。一般 mask 带空洞时仍要保留逐 lane 谓词，并明确 masked load 的 `other` 如何参与归约。
 
+下面是 `collectives.c` 的归约和扫描实现。将完整文件作为 RV32 设备叶函数交叉编译时，需要 ch04 的 `task_abi.h`。正式转换需要先从 `tt.reduce/tt.scan` 验证 combine、axis 和有效长度，才能用对应的设备入口。
+
+```c
+static int32_t reduce(const int32_t *x, uint32_t n, int maximum) {
+  int32_t acc = maximum ? INT32_MIN : 0;
+  while (n != 0) {
+    size_t vl = __riscv_vsetvl_e32m1(n);
+    vint32m1_t data = __riscv_vle32_v_i32m1(x, vl);
+    vint32m1_t seed = __riscv_vmv_s_x_i32m1(acc, vl);
+    // Re-seed lane zero from the previous chunk. Only actual VL lanes read memory.
+    vint32m1_t reduced = maximum
+        ? __riscv_vredmax_vs_i32m1_i32m1(data, seed, vl)
+        : __riscv_vredsum_vs_i32m1_i32m1(data, seed, vl);
+    acc = __riscv_vmv_x_s_i32m1_i32(reduced);
+    x += vl;
+    n -= vl;
+  }
+  return acc;
+}
+
+static void scan(const uint32_t *x, uint32_t *y, uint32_t n) {
+  uint32_t carry = 0;
+  for (size_t vl; n != 0; x += vl, y += vl, n -= vl) {
+    vl = __riscv_vsetvl_e32m1(n);
+    vuint32m1_t value = __riscv_vle32_v_u32m1(x, vl);
+    vuint32m1_t zero = __riscv_vmv_v_x_u32m1(0, vl);
+    for (size_t shift = 1; shift < vl; shift *= 2) {
+      // The low lanes retain zeros from the destination operand of slideup.
+      vuint32m1_t shifted = __riscv_vslideup_vx_u32m1(zero, value, shift, vl);
+      value = __riscv_vadd_vv_u32m1(value, shifted, vl);
+    }
+    value = __riscv_vadd_vx_u32m1(value, carry, vl);
+    __riscv_vse32_v_u32m1(y, value, vl);
+    vuint32m1_t last = __riscv_vslidedown_vx_u32m1(value, vl - 1, vl);
+    carry = __riscv_vmv_x_s_u32m1_u32(last);
+  }
+}
+```
+
+其中 `vl` 是当前真实取数长度。归约取 lane 0 作为下一个分段的初值，scan 则取最后一个有效 lane 作为 carry。下一节的 runner 用两个 VLEN 跑同一份 ELF。
+
 ## 3. 验证
 
 直接运行 [6.3 的命令](03-rvv-instructions.md#2-编译运行并检查指令)。覆盖 `N=1/3/37/1000` 的 sum/max、两个 argmax 边界和 37 个前缀结果。`rvv.dis` 保存归约和扫描指令，`ttir/` 供核对 combine 与 axis。

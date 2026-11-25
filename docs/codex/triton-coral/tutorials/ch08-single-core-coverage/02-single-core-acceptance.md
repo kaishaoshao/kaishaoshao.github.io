@@ -39,4 +39,22 @@
   --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/g9-single-core"
 ```
 
-确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。
+用实际运行打印的 `Evidence:` 路径作为参数，把下面保存为 `/tmp/coral-check-g9.py`。它逐项列出仍需补的设备用例和能力，再用退出码表达门禁状态。
+
+```python
+import json
+from pathlib import Path
+import sys
+
+report = json.loads(Path(sys.argv[1]).read_text())
+for item in report["coverage"]:
+    if item["status"] != "pass":
+        print(item["coverage"], item["missing_cases"], item["pending"])
+raise SystemExit(report["status"] != "pass")
+```
+
+```bash
+python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
+```
+
+`report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。

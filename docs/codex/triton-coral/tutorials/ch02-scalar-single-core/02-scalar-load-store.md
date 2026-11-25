@@ -106,7 +106,7 @@ store i32 %value, ptr %y, align 1
 
 ## 4. 增量编译与验证
 
-先把 [2.1 的 `empty.py`](01-empty-kernel-pass.md#第二步从一段-triton-python-编译同一个空函数) 复制成 `/tmp/coral-ch02/scalar_copy.py`。增加 `tl` 导入，再把原来的 kernel 和 `source = ...` 换成下面这几行。`target`、`triton.compile()` 和最后两行打印沿用上一节。
+先把 [2.1 的 `empty.py`](01-empty-kernel-pass.md#直接编译-triton-空函数) 复制成 `/tmp/coral-ch02/scalar_copy.py`。增加 `tl` 导入，再把原来的 kernel 和 `source = ...` 换成下面这几行。`target`、`triton.compile()` 和最后两行打印沿用上一节。
 
 ```python
 import triton.language as tl

@@ -110,7 +110,7 @@ triton-coral/
 
 ## 逐阶段教程
 
-第一批逐步推进。**S0-03** 只补正式前端选项；**S1-01a** 先按组件目录构建并测试原生 pass，再接已有 `make_llir()`，通过 `triton.compile()` 验证 RV32 LLVM IR 和 `tt.load` 负例。下一批在同一 pass 增加标量访存与整数加法。 [空 kernel Pass 实现](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)
+第一批逐步推进。**S0-03** 只补正式前端选项；**S1-01a** 按组件目录构建原生 pass 并接入 `make_llir()`，直接用 `triton.compile()` 编译空函数，核对 pass 输出、RV32 LLVM IR 和 `tt.load` 负例。下一批在同一 pass 增加标量访存与整数加法。 [空 kernel Pass 实现](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)
 
 每课先跑一个代表用例，再实现该阶段需要的转换。从 S2 开始按[覆盖表](#单核语法与指令覆盖表)记录各语法组合的进度。能从源码生成的合法 IR 用 lit/FileCheck 核对。非法 IR、ABI 及运行时状态用 verifier 或断言。单核先打通 AOT，S3 加入标准 `kernel[grid](...)`，以后保留 AOT/JIT 两条回归。
 

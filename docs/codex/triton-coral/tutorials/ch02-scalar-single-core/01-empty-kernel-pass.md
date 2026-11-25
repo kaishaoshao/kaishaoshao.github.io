@@ -6,7 +6,7 @@
 
 这是当前第一项实际降低工作。开始前用 [1.3 节](../ch01-skeleton/03-frontend-options.md) 在你正在改的 checkout 生成 5 份 TTIR。在 WSL 尚未补齐选项时先完成 1.3 的两处 Python 修改。
 
-本节改动集中在 `triton-coral/third_party/coral/`。如果已有空的 `TritonCoralToLLVM.h` 和 `TritonCoralToLLVM.cpp`，直接填进去。先做 A 的原生 pass 和绑定，验证通过后再做 B 的 `make_llir()` 接入。`empty_kernel` 的产物用于验收函数转换。`scalar_copy` 在本节是负例，在 2.2 才成为正例。
+本节改动集中在 `triton-coral/third_party/coral/`。如果已有空的 `TritonCoralToLLVM.h` 和 `TritonCoralToLLVM.cpp`，直接填进去。接好 A 的原生 pass、Python 绑定和 B 的 `make_llir()` 后，直接编译 `empty_kernel` 验收函数转换。`scalar_copy` 在本节是负例，在 2.2 才成为正例。
 
 ## 2. 核心代码实现
 
@@ -226,9 +226,7 @@ endif()
 
 ### B. 接入 make_llir
 
-先完成第 4 节的 **A. 验证原生转换**。看到正确的 LLVM 方言后，再回来改 Python。
-
-只替换 `backend/compiler.py` 的 `make_llir`。现有 `add_stages()` 已注册 `llir`。编译阶段通过 pass 得到 LLVM 方言，再由 `llvm.to_module()` 导出 LLVM IR 文本。这一步复用第二步的构建。
+只替换 `backend/compiler.py` 的 `make_llir`。现有 `add_stages()` 已注册 `llir`。编译阶段通过 pass 得到 LLVM 方言，再由 `llvm.to_module()` 导出 LLVM IR 文本。编译好 A 的 C++ 扩展后，改好这里即可用第 4 节的空函数测试。
 
 ```python
   @staticmethod
@@ -256,7 +254,7 @@ endif()
 | Python 能不能把 pass 加到流水线 | `coral.passes.add_to_llvmir(pm)` 进入 nanobind lambda，factory 创建 pass，`pm.addPass` 只登记。实际改写从 `pm.run` 开始。 |
 | 原函数如何迁到 LLVM | `FuncLowering` 检查 public、定义和 void 返回，标准工具转换签名并接管函数体，随后删除旧函数。`ReturnLowering` 把函数体结尾改成 `llvm.return`。 |
 | load 为什么在本节失败 | 合法性属于整份 module。`tt.load` 既属于非法源方言，又没有匹配的改写；即使外层函数可转换，pass 仍失败。 |
-| 两种产物如何区分 | `empty.llvm.mlir` 仍由 MLIR 持有函数和操作，交给 `triton-opt`。`empty.ll` 已由 `llvm.to_module()` 导出，交给 `opt` 或 `llc`。 |
+| 两种产物如何区分 | `pm.run` 后的 `src` 是 LLVM 方言 module。`compiled.asm["llir"]` 是 `llvm.to_module()` 导出的文本，可保存后交给 `opt` 或 `llc`。 |
 
 如果 `createConvertTritonCoralToLLVM` 编译时找不到，先核对生成头与 CMake 的 `DEPENDS`。如果编译通过而 Python 报没有 `coral.passes`，先确认实际加载的 `triton._C.libtriton` 路径，再检查构建产物是否同步到该包。这个故障发生在 pass 运行之前。
 
@@ -273,43 +271,9 @@ mkdir -p /tmp/coral-ch02
 
 如果用的是独立构建目录，按 [1.1 固定工具链](../ch01-skeleton/01-toolchain-discovery.md) 的命令更新扩展。
 
-### 第一步：给 C++ pass 一个空函数
+### 直接编译 Triton 空函数
 
-把这几行存为 `/tmp/coral-ch02/empty.ttir`。这份 TTIR 只用来把 C++ pass 单独跑起来。
-
-```mlir
-module {
-  tt.func public @empty_kernel(%x: !tt.ptr<i32>, %y: !tt.ptr<i32>) {
-    tt.return
-  }
-}
-```
-
-把下面存为 `/tmp/coral-ch02/lower_empty.py`。`parse_mlir_module` 读出刚才的 TTIR，`pm.run` 调用你写的 pass，最后打印改写结果。
-
-```python
-from triton._C.libtriton import coral, ir
-
-context = ir.context()
-ir.load_dialects(context)
-module = ir.parse_mlir_module("/tmp/coral-ch02/empty.ttir", context)
-
-pm = ir.pass_manager(context)
-coral.passes.add_to_llvmir(pm)
-pm.run(module, "coral_empty")
-assert module.verify()
-print(module)
-```
-
-```bash
-.venv/bin/python /tmp/coral-ch02/lower_empty.py
-```
-
-看 `tt.func` 是否变成 `llvm.func`，`!tt.ptr<i32>` 是否变成 `!llvm.ptr`，最后一条是否为 `llvm.return`。这一步通过后接上第 2 节 B 的 `make_llir()`。
-
-### 第二步：从一段 Triton Python 编译同一个空函数
-
-把下面存为 `/tmp/coral-ch02/empty.py`。`ASTSource` 指定两个运行时参数的类型，`triton.compile()` 选择 Coral 后端。`asm` 中的两个字段分别保存 TTIR 和导出的文本 LLVM IR。
+把下面存为 `/tmp/coral-ch02/empty.py`。函数体只有 `pass`。保留两个指针参数可以顺便验证签名转换，2.2 还会沿用这两个参数做拷贝。`triton.compile()` 从这段源码生成 TTIR，再经 Coral 的 `make_llir()` 调用 C++ pass。
 
 ```python
 import triton
@@ -341,4 +305,8 @@ define void @empty_kernel(ptr %0, ptr %1) {
 }
 ```
 
-下一节只改变这个 kernel 的函数体。还没实现访存时，那段代码会报 `failed to legalize operation 'tt.load'`。 [2.2 标量访存](02-scalar-load-store.md)
+如果只想检查空函数返回，2.1 也可以用无参的 `empty_kernel()`，并把 `ASTSource` 的签名设为 `{}`。后续沿用上面的两指针版本测试访存和 ABI。
+
+想看到 C++ pass 刚转换完成的 LLVM 方言，可以在 `make_llir()` 的 `pm.run(...)` 后临时加一行 `print(src)`，再跑同一个 `empty.py`。这时会看到 `llvm.func`、`!llvm.ptr` 和 `llvm.return`。确认后删掉打印。
+
+下一节在这两个指针之间加一次读写。还没实现访存时，那段代码会报 `failed to legalize operation 'tt.load'`。 [2.2 标量访存](02-scalar-load-store.md)

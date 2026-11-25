@@ -22,6 +22,7 @@ def scalar_copy(X, Y):
 在匿名命名空间内、`FuncLowering` 之前加入下面的函数。函数签名转换与访存转换用同一规则。
 
 ```cpp
+// 签名转换和访存 pattern 共用这条约束。
 bool isGlobalI32Pointer(Type type) {
   auto pointer = dyn_cast<tt::PointerType>(type);
   return pointer && pointer.getAddressSpace() == tt::PtrAddrSpace::Global &&
@@ -46,6 +47,7 @@ struct LoadLowering : OpConversionPattern<tt::LoadOp> {
         op.getIsVolatile())
       return rewriter.notifyMatchFailure(op, "unsupported Coral scalar load options");
 
+    // 用转换后的指针读取 i32。地址只保证 1 字节对齐。
     rewriter.replaceOpWithNewOp<LLVM::LoadOp>(
         op, op.getResult().getType(), adaptor.getPtr(), /*alignment=*/1);
     return success();
@@ -63,6 +65,7 @@ struct StoreLowering : OpConversionPattern<tt::StoreOp> {
     if (op.getMask() || op.getCachePolicy() || op.getIgnoreCta())
       return rewriter.notifyMatchFailure(op, "unsupported Coral scalar store options");
 
+    // adaptor 中的值和地址已经重映射，store 接到改写后的 load 结果。
     rewriter.replaceOpWithNewOp<LLVM::StoreOp>(
         op, adaptor.getValue(), adaptor.getPtr(), /*alignment=*/1);
     return success();
@@ -118,6 +121,7 @@ def scalar_copy(X, Y):
     tl.store(Y, value)
 
 
+# 沿用 2.1 的签名，便于单独观察新加入的读写操作。
 source = ASTSource(scalar_copy, {"X": "*i32", "Y": "*i32"})
 ```
 

@@ -22,7 +22,9 @@ from pathlib import Path
 
 result = json.loads(Path("/tmp/coral-ch02/copy-run/readback.json").read_text())
 assert result["core_mask"] == 1 and result["launches"] == 1
+# 2.7 每行按序号、启动数、状态、输入、输出、两侧哨兵、完成字排列。
 _, _, _, x, y, _, _, done = result["rows"][0]
+# 模拟器以无符号数导出内存字，把 -37 转成同样的表示再比较。
 assert x == y == (-37 & 0xffffffff)
 assert done == 1
 print("PASS: core0 copied -37")

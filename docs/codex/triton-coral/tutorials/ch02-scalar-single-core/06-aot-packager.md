@@ -17,8 +17,10 @@ import json
 from pathlib import Path
 import struct
 
+# ELF32 小端格式。先读 ELF 头，再按程序头读取装载范围。
 ELF_HEADER = struct.Struct("<16sHHIIIIIHHHHHH")
 PROGRAM_HEADER = struct.Struct("<8I")
+# 程序头权限 5 对应 RX 的 ITCM，权限 6 对应 RW 的数据区。
 REGIONS = {5: (0x00000000, 0x00002000), 6: (0x00010100, 0x00017000)}
 
 
@@ -55,6 +57,7 @@ def decode_elf(elf):
             raise ValueError(f"invalid segment {i} file or memory size")
         if align > 1 and (align & (align - 1) or (paddr - offset) % align):
             raise ValueError(f"invalid segment {i} alignment")
+        # 拷贝文件里实际存在的字节，用零补足内存中的剩余空间。
         data = elf[offset:offset + filesz] + bytes(memsz - filesz)
         segments.append({"address": paddr, "flags": perms, "filesz": filesz,
                          "memsz": memsz, "data": data})
@@ -63,6 +66,7 @@ def decode_elf(elf):
     for previous, current in zip(segments, segments[1:]):
         if previous["address"] + previous["memsz"] > current["address"]:
             raise ValueError("overlapping PT_LOAD segments")
+    # 入口须按 4 字节对齐，且位于已写入指令字节的可执行段内。
     if entry & 3 or not any(s["flags"] == 5 and
                             s["address"] <= entry < s["address"] + s["filesz"]
                             for s in segments):
@@ -72,6 +76,7 @@ def decode_elf(elf):
 
 def pack(elf_path, output):
     elf = elf_path.read_bytes()
+    # 先完整校验 ELF，再开始写装载镜像和清单。
     entry, segments = decode_elf(elf)
     output.mkdir(parents=True, exist_ok=True)
     manifest = {"format": 1, "abi": 2, "elf_sha256": sha256(elf),

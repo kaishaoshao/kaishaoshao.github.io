@@ -21,6 +21,7 @@ PHDRS {
 }
 SECTIONS {
   .text : {
+    /* 保留 2.4 定义的 _start，链接器用它设置 ELF 入口。 */
     KEEP(*(.text.start))
     *(.text .text.*)
     FILL(0x13000000)
@@ -31,6 +32,7 @@ SECTIONS {
     *(.data .data.* .sdata .sdata.*)
     . = ALIGN(4);
   } > DATA :data
+  /* BSS 占用目标内存，打包时按加载段的内存大小补零。 */
   .bss (NOLOAD) : {
     *(.bss .bss.* .sbss .sbss.*) *(COMMON)
     . = ALIGN(4);
@@ -82,6 +84,7 @@ def _sdk_tool(name):
 ```python
   def hash(self) -> str:
     digest = hashlib.sha256(repr((self.target, _CORAL_TARGET, _CORAL_FLAGS, _aot_opt())).encode())
+    # 入口、ABI 头文件或链接脚本有改动时，生成新的 ELF 缓存键。
     for name in _RUNTIME_FILES:
       digest.update(name.encode())
       digest.update(hashlib.sha256((_RUNTIME / name).read_bytes()).digest())
@@ -114,10 +117,12 @@ def _sdk_tool(name):
       start = work / "start.o"
       entry = work / "entry.o"
       elf = work / "kernel.elf"
+      # kernel、启动代码和 ABI 包装层使用同一套 RV32 目标参数。
       run(clang, *target, _aot_opt(), "-c", str(llir), "-o", str(kernel))
       run(clang, *target, "-c", str(_RUNTIME / "start.S"), "-o", str(start))
       run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
           "-c", str(_RUNTIME / "entry.c"), "-o", str(entry))
+      # 将 wrapper 中的 coral_kernel 引用绑定到实际的 Triton 符号。
       run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
           f"--defsym=coral_kernel={name}", "-T", str(_RUNTIME / "link.ld"), str(start), str(entry), str(kernel),
           "-o", str(elf))

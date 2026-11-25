@@ -23,6 +23,7 @@ cp ../coralnpu/experiments/multicore/device/task_abi.h third_party/coral/backend
 .globl _start
 .type _start,@function
 _start:
+  /* 栈顶为 0x18000，ABI 帧地址 0x10000 放入第一个参数寄存器 a0。 */
   lui sp, 0x18
   lui a0, 0x10
   call kernel_entry
@@ -41,6 +42,7 @@ _start:
 #include <stdint.h>
 #include "task_abi.h"
 
+// 核对设备编译器看到的尺寸和偏移，保证与宿主打包的 ABI 帧一致。
 _Static_assert(sizeof(uintptr_t) == 4, "RV32 only");
 _Static_assert(sizeof(NcKernelArgs) == 68, "unexpected v2 frame size");
 _Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected v2 bindings");
@@ -52,9 +54,11 @@ void kernel_entry(const NcKernelArgs *args) {
   if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
     return;
 
+  // 帧中的两项是 RV32 设备地址，按 C ABI 传给生成的 kernel。
   coral_kernel((int32_t *)(uintptr_t)args->bindings[0],
                (int32_t *)(uintptr_t)args->bindings[1]);
 
+  // 确保 kernel 的内存写入排在完成字写入之前。
   __asm__ volatile("fence rw,rw" ::: "memory");
   *(volatile uint32_t *)(uintptr_t)args->done = 1;
 }
@@ -65,6 +69,7 @@ void kernel_entry(const NcKernelArgs *args) {
 在 `TritonCoralToLLVM.cpp` 的 `FuncLowering::matchAndRewrite()` 中，把下面这段插在已存在的 public/void 检查后面。它依赖 2.2 的 `isGlobalI32Pointer()`。固定签名可以避免错把只接受其他类型或参数数量的 LLVM 符号交给 C 入口。
 
 ```cpp
+    // LLVM 函数签名需要与设备端 wrapper 的两个指针参数一致。
     ArrayRef<Type> inputs = op.getFunctionType().getInputs();
     if (inputs.size() != 2 || !isGlobalI32Pointer(inputs[0]) ||
         !isGlobalI32Pointer(inputs[1]))

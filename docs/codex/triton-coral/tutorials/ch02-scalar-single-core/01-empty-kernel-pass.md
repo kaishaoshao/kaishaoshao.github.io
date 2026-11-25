@@ -33,6 +33,7 @@ include "mlir/Pass/PassBase.td"
 def ConvertTritonCoralToLLVM
     : Pass<"convert-triton-coral-to-llvm", "mlir::ModuleOp"> {
   let summary = "Convert scalar Coral TTIR to the LLVM dialect";
+  // 声明本 pass 需要的 LLVM 方言，PassManager 会在运行前加载它。
   let dependentDialects = ["mlir::LLVM::LLVMDialect"];
 }
 ```
@@ -47,6 +48,7 @@ def ConvertTritonCoralToLLVM
 
 namespace mlir::triton::coral {
 
+// 公开 TableGen 生成的 factory 声明，供 Python 绑定调用。
 #define GEN_PASS_DECL
 #include "TritonCoralToLLVM/Passes.h.inc"
 
@@ -84,6 +86,7 @@ add_public_tablegen_target(TritonCoralConversionPassIncGen)
 
 namespace mlir::triton::coral {
 
+// 引入生成的 pass 基类，下面的实现负责实际改写。
 #define GEN_PASS_DEF_CONVERTTRITONCORALTOLLVM
 #include "TritonCoralToLLVM/Passes.h.inc"
 
@@ -105,6 +108,7 @@ struct FuncLowering : OpConversionPattern<tt::FuncOp> {
       return rewriter.notifyMatchFailure(op, "expected a public void kernel");
 
     const auto &converter = *getTypeConverter<LLVMTypeConverter>();
+    // 复用 FuncToLLVM 改写参数类型，并将原函数体移到新函数。
     auto function = convertFuncOpToLLVMFuncOp(op, rewriter, converter);
     if (failed(function))
       return failure();
@@ -137,6 +141,7 @@ struct ConvertTritonCoralToLLVM
     // MLIR 类型转换和后续 LLVM 导出采用同一 RV32 布局。
     options.dataLayout = llvm::DataLayout(coralDataLayout);
     LLVMTypeConverter converter(&context, options);
+    // 本节接受全局 i32 指针，降低后由 LLVM 的 opaque ptr 表示地址。
     converter.addConversion([](tt::PointerType type) -> std::optional<Type> {
       if (type.getAddressSpace() != tt::PtrAddrSpace::Global ||
           !type.getPointeeType().isInteger(32))
@@ -146,6 +151,7 @@ struct ConvertTritonCoralToLLVM
 
     LLVMConversionTarget target(context);
     target.addLegalOp<ModuleOp>();
+    // 留在 module 中的 TTIR 操作仍然非法，便于发现尚缺的 pattern。
     target.addIllegalDialect<tt::TritonDialect>();
     RewritePatternSet patterns(&context);
     patterns.add<FuncLowering, ReturnLowering>(converter, &context);
@@ -233,9 +239,11 @@ endif()
   def make_llir(src, metadata, options):
     pm = ir.pass_manager(src.context)
     pm.enable_debug()
+    # binding 将 C++ pass 加入流水线，pm.run 执行改写。
     coral.passes.add_to_llvmir(pm)
     pm.run(src, "coral_make_llir")
 
+    # 将改写后的 LLVM 方言导出成 llc 可读取的文本。
     context = llvm.context()
     return str(llvm.to_module(src, context))
 ```
@@ -288,11 +296,13 @@ def empty_kernel(X, Y):
     pass
 
 
+# 先只验收两个指针的函数签名和 void 返回，编译时提供参数类型。
 source = ASTSource(empty_kernel, {"X": "*i32", "Y": "*i32"})
 target = GPUTarget("coral", "coral-rv32", 1)
 compiled = triton.compile(source, target=target)
 print(compiled.asm["ttir"])
 print(compiled.asm["llir"])
+# 用 kernel 名保存文本 LLVM IR，下一步把这个文件交给 llc。
 Path(f"/tmp/coral-ch02/{compiled.metadata.name}.ll").write_text(compiled.asm["llir"])
 ```
 
@@ -328,6 +338,7 @@ cat /tmp/coral-ch02/empty_kernel.s
 再把 `-filetype=asm` 改成 `-filetype=obj`，让 LLVM 写出已经编码的目标文件。`-M no-aliases` 让反汇编器显示实际指令。
 
 ```bash
+# 直接生成可重定位目标文件，再查看 ret 对应的机器码。
 ../coralnpu-compiler/out/llvm-zvt/install/bin/llc \
   -mattr=+m,+f -target-abi=ilp32 -filetype=obj \
   /tmp/coral-ch02/empty_kernel.ll -o /tmp/coral-ch02/empty_kernel.o

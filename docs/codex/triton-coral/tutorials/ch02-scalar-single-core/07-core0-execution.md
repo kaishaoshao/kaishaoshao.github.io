@@ -20,6 +20,7 @@
 extern void scalar_copy(int32_t *x, int32_t *y);
 
 int32_t input = -37;
+// 先放一个不同于输入的值，方便判断 kernel 是否真的写入了输出。
 int32_t output = 1;
 
 int main(void) {
@@ -107,6 +108,7 @@ def emit_case(case, compiled, output):
     manifests = {}
     for seq, step in enumerate(case["steps"], 1):
         stem = "copy" if step["kernel"] == "scalar_copy" else STEMS[step["constants"]["DELTA"]]
+        # 同一个 kernel 特化只打包一次，每次调用单独生成参数帧。
         if stem not in manifests:
             image = output / stem
             manifest = pack(compiled / f"{stem}.elf", image)
@@ -115,6 +117,7 @@ def emit_case(case, compiled, output):
             for i, segment in enumerate(manifest["segments"]):
                 data = (image / segment["image"]).read_bytes()
                 assert sha256(data) == segment["sha256"]
+                # 转成小端 32 位字，供控制固件通过 MMIO 逐字装载。
                 words = struct.unpack(f"<{len(data) // 4}I", data)
                 symbol = f"{stem}_s{i}"
                 lines.append(f"static const uint32_t {symbol}[] = "
@@ -123,8 +126,10 @@ def emit_case(case, compiled, output):
             lines.append(f"static const Segment {stem}_segments[] = "
                          "{" + ", ".join(segments) + "};")
 
+        # X 和 Y 是设备地址。DELTA 已在编译期特化，标量参数列表为空。
         frame = bytearray(pack_frame(2, [X, Y], [], program_id=[0, 0, 0],
                                      grid=step["grid"], core_id=0, done=DONE))
+        # 负例在这里写入错误版本，验证控制固件会在启动前拒绝它。
         struct.pack_into("<I", frame, 0, case.get("abi_version", 2) & 0xffffffff)
         input_value = step["buffers"]["X"]["values"][0]
         initial_output = step["buffers"]["Y"]["values"][0]
@@ -190,6 +195,7 @@ static uint32_t run_job(const Job *job, uint32_t before) {
   const uint32_t csr = coral_address(0, CLUSTER_CSR_ADDRESS);
   write32(X_ADDRESS, job->input);
   write32(Y_ADDRESS, job->initial_output);
+  // 记录输出两侧的哨兵值，并在每次调用前清零完成字。
   write32(Y_ADDRESS - 4, 0xa5a5a5a5u);
   write32(Y_ADDRESS + 4, 0x5a5a5a5au);
   write32(DONE_ADDRESS, 0);
@@ -206,6 +212,7 @@ static uint32_t run_job(const Job *job, uint32_t before) {
     const Segment *segment = &job->segments[i];
     for (uint32_t j = 0; j < segment->words; ++j)
       write32(coral_address(0, segment->address + 4 * j), segment->data[j]);
+    // 从 core0 的目标内存读回，确认镜像的每个字都已写入。
     for (uint32_t j = 0; j < segment->words; ++j)
       if (read32(coral_address(0, segment->address + 4 * j)) != segment->data[j])
         die_finish(DIE_BAD_RESULT);
@@ -214,6 +221,7 @@ static uint32_t run_job(const Job *job, uint32_t before) {
   for (uint32_t i = 0; i < sizeof(job->frame) / sizeof(job->frame[0]); ++i)
     write32(coral_address(0, NC_ARGS_ADDRESS + 4 * i), job->frame[i]);
 
+  // 掩码的 bit 0 对应物理 core0。
   coral_start_mask(1);
   uint32_t error = coral_wait_mask(1, 100000);
   if (error) {
@@ -235,6 +243,7 @@ void control_main(void) {
     const uint32_t launches = read32(SYSTEM_BASE + SYS_LAUNCHES);
     if (launches != before + (status == 0))
       die_finish(DIE_BAD_RESULT);
+    // 每次调用占用固定的 8 个字，测试台按此顺序导出。
     const uint32_t row[] = {i + 1, launches, status, read32(X_ADDRESS),
                             read32(Y_ADDRESS), read32(Y_ADDRESS - 4),
                             read32(Y_ADDRESS + 4), read32(DONE_ADDRESS)};
@@ -279,6 +288,7 @@ void control_main(void) {
         std::cout << '[';
         for (unsigned j = 0; j < 8; ++j) {
           if (j) std::cout << ',';
+          // 从控制固件写入的共享 SRAM 结果区取值。
           std::cout << tb.InspectWord(0x1000 + 32 * i + 4 * j);
         }
         std::cout << ']';

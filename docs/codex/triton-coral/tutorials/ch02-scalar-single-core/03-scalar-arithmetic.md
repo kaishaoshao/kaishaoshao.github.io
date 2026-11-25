@@ -26,6 +26,7 @@
 在 `runOnOperation()` 取得 `module` 后、构造 `LowerToLLVMOptions` 前插入下面的范围检查。标准转换库还认识减法、浮点和额外类型，本节只开放标量 i32 常量和无溢出承诺的加法。
 
 ```cpp
+    // 先约束本节开放的 Arith 子集，再交给标准转换库。
     WalkResult arithmetic = module.walk([](Operation *op) {
       if (op->getName().getDialectNamespace() !=
           arith::ArithDialect::getDialectNamespace())
@@ -34,6 +35,7 @@
         if (constant.getType().isInteger(32))
           return WalkResult::advance();
       }
+      // 普通 i32 加法保留回绕语义，检查原操作的溢出标志。
       if (auto add = dyn_cast<arith::AddIOp>(op)) {
         if (add.getType().isInteger(32) &&
             add.getOverflowFlags() == arith::IntegerOverflowFlags::none)
@@ -52,6 +54,7 @@
 
 ```cpp
     target.addIllegalDialect<arith::ArithDialect>();
+    // 注册已有 Arith pattern，将通过检查的常量和加法改写为 LLVM 操作。
     arith::populateArithToLLVMConversionPatterns(converter, patterns);
 ```
 
@@ -77,6 +80,7 @@ def scalar_add(X, Y, DELTA: tl.constexpr):
 source = ASTSource(
     scalar_add,
     {"X": "*i32", "Y": "*i32", "DELTA": "constexpr"},
+    # DELTA 参与编译期特化，设备入口只需要传 X 和 Y。
     constexprs={"DELTA": 7},
 )
 ```

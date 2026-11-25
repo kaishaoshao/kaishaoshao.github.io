@@ -12,21 +12,37 @@
 | `S1.reload` | `copy(19), add(-29, 7), copy(43) → 19, -22, 43` | 同一进程相同入口地址换镜像，完成字按次刷新 |
 | `S1.bad-abi` | 帧版本 `0xffffffff` | `NC_ABI_VERSION`，启动次数为零，输出保留初始值 |
 
-## 2. 看宿主如何验收
+## 2. 把刚才那次拷贝写成三个断言
 
-[check_device.py](../../examples/ch02/check_device.py) 直接将 `readback.json` 的每一行与独立真值比对。断言检查启动次数、结果、保护字、完成字、镜像哈希和参数帧。设备读回的 `4294967259` 以 i32 解码为 `-37`。测试通过后才写 `summary.json`。
+用 2.7 留下的 `readback.json`。把下面存为 `/tmp/coral-ch02/read_copy.py`，先检查一行结果。
 
-如果启动次数正确但 Y 值不对，先翻该用例下的 `readback.json`、`frame-1.bin` 和装载清单。换镜像时数值与哈希都要对。
+```python
+import json
+from pathlib import Path
+
+result = json.loads(Path("/tmp/coral-ch02/copy-run/readback.json").read_text())
+assert result["core_mask"] == 1 and result["launches"] == 1
+_, _, _, x, y, _, _, done = result["rows"][0]
+assert x == y == (-37 & 0xffffffff)
+assert done == 1
+print("PASS: core0 copied -37")
+```
+
+```bash
+.venv/bin/python /tmp/coral-ch02/read_copy.py
+```
+
+第一条确定只有 core0 启动一次，第二条比较输入和输出的 32 位值，第三条确认本次调用发布了完成。
 
 ## 3. 跑完整回归
 
-沿用 [2.7 构建的模拟器](07-core0-execution.md#5-构建模拟器与运行用例)。在 Triton 根目录运行下面一条命令，[测试入口](../../examples/ch02/check.py) 会分别编译并运行 O2 和 O0。
+上一节只跑一次拷贝。现在再加入两个加法特化、回绕、换镜像和坏 ABI。 [check_device.py](../../examples/ch02/check_device.py) 还会逐行对照保护字、参数帧和镜像哈希。
 
 ```bash
 .venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py report
 ```
 
-预期打印 `PASS ch02 report`。打开脚本打印目录里的 `O2/summary.json` 和 `O0/summary.json`，每份有五个用例。
+回归会分别用 O2 和 O0 生成 ELF 并执行。脚本打印产物目录，里面的 `O2/summary.json` 和 `O0/summary.json` 各有五个用例。遇到错误时，先打开对应 `runs/` 下的 `readback.json`。
 
 ## 4. 通过标准
 

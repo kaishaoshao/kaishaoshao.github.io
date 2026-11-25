@@ -65,15 +65,29 @@
 
 ## 3. 从 Triton 源码编译并保存产物
 
-在 Triton 根目录执行。[测试入口](../../examples/ch02/check.py) 会重跑空 kernel 和拷贝，并分别编译 `DELTA=7、-5、1` 三个特化。
+把 `/tmp/coral-ch02/scalar_copy.py` 复制成 `/tmp/coral-ch02/scalar_add.py`。这一次给同样的拷贝加上 `DELTA`。把 kernel 和 `source` 换成下面这段，保留 `target` 和打印部分。
+
+```python
+@triton.jit
+def scalar_add(X, Y, DELTA: tl.constexpr):
+    value = tl.load(X)
+    tl.store(Y, value + DELTA)
+
+
+source = ASTSource(
+    scalar_add,
+    {"X": "*i32", "Y": "*i32", "DELTA": "constexpr"},
+    constexprs={"DELTA": 7},
+)
+```
 
 ```bash
 ./scripts/build-coral.sh
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py add
+TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/scalar_add.py
 ```
 
 ## 4. 通过标准
 
-预期打印 `PASS ch02 add`。在脚本打印的目录里查看 `add7.ll`、`add_neg5.ll` 和 `add1.ll`。每份 IR 都应使用两个指针参数，并含对应的普通 `add i32`，保留加法回绕。`scalar_sub.log` 应保存减法不在本节开放范围内的诊断。
+LLVM IR 在 `load` 和 `store` 之间应该多出一条 `add i32 %value, 7`。函数参数仍只有两个指针。现在只把 `constexprs={"DELTA": 7}` 改成 `constexprs={"DELTA": -5}`，直接重跑 Python。看加法常量是否变成 `-5`，确认编译确实取到了这一次传入的值。
 
-加法结果和 INT32_MAX 回绕留到 [2.8 的 core0 报告](08-scalar-report.md) 读回。下一节 [2.4](04-runtime-wrapper.md) 先检查设备入口的参数绑定。
+数值和整数回绕留到 core0 读回时验证。下一节先给生成的两指针函数准备启动入口。 [2.4 运行时入口](04-runtime-wrapper.md)

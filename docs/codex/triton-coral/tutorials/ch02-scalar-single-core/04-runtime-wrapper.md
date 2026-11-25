@@ -85,13 +85,28 @@ void kernel_entry(const NcKernelArgs *args) {
 
 ## 3. 编译入口对象并检查 ABI
 
-在 Triton 根目录执行。[测试入口](../../examples/ch02/check.py) 用锁定的 SDK 编译 `start.S` 和 `entry.c`，再检查两个对象的符号和指令。当前若刚改过第 2 节 C 的 C++ 签名检查，先运行 `./scripts/build-coral.sh`。
+先单独编译 `entry.c`。这条命令只生成一个 RV32 对象，`-c` 让 clang 到此为止。
 
 ```bash
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py wrapper
+../coralnpu-compiler/out/llvm-zvt/install/bin/clang \
+  --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 -mno-relax \
+  -O2 -ffreestanding -c third_party/coral/backend/runtime/entry.c \
+  -o /tmp/coral-ch02/entry.o
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-nm -u /tmp/coral-ch02/entry.o
 ```
 
-预期打印 `PASS ch02 wrapper`。查看输出目录里的 `wrapper.dis`。
+预期看到 `U coral_kernel`。这表示包装函数已经编译完，仍需要链接器告诉它真正该调用哪个 kernel。用 `llvm-objdump -dr` 查看 `entry.o`，可以跟踪两次参数读取、调用、`fence` 和完成字写入。
+
+再编译启动汇编。
+
+```bash
+../coralnpu-compiler/out/llvm-zvt/install/bin/clang \
+  --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 -mno-relax \
+  -c third_party/coral/backend/runtime/start.S -o /tmp/coral-ch02/start.o
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-nm -u /tmp/coral-ch02/start.o
+```
+
+预期看到 `U kernel_entry`。如果刚改了第 2 节 C 的 C++ 签名检查，运行 `./scripts/build-coral.sh` 更新扩展。设备 C 和汇编对象使用上面的 clang 命令独立编译。
 
 ## 4. 通过标准
 

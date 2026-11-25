@@ -140,19 +140,30 @@ def _sdk_tool(name):
 
 ## 4. 在仓库根目录执行
 
-本节的编译驱动用锁定的 SDK 编译和链接 RV32 程序。直接用新 Python 进程运行 [测试入口](../../examples/ch02/check.py)。
+回到 2.2 的 `/tmp/coral-ch02/scalar_copy.py`。在末尾加下面几行，直接保存同一次编译返回的 ELF。
 
-```bash
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py elf
+```python
+from pathlib import Path
+
+elf = compiled.asm["elf"]
+assert elf.startswith(b"\x7fELF")
+Path("/tmp/coral-ch02/copy.elf").write_bytes(elf)
 ```
 
-预期打印 `PASS ch02 elf`。脚本保存 `copy.readelf` 和 `add7.dis`，并验证 `coral_kernel` 与 `scalar_copy` 的地址相同。
+```bash
+CORAL_LLVM_ROOT=../coralnpu-compiler/out/llvm-zvt/install \
+  TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/scalar_copy.py
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-readelf -h -l /tmp/coral-ch02/copy.elf
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-nm -n /tmp/coral-ch02/copy.elf
+```
+
+先看 ELF 头的 `ELF32`、`RISC-V` 和 `EXEC`，再看 `LOAD`。最后比较 `coral_kernel` 和 `scalar_copy` 的地址。两个地址相同，就确认了 2.4 留下的调用符号已绑定到刚编译的函数。
 
 ## 5. 通过标准
 
 - 头是 `ELF32`、小端、`RISC-V`、`EXEC`。入口是 `0x0` 并与 `_start` 一致。`ilp32` 使用软浮点调用 ABI，`rv32imf` 表示允许的指令集。两者各自独立。
 - 代码 `PT_LOAD` 为 `R E`，位于 `0x00000000–0x00002000`。有静态数据时，`RW` 段位于 `0x00010100–0x00017000`。本章的标量 copy 通常只有 RX 加载段。
-- `_start`、`kernel_entry`、`scalar_copy` 在同一文件里。没有动态链接、未定义符号或保留重定位。`add7.elf` 能看到加常量的指令。
+- `_start`、`kernel_entry`、`scalar_copy` 在同一文件里。没有动态链接、未定义符号或保留重定位。2.8 回归生成 `add7.elf` 后，还可以用 `llvm-objdump -d` 查看加常量的指令。
 - LLD 若报告 undefined symbol，核对 `kernel.o` 的实际符号名与 `--defsym` 右侧的名字。通过后继续 [2.6 AOT 镜像](06-aot-packager.md)。
 
-如出现 `not ELF32 little endian`，先检查 Python 实际加载的是哪一份 Coral backend，再确认 `make_elf()` 已替换。本节测试每次使用独立缓存。
+如果 ELF 魔数断言失败，先检查 Python 实际加载的是哪一份 Coral backend，再确认 `make_elf()` 已替换。上面的 `TRITON_ALWAYS_COMPILE=1` 会强制重编。

@@ -114,14 +114,24 @@ if __name__ == "__main__":
 
 ## 3. 打包实际产物并验证拒绝路径
 
-在 Triton 根目录运行 [测试入口](../../examples/ch02/check.py)。它重新编译 `scalar_copy`，执行本节的打包器，然后用截断、越界和重叠等负例检查解析。
+直接用 2.5 保存的 `copy.elf`。这一步只是把已链接的程序拆成装载器可写入的段。
 
 ```bash
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py pack
+.venv/bin/python third_party/coral/tools/pack_aot.py \
+  /tmp/coral-ch02/copy.elf /tmp/coral-ch02/packed
+cat /tmp/coral-ch02/packed/manifest.json
 ```
 
-预期打印 `PASS ch02 pack`。保存的 `packed/manifest.json` 与 `segment-0.bin` 对应本次编译的 `copy.elf`。完整的负例和 BSS 断言可以直接读 [check_pack.py](../../examples/ch02/check_pack.py)。
+把清单的 `entry`、`address` 和 `memsz` 和上一节 `llvm-readelf -l` 的输出对照。`segment-0.bin` 就是从 ELF 里取出来的第一个加载段。可以用一个最短的负例确认打包器会拒绝截断输入。
+
+```bash
+head -c 16 /tmp/coral-ch02/copy.elf > /tmp/coral-ch02/truncated.elf
+.venv/bin/python third_party/coral/tools/pack_aot.py \
+  /tmp/coral-ch02/truncated.elf /tmp/coral-ch02/rejected
+```
+
+第二条应报 `AOT pack error: truncated ELF header`。段重叠和 BSS 补零等自动断言放在 [check_pack.py](../../examples/ch02/check_pack.py)。
 
 ## 4. 通过标准
 
-`manifest.json` 的 `elf_sha256` 对应本课输入，`segments[].sha256` 对应装载镜像文件，`entry` 是局部入口地址。篡改 ELF 的负例全部被拒绝，RW 测试段最后 12 字节为零。接着进入 [2.7 core0 执行](07-core0-execution.md)。
+`manifest.json` 的 `elf_sha256` 对应本课输入，`segments[].sha256` 对应装载镜像文件，`entry` 是局部入口地址。手工跑的截断负例应被拒绝。自动回归另检查段边界和重叠，并确认 RW 测试段最后 12 字节为零。接着进入 [2.7 core0 执行](07-core0-execution.md)。

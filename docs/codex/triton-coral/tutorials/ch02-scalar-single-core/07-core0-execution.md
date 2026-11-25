@@ -2,7 +2,7 @@
 
 ## 1. 这节课做什么
 
-让 PicoRV32 控制核加载 2.6 校验过的段、写 ABI v2 参数帧并启动 Coral core0。仿真宿主从共享 SRAM 读回实际输出、完成字和调用记录。先跑 `S1.copy`，再在同一模拟器进程里跑 `S1.reload` 的三次调用。这节对应 `S1-05`。
+让 PicoRV32 控制核加载 2.6 校验过的段、写 ABI v2 参数帧并启动 Coral core0。仿真宿主从共享 SRAM 读回实际输出、完成字和调用记录。本节只跑 `S1.copy`。下一节再跑 `S1.reload` 的三次调用。这节对应 `S1-05`。
 
 | 仓库 | 文件 | 职责 |
 |---|---|---|
@@ -230,19 +230,51 @@ void control_main(void) {
 
 ## 5. 构建模拟器与运行用例
 
-写完固件和 testbench 后，从 Triton 仓库根目录构建一次模拟器。
+先只跑一次 `scalar_copy`。这里用的是 2.5 生成的 `/tmp/coral-ch02/copy.elf`。在 Triton 根目录完成下面三步。
+
+### 第一步：给这次拷贝生成镜像和参数帧
 
 ```bash
-python3 ../coralnpu/experiments/multicore/tools/ncoral.py build-sim --jobs 4
+PYTHONPATH=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples \
+  .venv/bin/python third_party/coral/tools/build_scalar_boot.py \
+  S1.copy /tmp/coral-ch02 /tmp/coral-ch02/copy-run
+cat /tmp/coral-ch02/copy-run/jobs.json
 ```
 
-运行 [测试入口](../../examples/ch02/check.py)。默认使用同级芯片仓库编译出的 `smoke_die`，已有支持 `--scalar-jobs` 的模拟器可以用 `--sim /实际路径` 指定。
+`count` 应为 `1`，目录里会出现 `frame-1.bin` 和放入控制固件的 `scalar_jobs.h`。
+
+### 第二步：生成控制核的启动镜像
 
 ```bash
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py core0
+../coralnpu-compiler/out/llvm-zvt/install/bin/clang \
+  --target=riscv32-unknown-elf -march=rv32im -mabi=ilp32 -mno-relax \
+  -O2 -ffreestanding -fno-stack-protector -nostdlib \
+  -ffunction-sections -fdata-sections \
+  --ld-path=../coralnpu-compiler/out/llvm-zvt/install/bin/ld.lld \
+  -Wl,--gc-sections,--no-undefined,-T,../coralnpu/experiments/multicore/die/firmware/link.ld \
+  -I../coralnpu/experiments/multicore/die/firmware -I/tmp/coral-ch02/copy-run \
+  ../coralnpu/experiments/multicore/die/firmware/start.S \
+  ../coralnpu/experiments/multicore/die/firmware/runtime.c \
+  ../coralnpu/experiments/multicore/die/firmware/triton_scalar.c \
+  -o /tmp/coral-ch02/copy-run/controller.elf
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-objcopy -O binary \
+  /tmp/coral-ch02/copy-run/controller.elf /tmp/coral-ch02/copy-run/controller.bin
 ```
 
-预期先看到 `S1.copy PASS [-37]`，再看到 `S1.reload PASS [19, -22, 43]`。脚本保存 `runs/` 下的控制镜像、装载清单、参数帧及原始回读。
+这里生成的 `controller.bin` 由 PicoRV32 执行。它随后按参数帧启动 Coral core0 上的 `scalar_copy`。
+
+### 第三步：只运行一次并读回
+
+如果刚改了 testbench，先运行一次 `python3 ../coralnpu/experiments/multicore/tools/ncoral.py build-sim --jobs 4`。然后启动模拟器。已经构建 VME 版本时，可以换成支持同样参数的可执行文件。
+
+```bash
+../coralnpu/bazel-bin/experiments/multicore/smoke_die \
+  --boot /tmp/coral-ch02/copy-run/controller.bin --scalar-jobs 1 \
+  --max-cycles 2000000 > /tmp/coral-ch02/copy-run/readback.json
+cat /tmp/coral-ch02/copy-run/readback.json
+```
+
+先只看 `launches: 1` 和结果行里的 X、Y、done。它们应分别对应 `-37`、`-37`、`1`。`S1.reload` 的三次调用留到下一节一起跑。
 
 ## 6. 通过标准
 

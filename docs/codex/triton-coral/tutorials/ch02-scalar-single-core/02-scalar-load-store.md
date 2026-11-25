@@ -106,23 +106,33 @@ store i32 %value, ptr %y, align 1
 
 ## 4. 增量编译与验证
 
-在 Triton 根目录执行。[测试入口](../../examples/ch02/check.py) 直接从 `scalar_copy` 源码生成 IR，同时回归上一节的空 kernel。
+先把 [2.1 的 `empty.py`](01-empty-kernel-pass.md#第二步从一段-triton-python-编译同一个空函数) 复制成 `/tmp/coral-ch02/scalar_copy.py`。增加 `tl` 导入，再把原来的 kernel 和 `source = ...` 换成下面这几行。`target`、`triton.compile()` 和最后两行打印沿用上一节。
+
+```python
+import triton.language as tl
+
+
+@triton.jit
+def scalar_copy(X, Y):
+    value = tl.load(X)
+    tl.store(Y, value)
+
+
+source = ASTSource(scalar_copy, {"X": "*i32", "Y": "*i32"})
+```
+
+改好 2.2 的 C++ pattern 后，在 Triton 根目录运行。
 
 ```bash
 ./scripts/build-coral.sh
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py copy
+TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/scalar_copy.py
 ```
 
-预期打印 `PASS ch02 copy`。打开脚本打印目录里的 `copy.ll`，应该能看到从 `X` 读出一个 `i32`，再把同一个值写到 `Y`。SSA 编号可能不同。
+先在 TTIR 找到 `tt.load` 和 `tt.store`。再在 LLVM IR 找到下面这两行。输入 **X** 读出的同一个 `%value` 被写到了输出 **Y**。具体 SSA 名字可能不同。
 
 ```llvm
-define void @scalar_copy(ptr %0, ptr %1) {
-  %3 = load i32, ptr %0, align 1
-  store i32 %3, ptr %1, align 1
-  ret void
-}
+%value = load i32, ptr %0, align 1
+store i32 %value, ptr %1, align 1
 ```
 
-`copy.llvm.mlir` 对应 LLVM 方言。两个带运行时 mask 的负例分别检查 `tt.load` 和 `tt.store` 的诊断，可以在 `masked_load.log` 和 `masked_store.log` 查看失败位置。这两个负例使用三个参数，在 [2.4 的二指针入口约束](04-runtime-wrapper.md) 加入前运行。
-
-如果当前的正例仍报 `tt.load` 未合法化，先检查 `LoadLowering` 和 `StoreLowering` 是否都已注册，再确认 Python 用的是刚构建的扩展。通过后进入 [2.3 标量算术](03-scalar-arithmetic.md)。
+若仍报 `tt.load` 未合法化，核对 `LoadLowering` 的注册与已构建的扩展。通过后把 `scalar_copy.py` 留下来，2.5 会给这份代码加上保存 ELF 的几行。 [2.3 标量算术](03-scalar-arithmetic.md)

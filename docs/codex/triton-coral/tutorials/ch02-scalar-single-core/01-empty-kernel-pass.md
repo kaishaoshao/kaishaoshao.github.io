@@ -262,25 +262,83 @@ endif()
 
 ## 4. 测试与验证代码
 
-下面的命令都在 `triton-coral` 根目录运行。`check.py` 自动使用旁边的 Coral LLVM SDK，为每次测试创建独立的缓存与输出目录。换到其他机器时改用该机器上的 [测试入口](../../examples/ch02/check.py) 路径。SDK 独立安装时，可以追加 `--sdk /实际安装路径`。自定义 C++ 构建目录时，沿用 [1.1 的增量构建步骤](../ch01-skeleton/01-toolchain-discovery.md) 更新扩展后再运行测试。
+这章沿着同一个两指针 kernel 往下走。2.1 只看返回，2.2 加一读一写，2.3 再加一个常量。每次先看 IR 多了哪一条指令，后面才链接和启动 core0。
 
-### A. 验证原生转换
-
-写完第 2 节 A 的 C++ 转换和绑定后，先编译扩展，再单独跑 pass。
+在 WSL 的 `triton-coral` 根目录执行。修改了 C++ 后先增量编译，后面只改测试 Python 时直接重跑。
 
 ```bash
 ./scripts/build-coral.sh
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py pass
+mkdir -p /tmp/coral-ch02
 ```
 
-预期打印 `PASS ch02 pass`。打开脚本打印目录里的 `empty.llvm.mlir`，确认 `llvm.func @empty_kernel` 有两个 `!llvm.ptr` 参数，函数体只有 `llvm.return`。
+如果用的是独立构建目录，按 [1.1 固定工具链](../ch01-skeleton/01-toolchain-discovery.md) 的命令更新扩展。
 
-### B. 验证 Triton 编译入口
+### 第一步：给 C++ pass 一个空函数
 
-接好 `make_llir()` 后直接运行。只改 Python 时无需重建扩展。
+把这几行存为 `/tmp/coral-ch02/empty.ttir`。这份 TTIR 只用来把 C++ pass 单独跑起来。
+
+```mlir
+module {
+  tt.func public @empty_kernel(%x: !tt.ptr<i32>, %y: !tt.ptr<i32>) {
+    tt.return
+  }
+}
+```
+
+把下面存为 `/tmp/coral-ch02/lower_empty.py`。`parse_mlir_module` 读出刚才的 TTIR，`pm.run` 调用你写的 pass，最后打印改写结果。
+
+```python
+from triton._C.libtriton import coral, ir
+
+context = ir.context()
+ir.load_dialects(context)
+module = ir.parse_mlir_module("/tmp/coral-ch02/empty.ttir", context)
+
+pm = ir.pass_manager(context)
+coral.passes.add_to_llvmir(pm)
+pm.run(module, "coral_empty")
+assert module.verify()
+print(module)
+```
 
 ```bash
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py empty
+.venv/bin/python /tmp/coral-ch02/lower_empty.py
 ```
 
-预期打印 `PASS ch02 empty`。`empty.ll` 应为 RV32 LLVM IR，末尾有 `ret void`；`empty.o` 是 SDK 生成的可重定位对象。同一测试还检查 `scalar_copy.log` 中的 `tt.load` 诊断，证明本节的 pass 会拒绝尚未支持的访存。这个负例在实现 [2.2 标量访存](02-scalar-load-store.md) 前运行。
+看 `tt.func` 是否变成 `llvm.func`，`!tt.ptr<i32>` 是否变成 `!llvm.ptr`，最后一条是否为 `llvm.return`。这一步通过后接上第 2 节 B 的 `make_llir()`。
+
+### 第二步：从一段 Triton Python 编译同一个空函数
+
+把下面存为 `/tmp/coral-ch02/empty.py`。`ASTSource` 指定两个运行时参数的类型，`triton.compile()` 选择 Coral 后端。`asm` 中的两个字段分别保存 TTIR 和导出的文本 LLVM IR。
+
+```python
+import triton
+from triton.backends.compiler import GPUTarget
+from triton.compiler import ASTSource
+
+
+@triton.jit
+def empty_kernel(X, Y):
+    pass
+
+
+source = ASTSource(empty_kernel, {"X": "*i32", "Y": "*i32"})
+target = GPUTarget("coral", "coral-rv32", 1)
+compiled = triton.compile(source, target=target)
+print(compiled.asm["ttir"])
+print(compiled.asm["llir"])
+```
+
+```bash
+TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/empty.py
+```
+
+`TRITON_BACKENDS_IN_TREE` 让 Python 从源码树发现 Coral，`TRITON_ALWAYS_COMPILE` 让每次运行都走当前编译器。先在 TTIR 找到 `tt.return`，再看 `llir`。它应出现 `riscv32-unknown-unknown-elf` 和下列函数。参数编号可以不同。
+
+```llvm
+define void @empty_kernel(ptr %0, ptr %1) {
+  ret void
+}
+```
+
+下一节只改变这个 kernel 的函数体。还没实现访存时，那段代码会报 `failed to legalize operation 'tt.load'`。 [2.2 标量访存](02-scalar-load-store.md)

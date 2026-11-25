@@ -106,119 +106,14 @@ store i32 %value, ptr %y, align 1
 
 ## 4. 增量编译与验证
 
-WSL 用下面的构建命令。在 compiler-1 运行时，先按 [2.1 的构建配置](01-empty-kernel-pass.md#4-测试与验证代码) 设置 `CORAL_DOCS`、`CORAL_BUILD`、`CORAL_MODULE_DIR` 和宿主编译器路径。
+在 Triton 根目录执行。[测试入口](../../examples/ch02/check.py) 直接从 `scalar_copy` 源码生成 IR，同时回归上一节的空 kernel。
 
 ```bash
-set -e
-workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
-docs="${CORAL_DOCS:-/home/kaikai/private/kaishaoshao.github.io}"
-cd "$workspace/triton-coral"
-sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
-build="${CORAL_BUILD:-$PWD/build/coral-llvm24}"
-module_dir="${CORAL_MODULE_DIR:-$build/python-module}"
-examples="$docs/docs/codex/triton-coral/examples"
-out=$(mktemp -d /tmp/coral-scalar-copy-XXXXXX)
-export PATH="$sdk/bin:$PATH"
-export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
-export TRITON_CACHE_DIR="$out/cache" TRITON_STORE_BINARY_ONLY=0
-
-if [[ -x ./scripts/build-coral.sh && "$build" == "$PWD/build/coral-llvm24" &&
-      "$module_dir" == "$build/python-module" ]]; then
-  ./scripts/build-coral.sh
-else
-  make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
-  install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
-  mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
-fi
+./scripts/build-coral.sh
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py copy
 ```
 
-继续在同一个 shell 中执行。正例用现有的 `scalar_copy`，前一节的 `empty_kernel` 也重跑。两个负例只在临时脚本中定义，用运行时 `i1` mask 验证 load 和 store 各自会失败。
-
-```bash
-cat > "$out/check_scalar_copy.py" <<'PY'
-from pathlib import Path
-import sys
-
-import triton
-import triton.language as tl
-from kernels.s1_scalar import empty_kernel, scalar_copy
-from triton._C.libtriton import coral, ir
-from triton.backends.compiler import GPUTarget
-from triton.compiler.compiler import ASTSource
-
-
-@triton.jit
-def masked_load(X, Y, ENABLED):
-    value = tl.load(X, mask=ENABLED)
-    tl.store(Y, value)
-
-
-@triton.jit
-def masked_store(X, Y, ENABLED):
-    value = tl.load(X)
-    tl.store(Y, value, mask=ENABLED)
-
-
-out = Path(sys.argv[1])
-target = GPUTarget("coral", "coral-rv32", 1)
-signature = {"X": "*i32", "Y": "*i32"}
-
-empty = triton.compile(ASTSource(empty_kernel, signature), target=target)
-(out / "empty.ll").write_text(empty.asm["llir"], encoding="utf-8")
-
-copy = triton.compile(ASTSource(scalar_copy, signature), target=target)
-assert copy.metadata.name == "scalar_copy"
-ttir = out / "scalar_copy.ttir"
-ttir.write_text(copy.asm["ttir"], encoding="utf-8")
-(out / "scalar_copy.ll").write_text(copy.asm["llir"], encoding="utf-8")
-
-context = ir.context()
-ir.load_dialects(context)
-module = ir.parse_mlir_module(str(ttir), context)
-pm = ir.pass_manager(context)
-coral.passes.add_to_llvmir(pm)
-pm.run(module, "check_coral_scalar_memory")
-assert module.verify()
-(out / "scalar_copy.llvm.mlir").write_text(str(module), encoding="utf-8")
-
-mask_signature = {**signature, "ENABLED": "i1"}
-for kernel in (masked_load, masked_store):
-    try:
-        triton.compile(ASTSource(kernel, mask_signature), target=target)
-    except RuntimeError as error:
-        assert "PassManager::run failed" in str(error), error
-    else:
-        raise AssertionError(f"unexpected success for {kernel.__name__}")
-PY
-
-if ! PYTHONPATH="$examples${PYTHONPATH:+:$PYTHONPATH}" \
-  .venv/bin/python "$out/check_scalar_copy.py" "$out" 2>"$out/diagnostics.log"; then
-  cat "$out/diagnostics.log" >&2
-  exit 1
-fi
-
-"$build/bin/triton-opt" "$out/scalar_copy.llvm.mlir" -o /dev/null
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=COPYLLVM \
-  --input-file="$out/scalar_copy.llvm.mlir"
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=COPYLLIR \
-  --input-file="$out/scalar_copy.ll"
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=EMPTYLLIR \
-  --input-file="$out/empty.ll"
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=MASKEDSCALAR \
-  --input-file="$out/diagnostics.log"
-"$sdk/bin/opt" -passes=verify -disable-output "$out/scalar_copy.ll"
-
-"$sdk/bin/llc" -filetype=obj -mattr=+m,+f -target-abi=ilp32 \
-  "$out/scalar_copy.ll" -o "$out/scalar_copy.o"
-"$sdk/bin/llvm-readelf" -h "$out/scalar_copy.o"
-"$sdk/bin/llvm-objdump" -d "$out/scalar_copy.o"
-printf 'Artifacts: %s\n' "$out"
-```
-
-### 通过标准
-
-- `scalar_copy.llvm.mlir` 中，`llvm.load` 从第一个参数读取，`llvm.store` 把同一个 SSA 值写到第二个参数。
-- `scalar_copy.ll` 中能看到下面这条数据依赖，且通过 LLVM verifier。SSA 编号可能因构建变化。
+预期打印 `PASS ch02 copy`。打开脚本打印目录里的 `copy.ll`，应该能看到从 `X` 读出一个 `i32`，再把同一个值写到 `Y`。SSA 编号可能不同。
 
 ```llvm
 define void @scalar_copy(ptr %0, ptr %1) {
@@ -228,9 +123,6 @@ define void @scalar_copy(ptr %0, ptr %1) {
 }
 ```
 
-- 本节完成时，动态 mask 负例分别在 `tt.load`、`tt.store` 报未合法化，`empty_kernel` 的上节回归通过。请在增加 2.4 的二指针入口约束前跑完这项负例，否则带第三个参数的测试会先在 `tt.func` 报签名不符合要求。
-- `scalar_copy.o` 是 SDK `llc` 生成的 ELF32 RISC-V 可重定位对象。静态链接和 core0 写回验收见 2.5–2.8。
+`copy.llvm.mlir` 对应 LLVM 方言。两个带运行时 mask 的负例分别检查 `tt.load` 和 `tt.store` 的诊断，可以在 `masked_load.log` 和 `masked_store.log` 查看失败位置。这两个负例使用三个参数，在 [2.4 的二指针入口约束](04-runtime-wrapper.md) 加入前运行。
 
-2026-11-20 在 WSL 隔离构建中验证了以上检查。当前 SDK 对 `align 1` 生成四条 `lbu`、四条 `sb` 和 `ret`。
-
-如果 `scalar_copy` 仍报 `tt.load` 未合法化，先检查两个 pattern 是否都注册，再确认 Python 导入的是刚同步的 `libtriton.so`。验证通过后带着 `scalar_copy.ll` 和 `diagnostics.log` 进入 [2.3 标量算术](03-scalar-arithmetic.md)。
+如果当前的正例仍报 `tt.load` 未合法化，先检查 `LoadLowering` 和 `StoreLowering` 是否都已注册，再确认 Python 用的是刚构建的扩展。通过后进入 [2.3 标量算术](03-scalar-arithmetic.md)。

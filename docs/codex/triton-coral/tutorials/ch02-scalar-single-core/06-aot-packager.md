@@ -114,65 +114,13 @@ if __name__ == "__main__":
 
 ## 3. 打包实际产物并验证拒绝路径
 
-执行下面的命令。测试从真实 `copy.elf` 变造坏头和坏段，再添加一个合法的 `RW` 测试段检验零尾；芯片端仍只执行 2.5 的真实产物。
+在 Triton 根目录运行 [测试入口](../../examples/ch02/check.py)。它重新编译 `scalar_copy`，执行本节的打包器，然后用截断、越界和重叠等负例检查解析。
 
 ```bash
-.venv/bin/python third_party/coral/tools/pack_aot.py \
-  "$out/compiled/copy.elf" "$out/packed/copy"
-cat "$out/packed/copy/manifest.json"
-
-PYTHONPATH="$PWD/third_party/coral/tools${PYTHONPATH:+:$PYTHONPATH}" \
-  .venv/bin/python - "$out/compiled/copy.elf" <<'PY'
-from pathlib import Path
-import struct
-import sys
-from pack_aot import decode_elf, ELF_HEADER, PROGRAM_HEADER
-
-elf = Path(sys.argv[1]).read_bytes()
-entry, segments = decode_elf(elf)
-assert entry == 0 and segments[0]["flags"] == 5
-assert segments[0]["address"] == 0 and segments[0]["memsz"] % 256 == 0
-
-def changed(data, offset, form, *values):
-    result = bytearray(data)
-    struct.pack_into(form, result, offset, *values)
-    return result
-
-phoff = struct.unpack_from("<I", elf, 28)[0]
-phnum = struct.unpack_from("<H", elf, 44)[0]
-rx = next(PROGRAM_HEADER.unpack_from(elf, phoff + i * PROGRAM_HEADER.size)
-          for i in range(phnum)
-          if PROGRAM_HEADER.unpack_from(elf, phoff + i * PROGRAM_HEADER.size)[0] == 1)
-rx_offset = next(phoff + i * PROGRAM_HEADER.size for i in range(phnum)
-                 if PROGRAM_HEADER.unpack_from(elf, phoff + i * PROGRAM_HEADER.size) == rx)
-
-def appended(header):
-    at = phoff + phnum * PROGRAM_HEADER.size
-    assert at + PROGRAM_HEADER.size <= rx[1]
-    return changed(changed(elf, 44, "<H", phnum + 1), at, "<8I", *header)
-
-reject = (
-    (b"placeholder", "truncated ELF"),
-    (elf[:phoff + 4], "program headers"),
-    (changed(elf, 24, "<I", 0x10000), "entry outside"),
-    (changed(elf, rx_offset + 20, "<I", 0x2004), "outside its Coral memory region"),
-    (changed(elf, rx_offset + 4, "<I", len(elf)), "file or memory size"),
-    (appended(rx), "overlapping"),
-)
-for broken, expected in reject:
-    try:
-        decode_elf(broken)
-    except ValueError as error:
-        assert expected in str(error), error
-    else:
-        raise AssertionError(expected)
-
-rw = (1, rx[1], 0x10100, 0x10100, 4, 16, 6, 4)
-_, with_bss = decode_elf(appended(rw))
-assert with_bss[-1]["data"] == elf[rx[1]:rx[1] + 4] + bytes(12)
-print("AOT packer PASS: real ELF, malformed inputs and BSS zero tail")
-PY
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py pack
 ```
+
+预期打印 `PASS ch02 pack`。保存的 `packed/manifest.json` 与 `segment-0.bin` 对应本次编译的 `copy.elf`。完整的负例和 BSS 断言可以直接读 [check_pack.py](../../examples/ch02/check_pack.py)。
 
 ## 4. 通过标准
 

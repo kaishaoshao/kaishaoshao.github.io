@@ -9,7 +9,7 @@
 | `triton-coral` | `third_party/coral/tools/build_scalar_boot.py` | 从用例输入和 ELF 生成控制固件所需的数据 |
 | `coralnpu` | `experiments/multicore/die/firmware/triton_scalar.c` | 运行在 PicoRV32 上的 core0 装载、启动与等待 |
 | `coralnpu` | `experiments/multicore/die/smoke_die.cc` | 增加只读结果的模式，沿用已有 RTL 和 `DieBench` |
-| 临时输出目录 | `run_scalar_case.sh` | 复用两边构建与运行命令 |
+| 教程 | [examples/ch02/check.py](../../examples/ch02/check.py) | 编译镜像、运行模拟器并对照读回值 |
 
 控制核的 MMIO、`coral_start_mask()`、`coral_wait_mask()` 和 `die_finish()` 沿用芯片仓库已有实现。你可以使用 `feat/ncoral-dma-events-zvt` 上的基础模型，或带同样控制口的 VME 模型。标量代码使用 RV32IMF。 [控制固件源码](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/runtime.c)
 
@@ -98,11 +98,13 @@ if __name__ == "__main__":
 #include "platform.h"
 #include "../../device/task_abi.h"
 
-#define X_ADDRESS (SHARED_BASE + 0x000u)
-#define Y_ADDRESS (SHARED_BASE + 0x404u)
-#define DONE_ADDRESS (SHARED_BASE + 0xc00u)
-#define RESULT_ADDRESS (SHARED_BASE + 0x1000u)
-#define NC_ABI_VERSION 1u
+enum {
+  X_ADDRESS = SHARED_BASE,
+  Y_ADDRESS = SHARED_BASE + 0x404,
+  DONE_ADDRESS = SHARED_BASE + 0xc00,
+  RESULT_ADDRESS = SHARED_BASE + 0x1000,
+  NC_ABI_VERSION = 1,
+};
 
 typedef struct {
   uint32_t address, words;
@@ -228,54 +230,19 @@ void control_main(void) {
 
 ## 5. 构建模拟器与运行用例
 
-在修改芯片仓库的 testbench 后重建一次。以下使用 WSL 的基础模型。已有支持本节参数的 VME 模拟器也可用，只需把 `sim` 指向对应可执行文件。
+写完固件和 testbench 后，从 Triton 仓库根目录构建一次模拟器。
 
 ```bash
-chip=/home/kaikai/work/coral/coralnpu
-(
-  cd "$chip"
-  python3 experiments/multicore/tools/ncoral.py build-sim --jobs 4
-)
-sim="$chip/bazel-bin/experiments/multicore/smoke_die"
-test -x "$sim"
+python3 ../coralnpu/experiments/multicore/tools/ncoral.py build-sim --jobs 4
 ```
 
-回到 Triton 仓库根目录。在已有 2.3–2.6 的 shell 中执行。脚本参数依次是工作目录、用例 ID、芯片仓库、模拟器、SDK、标准用例目录。
+运行 [测试入口](../../examples/ch02/check.py)。默认使用同级芯片仓库编译出的 `smoke_die`，已有支持 `--scalar-jobs` 的模拟器可以用 `--sim /实际路径` 指定。
 
 ```bash
-cat > "$out/run_scalar_case.sh" <<'SH'
-#!/usr/bin/env bash
-set -euo pipefail
-out=$1
-case_id=$2
-chip=$3
-sim=$4
-sdk=$5
-examples=$6
-case_dir="$out/runs/$case_id"
-die="$chip/experiments/multicore/die"
-mkdir -p "$case_dir"
-
-PYTHONPATH="$examples${PYTHONPATH:+:$PYTHONPATH}" .venv/bin/python \
-  third_party/coral/tools/build_scalar_boot.py "$case_id" "$out/compiled" "$case_dir"
-"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32im -mabi=ilp32 \
-  -O2 -mno-relax -ffreestanding -fno-stack-protector -nostdlib \
-  -ffunction-sections -fdata-sections --ld-path="$sdk/bin/ld.lld" \
-  -Wl,--gc-sections,--no-undefined,-T,"$die/firmware/link.ld" \
-  -I"$die/firmware" -I"$case_dir" "$die/firmware/start.S" \
-  "$die/firmware/runtime.c" "$die/firmware/triton_scalar.c" \
-  -o "$case_dir/controller.elf"
-"$sdk/bin/llvm-objcopy" -O binary "$case_dir/controller.elf" "$case_dir/controller.bin"
-count=$(.venv/bin/python -c 'import json, sys; print(json.load(open(sys.argv[1]))["count"])' \
-  "$case_dir/jobs.json")
-"$sim" --boot "$case_dir/controller.bin" --scalar-jobs "$count" \
-  --max-cycles 2000000 >"$case_dir/readback.json"
-cat "$case_dir/readback.json"
-SH
-
-bash "$out/run_scalar_case.sh" "$out" S1.copy "$chip" "$sim" "$sdk" "$examples"
-bash "$out/run_scalar_case.sh" "$out" S1.reload "$chip" "$sim" "$sdk" "$examples"
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py core0
 ```
+
+预期先看到 `S1.copy PASS [-37]`，再看到 `S1.reload PASS [19, -22, 43]`。脚本保存 `runs/` 下的控制镜像、装载清单、参数帧及原始回读。
 
 ## 6. 通过标准
 

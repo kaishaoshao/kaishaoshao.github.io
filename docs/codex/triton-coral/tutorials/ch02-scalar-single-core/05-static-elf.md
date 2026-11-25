@@ -117,10 +117,9 @@ def _sdk_tool(name):
       run(clang, *target, _aot_opt(), "-c", str(llir), "-o", str(kernel))
       run(clang, *target, "-c", str(_RUNTIME / "start.S"), "-o", str(start))
       run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
-          f"-DCORAL_KERNEL={name}", "-c", str(_RUNTIME / "entry.c"),
-          "-o", str(entry))
+          "-c", str(_RUNTIME / "entry.c"), "-o", str(entry))
       run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
-          "-T", str(_RUNTIME / "link.ld"), str(start), str(entry), str(kernel),
+          f"--defsym=coral_kernel={name}", "-T", str(_RUNTIME / "link.ld"), str(start), str(entry), str(kernel),
           "-o", str(elf))
       return elf.read_bytes()
 ```
@@ -132,7 +131,7 @@ def _sdk_tool(name):
 | 对象 | 定义的符号 | 链接前仍需要谁 |
 | --- | --- | --- |
 | `start.o` | `_start` | 调用 `kernel_entry`。 |
-| `entry.o` | `kernel_entry` | 调用从 `metadata["name"]` 取出的 Triton kernel 符号。 |
+| `entry.o` | `kernel_entry` | 调用 `coral_kernel`。LLD 用 `--defsym` 把它绑定到 `metadata["name"]` 对应的 Triton 函数。 |
 | `kernel.o` | 当次编译的 kernel，例如 `scalar_copy` | 标量样例只有自己的算术与访存。出现未定义辅助符号时查看 LLD 诊断。 |
 
 链接脚本的 `KEEP` 留住 `.text.start`，`ENTRY(_start)` 选择 ELF 的启动地址。`PHDRS` 决定加载器会看到的 RX/RW 段，`.riscv.attributes` 供工具检查 ISA。`FILL` 配合 `ALIGN(256)` 将 `.text` 尾端对齐到 256 字节边界，已对齐时不额外追加。这部分同样占 ITCM。`.bss (NOLOAD)` 的内存范围随 RW 段登记，需要 2.6 的加载镜像补零。
@@ -141,23 +140,19 @@ def _sdk_tool(name):
 
 ## 4. 在仓库根目录执行
 
-这一节只改 Python 和 AOT 资源。`.venv/bin/python` 启动新进程加载 Python 文件，里面再调用锁定的 SDK 去编译目标二进制。
+本节的编译驱动用锁定的 SDK 编译和链接 RV32 程序。直接用新 Python 进程运行 [测试入口](../../examples/ch02/check.py)。
 
 ```bash
-export CORAL_LLVM_ROOT="$sdk"
-.venv/bin/python "$out/compile_scalar.py" "$out/compiled" --elf
-
-"$sdk/bin/llvm-readelf" -h -l -A -r "$out/compiled/copy.elf"
-"$sdk/bin/llvm-nm" -n "$out/compiled/copy.elf"
-"$sdk/bin/llvm-objdump" -d "$out/compiled/add7.elf"
-test -z "$("$sdk/bin/llvm-nm" -u "$out/compiled/copy.elf")"
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py elf
 ```
+
+预期打印 `PASS ch02 elf`。脚本保存 `copy.readelf` 和 `add7.dis`，并验证 `coral_kernel` 与 `scalar_copy` 的地址相同。
 
 ## 5. 通过标准
 
 - 头是 `ELF32`、小端、`RISC-V`、`EXEC`。入口是 `0x0` 并与 `_start` 一致。`ilp32` 使用软浮点调用 ABI，`rv32imf` 表示允许的指令集。两者各自独立。
 - 代码 `PT_LOAD` 为 `R E`，位于 `0x00000000–0x00002000`。有静态数据时，`RW` 段位于 `0x00010100–0x00017000`。本章的标量 copy 通常只有 RX 加载段。
 - `_start`、`kernel_entry`、`scalar_copy` 在同一文件里。没有动态链接、未定义符号或保留重定位。`add7.elf` 能看到加常量的指令。
-- 临时把入口的调用符号改成缺失的符号后，重新编译应收到 `Coral ELF build failed` 和 LLD 的 undefined symbol 诊断。撤销该试验后继续 [2.6 AOT 镜像](06-aot-packager.md)。
+- LLD 若报告 undefined symbol，核对 `kernel.o` 的实际符号名与 `--defsym` 右侧的名字。通过后继续 [2.6 AOT 镜像](06-aot-packager.md)。
 
-如出现 `ELF` 魔数断言，先检查 Python 实际加载的是哪一份 Coral backend，再确认 `make_elf()` 已替换且正在使用 2.3 新建的临时缓存。
+如出现 `not ELF32 little endian`，先检查 Python 实际加载的是哪一份 Coral backend，再确认 `make_elf()` 已替换。本节测试每次使用独立缓存。

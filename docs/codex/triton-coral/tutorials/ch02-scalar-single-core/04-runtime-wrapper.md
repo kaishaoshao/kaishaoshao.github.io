@@ -10,9 +10,8 @@
 
 ```bash
 cd /home/kaikai/work/coral/triton-coral
-rt=third_party/coral/backend/runtime
-mkdir -p "$rt"
-cp ../coralnpu/experiments/multicore/device/task_abi.h "$rt/"
+mkdir -p third_party/coral/backend/runtime
+cp ../coralnpu/experiments/multicore/device/task_abi.h third_party/coral/backend/runtime/
 ```
 
 ### A. 写 `runtime/start.S`
@@ -35,29 +34,25 @@ _start:
 
 ### B. 写 `runtime/entry.c`
 
-`CORAL_KERNEL` 是 2.5 根据 Triton 编译元数据传入的符号。ABI 中 `done` 是一个指向共享 SRAM 字的设备地址。入口校验版本和帧长，调用成功返回后执行 `fence rw,rw`，随后写 `1`。错误的版本在控制固件也要拒绝，设备入口的校验是第二道保护。
+`coral_kernel` 是包装函数调用的固定符号，2.5 链接时再绑定具体 kernel。ABI 中 `done` 是一个指向共享 SRAM 字的设备地址。入口校验版本和帧长，调用成功返回后执行 `fence rw,rw`，随后写 `1`。错误的版本在控制固件也要拒绝，设备入口的校验是第二道保护。
 
 ```c
 #include <stddef.h>
 #include <stdint.h>
 #include "task_abi.h"
 
-#ifndef CORAL_KERNEL
-#error "CORAL_KERNEL must name the generated Triton function"
-#endif
-
 _Static_assert(sizeof(uintptr_t) == 4, "RV32 only");
 _Static_assert(sizeof(NcKernelArgs) == 68, "unexpected v2 frame size");
 _Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected v2 bindings");
 _Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected v2 done");
 
-extern void CORAL_KERNEL(int32_t *x, int32_t *y);
+extern void coral_kernel(int32_t *x, int32_t *y);
 
 void kernel_entry(const NcKernelArgs *args) {
   if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
     return;
 
-  CORAL_KERNEL((int32_t *)(uintptr_t)args->bindings[0],
+  coral_kernel((int32_t *)(uintptr_t)args->bindings[0],
                (int32_t *)(uintptr_t)args->bindings[1]);
 
   __asm__ volatile("fence rw,rw" ::: "memory");
@@ -83,32 +78,25 @@ void kernel_entry(const NcKernelArgs *args) {
 | 发生在哪里 | 参数如何流动 |
 | --- | --- |
 | `_start` | `lui sp, 0x18` 得到 `0x18000`，`lui a0, 0x10` 把 DTCM 帧地址 `0x10000` 放到第一个参数寄存器。 |
-| `kernel_entry(args)` | 检查帧头后，把偏移 36、40 的两个槽读成设备指针，再按 RISC-V 调用约定把 X、Y 交给生成的 `CORAL_KERNEL`。`uintptr_t` 明确执行设备地址到指针的转换。 |
+| `kernel_entry(args)` | 检查帧头后，把偏移 36、40 的两个槽读成设备指针，再按 RISC-V 调用约定把 X、Y 交给固定符号 `coral_kernel`。`uintptr_t` 做地址到指针的转换。2.5 在链接时把固定符号绑定到本次生成的 Triton 函数。 |
 | kernel 返回后 | `fence rw,rw` 排序之前的数据写回与随后的完成字写入。`volatile` 完成写保留为实际访存。入口返回到 `_start` 后再进入 WFI。 |
 
 控制端负责校验 `done` 所在区域并在启动前清零。设备 wrapper 校验失败时直接返回，可能到达 WFI，但完成字不会变成 1。2.7 因此同时检查完成字和 WFI。若改了实参数量，C 声明和 LLVM 函数签名要一起改，避免目标符号存在却传错寄存器。
 
 ## 3. 编译入口对象并检查 ABI
 
-继续使用 2.3 的 `sdk`、`out` 和 `rt`。C++ 变更需要在 Triton 根目录重建插件。汇编和 C 入口是目标核资源，由 AOT 工具链独立编成 RV32 对象。
+在 Triton 根目录执行。[测试入口](../../examples/ch02/check.py) 用锁定的 SDK 编译 `start.S` 和 `entry.c`，再检查两个对象的符号和指令。当前若刚改过第 2 节 C 的 C++ 签名检查，先运行 `./scripts/build-coral.sh`。
 
 ```bash
-./scripts/build-coral.sh
-.venv/bin/python "$out/compile_scalar.py" "$out/compiled"
-
-"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
-  -mno-relax -c "$rt/start.S" -o "$out/start.o"
-"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
-  -mno-relax -ffreestanding -O2 -DCORAL_KERNEL=scalar_copy \
-  -c "$rt/entry.c" -o "$out/entry.o"
-"$sdk/bin/llvm-nm" -u "$out/start.o" "$out/entry.o"
-"$sdk/bin/llvm-objdump" -dr "$out/start.o" "$out/entry.o"
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py wrapper
 ```
+
+预期打印 `PASS ch02 wrapper`。查看输出目录里的 `wrapper.dis`。
 
 ## 4. 通过标准
 
-- `start.o` 的未解析符号是 `kernel_entry`，能看到设置 `sp`、`a0` 的指令以及 `wfi`。`entry.o` 的未解析符号是 `scalar_copy`。
-- 包装函数从帧布局的 `bindings[0:2]` 取两个地址，先调用 `scalar_copy`，然后执行 `fence rw,rw` 并写完成字。版本或帧长校验失败的路径不调用 kernel。
+- `start.o` 的未解析符号是 `kernel_entry`，能看到设置 `sp`、`a0` 的指令以及 `wfi`。`entry.o` 只引用 `coral_kernel`，由下一节在最终链接时解析。
+- 包装函数从帧布局的 `bindings[0:2]` 取两个地址，先调用 `coral_kernel`，然后执行 `fence rw,rw` 并写完成字。版本或帧长校验失败的路径不调用 kernel。
 - 保留 1.2 的帧编码检查。`S1.bad-abi` 的「启动次数不变」仍需 [2.7](07-core0-execution.md) 用真实控制固件验证。
 
 下一节 [2.5 静态 ELF](05-static-elf.md) 将入口、包装和生成的 kernel 链成同一个文件。

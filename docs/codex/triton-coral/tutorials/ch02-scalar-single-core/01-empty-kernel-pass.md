@@ -262,130 +262,25 @@ endif()
 
 ## 4. 测试与验证代码
 
+下面的命令都在 `triton-coral` 根目录运行。`check.py` 自动使用旁边的 Coral LLVM SDK，为每次测试创建独立的缓存与输出目录。换到其他机器时改用该机器上的 [测试入口](../../examples/ch02/check.py) 路径。SDK 独立安装时，可以追加 `--sdk /实际安装路径`。自定义 C++ 构建目录时，沿用 [1.1 的增量构建步骤](../ch01-skeleton/01-toolchain-discovery.md) 更新扩展后再运行测试。
+
 ### A. 验证原生转换
 
-在 WSL 使用 1.1 节配置好的 LLVM 24 构建目录。同一个 shell 继续用于后面的验证，因为 B 也会读取 `out`。
-
-在 compiler-1 操作时，先在该 shell 设置对应路径。
+写完第 2 节 A 的 C++ 转换和绑定后，先编译扩展，再单独跑 pass。
 
 ```bash
-CORAL_DOCS=/home/compiler-1/learn/kaishaoshao.github.io
-validation=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/triton-main-validation
-CORAL_BUILD="$validation/build"
-CORAL_MODULE_DIR="$validation/python-module"
-export PATH="/home/compiler-1/work/riscv-llvm-musl-toolchain/.bootstrap/bin:$PATH"
+./scripts/build-coral.sh
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py pass
 ```
 
-WSL 从仓库根目录执行下面的命令。默认构建目录有 `scripts/build-coral.sh` 时，脚本会增量构建 C++ 扩展并同步到 Python 包。compiler-1 的自定义构建目录走下面的 `make` 分支。B 部分只改 Python，直接重新运行 Python 测试。
-
-```bash
-set -e
-workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
-docs="${CORAL_DOCS:-/home/kaikai/private/kaishaoshao.github.io}"
-cd "$workspace/triton-coral"
-export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
-sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
-build="${CORAL_BUILD:-$PWD/build/coral-llvm24}"
-module_dir="${CORAL_MODULE_DIR:-$build/python-module}"
-examples="$docs/docs/codex/triton-coral/examples"
-out=$(mktemp -d /tmp/coral-empty-kernel-XXXXXX)
-export PATH="$sdk/bin:$PATH"
-
-if [[ -x ./scripts/build-coral.sh && "$build" == "$PWD/build/coral-llvm24" &&
-      "$module_dir" == "$build/python-module" ]]; then
-  ./scripts/build-coral.sh
-else
-  make BUILD_DIR="$build" PYTHON="$PWD/.venv/bin/python"
-  install -m 755 "$module_dir/libtriton.so" python/triton/_C/libtriton.so.new
-  mv -T python/triton/_C/libtriton.so.new python/triton/_C/libtriton.so
-fi
-
-.venv/bin/python "$examples/dump_ttir.py" --stage S1 --case S1.empty.frontend \
-  --backend-options --output "$out/frontend"
-```
-
-```bash
-.venv/bin/python - "$out" <<'PY'
-import sys
-from pathlib import Path
-
-from triton._C.libtriton import coral, ir
-
-out = Path(sys.argv[1])
-context = ir.context()
-ir.load_dialects(context)
-ttir = out / "frontend/S1.empty.frontend.0.ttir"
-module = ir.parse_mlir_module(str(ttir), context)
-pm = ir.pass_manager(context)
-coral.passes.add_to_llvmir(pm)
-pm.run(module, "check_coral_llvm_dialect")
-assert module.verify()
-(out / "empty.llvm.mlir").write_text(str(module), encoding="utf-8")
-PY
-
-"$build/bin/triton-opt" "$out/empty.llvm.mlir" -o /dev/null
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=EMPTYLLVM \
-  --input-file="$out/empty.llvm.mlir"
-cat "$out/empty.llvm.mlir"
-```
-
-看到 `llvm.func @empty_kernel`、两个 `!llvm.ptr` 参数和 `llvm.return`，并通过 `EMPTYLLVM` 后，回到第 2 节的 **B. 接入 make_llir**。这一步只改 Python，继续用已经构建的扩展。
+预期打印 `PASS ch02 pass`。打开脚本打印目录里的 `empty.llvm.mlir`，确认 `llvm.func @empty_kernel` 有两个 `!llvm.ptr` 参数，函数体只有 `llvm.return`。
 
 ### B. 验证 Triton 编译入口
 
-在同一个 shell 中执行。用已有的两个 `@triton.jit` 函数验证空 kernel 成功和标量访存失败。缓存写到临时目录。
+接好 `make_llir()` 后直接运行。只改 Python 时无需重建扩展。
 
 ```bash
-export TRITON_CACHE_DIR="$out/cache" TRITON_STORE_BINARY_ONLY=0
-
-if ! PYTHONPATH="$examples${PYTHONPATH:+:$PYTHONPATH}" \
-  .venv/bin/python - "$out" 2>"$out/diagnostics.log" <<'PY'
-import sys
-from pathlib import Path
-
-import triton
-from kernels.s1_scalar import empty_kernel, scalar_copy
-from triton.backends.compiler import GPUTarget
-from triton.compiler.compiler import ASTSource
-
-out = Path(sys.argv[1])
-target = GPUTarget("coral", "coral-rv32", 1)
-signature = {"X": "*i32", "Y": "*i32"}
-compiled = triton.compile(ASTSource(empty_kernel, signature), target=target)
-assert compiled.metadata.name == "empty_kernel"
-(out / "empty.ll").write_text(compiled.asm["llir"])
-(out / "empty.ttir").write_text(compiled.asm["ttir"])
-
-try:
-    triton.compile(ASTSource(scalar_copy, signature), target=target)
-except RuntimeError as error:
-    assert "PassManager::run failed" in str(error), error
-else:
-    raise AssertionError("tt.load was accepted before its lowering was added")
-PY
-then
-  cat "$out/diagnostics.log" >&2
-  exit 1
-fi
-
-"$sdk/bin/opt" -passes=verify -disable-output "$out/empty.ll"
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=EMPTYLLIR \
-  --input-file="$out/empty.ll"
-"$sdk/bin/FileCheck" "$examples/ir_checks.txt" --check-prefix=CORALUNSUPPORTED \
-  --input-file="$out/diagnostics.log"
-printf '%s\n' "PASS: scalar_copy rejected at tt.load"
-
-"$sdk/bin/llc" -filetype=obj -mattr=+m,+f -target-abi=ilp32 \
-  "$out/empty.ll" -o "$out/empty.o"
-"$sdk/bin/llvm-readelf" -h "$out/empty.o"
-"$sdk/bin/llvm-objdump" -d "$out/empty.o"
-printf 'Artifacts: %s\n' "$out"
+.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py empty
 ```
 
-**通过标准**
-
-1. `empty.ll` 有 RV32 target、两个 `ptr` 参数和 `ret void`，通过 `EMPTYLLIR` 和 `opt -passes=verify`。
-2. `scalar_copy` 在 `tt.load` 处失败，脚本打印 `PASS: scalar_copy rejected at tt.load`。
-3. `empty.o` 是 `llc` 生成的 RISC-V ELF32 可重定位目标文件，反汇编中的 `empty_kernel` 有 `ret`。静态链接和设备执行留在后面的章节。
-
-完成后保留 `empty.llvm.mlir`、`empty.ll` 和 `diagnostics.log`。这时的 `make_elf()` 仍返回骨架字节，`empty.o` 由验证脚本调用 SDK 的 `llc` 单独生成。下一步在同一个 pass 中加入 [2.2 的无掩码标量访存](02-scalar-load-store.md)。
+预期打印 `PASS ch02 empty`。`empty.ll` 应为 RV32 LLVM IR，末尾有 `ret void`；`empty.o` 是 SDK 生成的可重定位对象。同一测试还检查 `scalar_copy.log` 中的 `tt.load` 诊断，证明本节的 pass 会拒绝尚未支持的访存。这个负例在实现 [2.2 标量访存](02-scalar-load-store.md) 前运行。

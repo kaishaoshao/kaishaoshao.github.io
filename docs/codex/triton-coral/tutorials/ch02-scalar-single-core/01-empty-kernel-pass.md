@@ -276,6 +276,8 @@ mkdir -p /tmp/coral-ch02
 把下面存为 `/tmp/coral-ch02/empty.py`。函数体只有 `pass`。保留两个指针参数可以顺便验证签名转换，2.2 还会沿用这两个参数做拷贝。`triton.compile()` 从这段源码生成 TTIR，再经 Coral 的 `make_llir()` 调用 C++ pass。
 
 ```python
+from pathlib import Path
+
 import triton
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
@@ -291,6 +293,7 @@ target = GPUTarget("coral", "coral-rv32", 1)
 compiled = triton.compile(source, target=target)
 print(compiled.asm["ttir"])
 print(compiled.asm["llir"])
+Path(f"/tmp/coral-ch02/{compiled.metadata.name}.ll").write_text(compiled.asm["llir"])
 ```
 
 ```bash
@@ -308,5 +311,37 @@ define void @empty_kernel(ptr %0, ptr %1) {
 如果只想检查空函数返回，2.1 也可以用无参的 `empty_kernel()`，并把 `ASTSource` 的签名设为 `{}`。后续沿用上面的两指针版本测试访存和 ABI。
 
 想看到 C++ pass 刚转换完成的 LLVM 方言，可以在 `make_llir()` 的 `pm.run(...)` 后临时加一行 `print(src)`，再跑同一个 `empty.py`。这时会看到 `llvm.func`、`!llvm.ptr` 和 `llvm.return`。确认后删掉打印。
+
+### 用 LLVM 生成 RISC-V 指令
+
+跑完 `empty.py`，就有了 `/tmp/coral-ch02/empty_kernel.ll`。在 Triton 根目录直接用 Coral LLVM SDK 的 `llc` 生成汇编。
+
+```bash
+../coralnpu-compiler/out/llvm-zvt/install/bin/llc \
+  -mattr=+m,+f -target-abi=ilp32 -filetype=asm \
+  /tmp/coral-ch02/empty_kernel.ll -o /tmp/coral-ch02/empty_kernel.s
+cat /tmp/coral-ch02/empty_kernel.s
+```
+
+`llc` 读取 `.ll` 中的 `riscv32` target triple 来选择 RISC-V 后端。`+m,+f` 对应本章的整数乘除和单精度浮点指令扩展，`ilp32` 是本章的调用 ABI。看 `empty_kernel:` 下方，应只有一条用于返回的 `ret` 指令。
+
+再把 `-filetype=asm` 改成 `-filetype=obj`，让 LLVM 写出已经编码的目标文件。`-M no-aliases` 让反汇编器显示实际指令。
+
+```bash
+../coralnpu-compiler/out/llvm-zvt/install/bin/llc \
+  -mattr=+m,+f -target-abi=ilp32 -filetype=obj \
+  /tmp/coral-ch02/empty_kernel.ll -o /tmp/coral-ch02/empty_kernel.o
+../coralnpu-compiler/out/llvm-zvt/install/bin/llvm-objdump \
+  -d -M no-aliases /tmp/coral-ch02/empty_kernel.o
+```
+
+反汇编里会看到这条机器指令。
+
+```text
+00000000 <empty_kernel>:
+       0: 00008067    jalr zero, 0x0(ra)
+```
+
+`00008067` 是编码，`jalr zero, 0x0(ra)` 跳回返回地址寄存器 `ra`。这里得到的是可重定位对象，2.5 会把 kernel 指令和启动入口链接进可运行的 ELF。
 
 下一节在这两个指针之间加一次读写。还没实现访存时，那段代码会报 `failed to legalize operation 'tt.load'`。 [2.2 标量访存](02-scalar-load-store.md)

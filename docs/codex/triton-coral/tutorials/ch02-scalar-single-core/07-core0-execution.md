@@ -2,7 +2,7 @@
 
 ## 先用独立 RTL 仿真器执行 ELF
 
-先验证 `scalar_copy` 在真实单核 RTL 上能写回 `-37`。2.2 生成 `copy.ll` 后就能走这条路径，先用本节的命令链接一个可独立执行的 ELF。`coralnpu` 的 `feat/coralnpu-sim` 已有直接接收 ELF 的 `coral-rtl-sim`。进入该分支的检出目录，构建一次。
+先验证 `scalar_copy` 在真实单核 RTL 上能写回 `-37`。2.2 生成 `scalar_copy.ll` 后就能走这条路径，先用本节的命令链接一个可独立执行的 ELF。`coralnpu` 的 `feat/coralnpu-sim` 已有直接接收 ELF 的 `coral-rtl-sim`。进入该分支的检出目录，构建一次。
 
 ```bash
 ./build-sim.sh --target rtl
@@ -10,13 +10,7 @@
 
 ### 用最小的 main 调用 Triton 生成的函数
 
-回到 `triton-coral` 根目录。把下面两行加到 [2.2 的 `scalar_copy.py`](02-scalar-load-store.md#4-增量编译与验证) 末尾，重跑同一个 Python 命令，保存 Triton 生成的 LLVM IR。
-
-```python
-from pathlib import Path
-
-Path("/tmp/coral-ch02/copy.ll").write_text(compiled.asm["llir"])
-```
+回到 `triton-coral` 根目录，使用 [2.2 编译 `scalar_copy.py`](02-scalar-load-store.md#4-增量编译与验证) 时保存的 `/tmp/coral-ch02/scalar_copy.ll`。
 
 把下面存为 `/tmp/coral-ch02/copy_main.c`。输入和输出都放在 ELF 的数据段，模拟器装载时一起读入。
 
@@ -48,7 +42,7 @@ git -C ../coralnpu show feat/coralnpu-sim:utils/coral_sim/examples/link.ld \
   --ld-path=../coralnpu-compiler/out/llvm-zvt/install/bin/ld.lld \
   -Wl,-T,/tmp/coral-ch02/rtl-link.ld \
   /tmp/coral-ch02/rtl-start.S /tmp/coral-ch02/copy_main.c \
-  /tmp/coral-ch02/copy.ll -o /tmp/coral-ch02/copy-rtl.elf
+  /tmp/coral-ch02/scalar_copy.ll -o /tmp/coral-ch02/copy-rtl.elf
 ```
 
 回到仿真器目录，把完整 ELF 直接交给二进制。看到 `Exit status: 0` 和 `output` 的 i32 值 `-37` 就通过这一步。

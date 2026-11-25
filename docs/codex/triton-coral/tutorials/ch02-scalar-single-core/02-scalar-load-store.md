@@ -106,7 +106,7 @@ store i32 %value, ptr %y, align 1
 
 ## 4. 增量编译与验证
 
-先把 [2.1 的 `empty.py`](01-empty-kernel-pass.md#直接编译-triton-空函数) 复制成 `/tmp/coral-ch02/scalar_copy.py`。增加 `tl` 导入，再把原来的 kernel 和 `source = ...` 换成下面这几行。`target`、`triton.compile()` 和最后两行打印沿用上一节。
+先把 [2.1 的 `empty.py`](01-empty-kernel-pass.md#直接编译-triton-空函数) 复制成 `/tmp/coral-ch02/scalar_copy.py`。增加 `tl` 导入，再把原来的 kernel 和 `source = ...` 换成下面这几行。`target`、`triton.compile()` 和打印、保存 IR 的代码沿用上一节。
 
 ```python
 import triton.language as tl
@@ -134,5 +134,7 @@ TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch
 %value = load i32, ptr %0, align 1
 store i32 %value, ptr %1, align 1
 ```
+
+成功后会有 `scalar_copy.ll`。把 [2.1 的 `llc` 命令](01-empty-kernel-pass.md#用-llvm-生成-risc-v-指令) 里的文件名 `empty_kernel` 换成 `scalar_copy`，就能看拷贝生成的 RISC-V 指令。
 
 若仍报 `tt.load` 未合法化，核对 `LoadLowering` 的注册与已构建的扩展。通过后把 `scalar_copy.py` 留下来，2.5 会给这份代码加上保存 ELF 的几行。 [2.3 标量算术](03-scalar-arithmetic.md)

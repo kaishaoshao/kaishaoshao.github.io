@@ -1,7 +1,8 @@
 #include <stdint.h>
 #include "task_abi.h"
 
-enum { FP32, BF16, GATHER, SCATTER, TENSOR_GATHER, SORT, SERIAL_ADD };
+enum { FP32, BF16, GATHER, SCATTER, TENSOR_GATHER, SORT, SERIAL_ADD,
+       JOIN_CAT, MAX_SCAN, HISTOGRAM, DESCRIPTOR_TAIL, SERIAL_CAS };
 
 static float from_bits(uint32_t bits) {
   union { uint32_t u; float f; } word = {.u = bits};
@@ -44,6 +45,46 @@ static int tensor_gather(const int32_t *x, const int32_t *indices, int32_t *y,
       y[i] = axis == 0 ? x[index * cols + c] : x[r * cols + index];
     }
   return 0;
+}
+
+// Scalar expansion of the two orderings of the masked input halves.
+static void join_cat(const int32_t *x, int32_t *y, uint32_t n, uint32_t block) {
+  for (uint32_t lane = 0; lane < block; ++lane) {
+    int32_t left = lane < n ? x[lane] : 0;
+    int32_t right = lane < n ? x[n + lane] : 0;
+    y[2 * lane] = left;
+    y[2 * lane + 1] = right;
+    y[2 * block + lane] = right;
+    y[3 * block + lane] = left;
+  }
+}
+
+static void max_scan(const int32_t *x, int32_t *y, uint32_t n, int reverse) {
+  int32_t maximum = INT32_MIN;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t lane = reverse ? n - i - 1 : i;
+    if (x[lane] > maximum)
+      maximum = x[lane];
+    y[lane] = maximum;
+  }
+}
+
+static void masked_histogram(const int32_t *x, int32_t *y, uint32_t n, uint32_t bins) {
+  for (uint32_t bin = 0; bin < bins; ++bin)
+    y[bin] = 0;
+  for (uint32_t lane = 0; lane < n; ++lane) {
+    uint32_t bin = (uint32_t)x[lane];
+    if (bin < bins)
+      ++y[bin];
+  }
+}
+
+static void descriptor_tail(const int32_t *x, int32_t *y, uint32_t rows) {
+  for (uint32_t row = 0; row < 2; ++row) {
+    uint32_t source_row = 2 + row;
+    for (uint32_t col = 0; col < 8; ++col)
+      y[row * 8 + col] = source_row < rows ? x[source_row * 12 + col] : 0;
+  }
 }
 
 void kernel_entry(const void *frame) {
@@ -92,6 +133,31 @@ void kernel_entry(const void *frame) {
       // a target implementation and a different regression with competition.
       uint32_t old = *(uint32_t *)x;
       *(uint32_t *)x = old + s[1];
+      *(uint32_t *)y = old;
+      break;
+    }
+    case JOIN_CAT:
+      join_cat(x, y, s[1], s[2]);
+      break;
+    case MAX_SCAN:
+      if (s[2] != 0)
+        return;
+      max_scan(x, y, s[1], s[3]);
+      break;
+    case HISTOGRAM:
+      masked_histogram(x, y, s[1], s[2]);
+      break;
+    case DESCRIPTOR_TAIL:
+      if (s[2] != 1)
+        return;
+      descriptor_tail(x, y, s[1]);
+      break;
+    case SERIAL_CAS: {
+      // Numerical reference for one isolated caller. No hardware atomicity
+      // or barrier behavior is inferred from this fixture.
+      uint32_t old = *(uint32_t *)x;
+      if (old == s[1])
+        *(uint32_t *)x = s[2];
       *(uint32_t *)y = old;
       break;
     }

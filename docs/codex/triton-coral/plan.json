@@ -73,7 +73,7 @@
       "S9-03、S9-04",
       "G9",
       "固定版本的全部可移植单核语义在 core0 通过。G9 签核后才开始分层与物理多核。",
-      "固定前端 API 与上游回归，累计矩阵、向量、访存、Grid、JIT 和故障用例。",
+      "固定前端 API 与上游回归；已登记的形状、扫描、直方图、descriptor、CAS 和早期累计用例。",
       "共享 SRAM/DTCM。原生与设备软件路径均需验证。目标诊断需注明原因。"
     ],
     [
@@ -1773,7 +1773,7 @@
         "S9-03",
         "S9-04"
       ],
-      "positive_boundary": "FP32、BF16 widening、gather/scatter、sort、单 program atomic_add 的 AOT/JIT",
+      "positive_boundary": "FP32/BF16、gather/scatter、sort、原子及新增形状、扫描、直方图与 descriptor 的 AOT/JIT",
       "negative": "格式、布局、精度、资源、作用域或目标不支持时给出诊断",
       "exercise": "按覆盖表实现一项、验收一项，再跑单核累计",
       "gate_notes": "必验组合全部核销；通过后进入分层存储和多核。",
@@ -1788,6 +1788,15 @@
         "S9.scatter",
         "S9.sort",
         "S9.atomic-add",
+        "S9.shape.join-cat",
+        "S9.scan-max.forward",
+        "S9.scan-max.reverse",
+        "S9.scan-max.bad-axis",
+        "S9.histogram.masked",
+        "S9.descriptor.zero-padding",
+        "S9.descriptor.bad-stride",
+        "S9.atomic-cas.hit",
+        "S9.atomic-cas.miss",
         "S9.fp32.jit",
         "S9.bf16.jit",
         "S9.fp32-ieee-add.jit",
@@ -1796,13 +1805,25 @@
         "S9.gather.jit",
         "S9.scatter.jit",
         "S9.sort.jit",
-        "S9.atomic-add.jit"
+        "S9.atomic-add.jit",
+        "S9.shape.join-cat.jit",
+        "S9.scan-max.forward.jit",
+        "S9.scan-max.reverse.jit",
+        "S9.histogram.masked.jit",
+        "S9.descriptor.zero-padding.jit",
+        "S9.atomic-cas.hit.jit",
+        "S9.atomic-cas.miss.jit"
       ],
       "kernels": [
         "atomic_add_i32",
+        "atomic_cas_i32",
         "bf16_widen",
+        "descriptor_tail_i32",
         "fp32_add",
         "indexed_copy",
+        "joined_halves_i32",
+        "masked_histogram_i32",
+        "running_max_i32",
         "sort_i32",
         "tensor_gather_i32"
       ],
@@ -1821,13 +1842,13 @@
           [
             "S9-03",
             "按 API 补齐可移植的单核类型与算子。",
-            "`S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add` 及 JIT 镜像。 `S9.fp32-ieee-add`、`S9.tensor-gather.axis0`、`S9.tensor-gather.axis1` 及 JIT 镜像。`S9.tensor-gather.bad-axis` 检查拒绝路径。",
+            "基础类型、gather/scatter、sort、atomic_add 及 IEEE、张量 gather；新增形状、双向扫描、masked histogram、descriptor 和 CAS 的 AOT/JIT 及负例。",
             "可移植项在 core0 原生执行或软件展开，未实现项继续阻塞 G9。"
           ],
           [
             "S9-04",
             "对齐固定前端 API 与上游回归，完成累计验收。",
-            "用累计 S9 选择器验证所有已列单核用例；另核对覆盖表中的待补边界、资源和不支持项诊断。 完整累计生成 `g9.json`。使用 `--require-g9` 确认覆盖表逐项关闭。",
+            "运行 `single_core_inventory.py` 登记 API，再运行累计 S9。`--require-g9` 检查 `g9.json` 的所需用例与待补项。",
             "逐项关联标准源码和设备证据。仅跨核语义留到物理多核。"
           ]
         ]
@@ -2142,8 +2163,8 @@
     "abi_contract": "v2维持68B/3 binding/4 scalar；S3-02必须实现128B v3/8 binding/12 scalar及双端解析。S8六运行参数仅以v3作正例。",
     "source_of_truth": "任务、阶段及语法白名单以plan.json为统一数据源；check_plan.py防止MD/用例/ABI/XLSX漂移。进度沿用已有记录。",
     "generated_counts": {
-      "kernels": 26,
-      "cases": 153
+      "kernels": 31,
+      "cases": 169
     },
     "standard_route": "@triton.jit + kernel[grid](...)；S1/S2 用 AOT 启动，S3 起每个语义正例经 JIT 累计运行。ABI、调度、存储与非法 IR 用宿主断言或 lit。",
     "stage_lit": "examples/lit，默认 Coral 前端，显式 cuda 可独立做上游语义检查；dot 依赖实际目标回调。",
@@ -2428,7 +2449,7 @@
     ],
     [
       "S9",
-      "S9 的基础类型与不规则操作、S9.fp32-ieee-add、S9.tensor-gather.* 及 JIT 镜像；累计 S9",
+      "S9 基础扩展、IEEE 与张量 gather；形状、扫描、直方图、descriptor、单核 CAS及 AOT/JIT；累计 S9",
       "advanced-source.test；上游回归、逐 API 覆盖、IEEE 位模式及 g9.json",
       "固定版本的全部可移植单核语义在 core0 通过。G9 签核后才开始分层与物理多核。"
     ],
@@ -2473,7 +2494,7 @@
       "广播、reshape/transpose；constexpr；动态 for/while/if",
       "core0 | AOT / JIT",
       "Tensor / Linalg / SCF",
-      "S4.transpose.jit、S4.while.0",
+      "S4.transpose.jit、S4.while.0、S9.shape.join-cat、S9.shape.join-cat.jit",
       "检查循环携带、零迭代、形状变换、JIT helper 和坏形状诊断。"
     ],
     [
@@ -2497,7 +2518,7 @@
       "i32；BLOCK 超 VLEN、尾块、并列和极值",
       "core0 | AOT / JIT",
       "Vector→RVV；排序选择算法",
-      "S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort.jit",
+      "S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort、S9.sort.jit、S9.scan-max.forward、S9.scan-max.forward.jit、S9.scan-max.reverse、S9.scan-max.reverse.jit、S9.scan-max.bad-axis、S9.histogram.masked、S9.histogram.masked.jit",
       "精确核对整数与并列规则；声明 RVV 的用例绑定执行区间内的指令轨迹。"
     ],
     [
@@ -2521,7 +2542,7 @@
       "i32 add，返回旧值并更新；逐项登记原子操作和内存序",
       "core0 | AOT / JIT",
       "声明并验证设备原子路径",
-      "S9.atomic-add、S9.atomic-add.jit",
+      "S9.atomic-add、S9.atomic-add.jit、S9.atomic-cas.hit、S9.atomic-cas.hit.jit、S9.atomic-cas.miss、S9.atomic-cas.miss.jit",
       "单 program 原子、内存序和核内同步在 core0 验收。跨核竞争和进展在多核验收。"
     ],
     [
@@ -2529,7 +2550,7 @@
       "shape/stride/padding；内联汇编和特定目标 API 各自列项",
       "core0 | 前端 / 设备",
       "合法访存、软件端实现或诊断",
-      "待补标准源正/负用例",
+      "S9.descriptor.zero-padding、S9.descriptor.zero-padding.jit、S9.descriptor.bad-stride",
       "可移植 descriptor 用 core0 访存验收。目标专用接口分别登记约束和诊断。"
     ],
     [
@@ -2583,6 +2604,67 @@
     "装载、资源与恢复": [
       "无 DMA 的资源越界、trap、超时与安全重用",
       "编译期和设备端断言、适用的调试接口及对应诊断"
+    ]
+  },
+  "single_core_api_cases": {
+    "associative_scan": [
+      "S9.scan-max.forward",
+      "S9.scan-max.forward.jit",
+      "S9.scan-max.reverse",
+      "S9.scan-max.reverse.jit",
+      "S9.scan-max.bad-axis"
+    ],
+    "atomic_add": [
+      "S9.atomic-add",
+      "S9.atomic-add.jit"
+    ],
+    "atomic_cas": [
+      "S9.atomic-cas.hit",
+      "S9.atomic-cas.hit.jit",
+      "S9.atomic-cas.miss",
+      "S9.atomic-cas.miss.jit"
+    ],
+    "cat": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ],
+    "debug_barrier": [
+      "S9.atomic-cas.hit",
+      "S9.atomic-cas.hit.jit",
+      "S9.atomic-cas.miss",
+      "S9.atomic-cas.miss.jit"
+    ],
+    "gather": [
+      "S9.tensor-gather.axis0",
+      "S9.tensor-gather.axis0.jit",
+      "S9.tensor-gather.axis1",
+      "S9.tensor-gather.axis1.jit",
+      "S9.tensor-gather.bad-axis"
+    ],
+    "histogram": [
+      "S9.histogram.masked",
+      "S9.histogram.masked.jit"
+    ],
+    "join": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ],
+    "make_tensor_descriptor": [
+      "S9.descriptor.zero-padding",
+      "S9.descriptor.zero-padding.jit",
+      "S9.descriptor.bad-stride"
+    ],
+    "reshape": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ],
+    "sort": [
+      "S9.sort",
+      "S9.sort.jit"
+    ],
+    "split": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
     ]
   }
 }

@@ -105,6 +105,11 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
             raise ValueError("invalid G9 pending checks: " + name)
         if not required and not pending[name]:
             raise ValueError("G9 coverage has neither a case nor a pending check: " + name)
+    coverage_ids = {identity for required in coverage.values() for identity in required}
+    for name, required in data["single_core_api_cases"].items():
+        if (not name.isidentifier() or not isinstance(required, list) or
+                not required or not set(required) <= coverage_ids or len(set(required)) != len(required)):
+            raise ValueError("invalid single-core API case mapping: " + name)
     counts = data["testing"]["generated_counts"]
     if counts != {"kernels": len({name for stage in actual for name in stage["kernels"]}), "cases": len(catalog)}:
         raise ValueError("generated case/kernel counts differ")

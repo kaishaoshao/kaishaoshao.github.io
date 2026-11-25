@@ -14,7 +14,10 @@ MODULE_KERNELS = {
     "s5_collectives": ("reduce_sum", "reduce_max", "argmax_i32", "prefix_sum"),
     "s6_grid": ("grid_ids", "grid_ids_3d"),
     "s8_dot": ("matmul_i8",),
-    "s9_extended": ("fp32_add", "bf16_widen", "indexed_copy", "tensor_gather_i32", "sort_i32", "atomic_add_i32"),
+    "s9_extended": (
+        "fp32_add", "bf16_widen", "indexed_copy", "tensor_gather_i32", "sort_i32", "atomic_add_i32",
+        "joined_halves_i32", "running_max_i32", "masked_histogram_i32", "descriptor_tail_i32", "atomic_cas_i32",
+    ),
 }
 _KERNEL_MODULES = {name: module for module, names in MODULE_KERNELS.items() for name in names}
 

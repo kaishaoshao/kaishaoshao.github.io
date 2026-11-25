@@ -1,6 +1,7 @@
 """S9 case definitions."""
 
 import copy
+from itertools import accumulate
 
 from .inputs import SENTINEL, buffer, step
 
@@ -58,3 +59,51 @@ def add_cases(add):
     add("S9.atomic-add", "S9", [step("atomic_add_i32", {"Counter": buffer("i32", [41]),
         "Old": buffer("i32", [SENTINEL])}, {"DELTA": 2}, expected={"Counter": [43], "Old": [41]})],
         optional=True, capability="atomic_add.single_program.aot", requires_stage="S5", required_from="S9")
+
+
+    # Observe the join and the split/cat independently. The last lane is masked.
+    left, right = [11, -4, 7], [20, 8, -3]
+    n, block = len(left), 4
+    pairs = [item for pair in zip([*left, 0], [*right, 0]) for item in pair]
+    add("S9.shape.join-cat", "S9", [step("joined_halves_i32", {
+        "X": buffer("i32", left + right), "Y": buffer("i32", [SENTINEL] * (4 * block)),
+    }, {"N": n}, {"BLOCK": block}, expected={"Y": pairs + [*right, 0, *left, 0]})])
+
+    values = [-10, -14, -3, -8, -9]
+    for reverse in (False, True):
+        direction = "reverse" if reverse else "forward"
+        maxima = list(accumulate(reversed(values) if reverse else values, max))
+        if reverse:
+            maxima.reverse()
+        scan = step("running_max_i32", {
+            "X": buffer("i32", values), "Y": buffer("i32", [SENTINEL] * len(values)),
+        }, {"N": len(values)}, {"BLOCK": 8, "AXIS": 0, "REVERSE": reverse}, expected={"Y": maxima})
+        add(f"S9.scan-max.{direction}", "S9", [scan])
+    bad_scan = copy.deepcopy(scan)
+    bad_scan["constants"]["AXIS"] = 2
+    add("S9.scan-max.bad-axis", "S9", [bad_scan], error="NC_UNSUPPORTED_SHAPE")
+
+    # Unloaded lanes get zero, but must not increase bin zero.
+    values = [0, 3, 3, 1, 7]
+    bins = 8
+    add("S9.histogram.masked", "S9", [step("masked_histogram_i32", {
+        "X": buffer("i32", values), "Y": buffer("i32", [SENTINEL] * bins),
+    }, {"N": len(values)}, {"BLOCK": 8, "BINS": bins},
+        expected={"Y": [values.count(bin_index) for bin_index in range(bins)]})])
+
+    rows, width, stride = 3, 8, 12
+    data = [i - 10 for i in range(rows * stride)]
+    desc = step("descriptor_tail_i32", {
+        "X": buffer("i32", data), "Y": buffer("i32", [SENTINEL] * (2 * width)),
+    }, {"N": rows}, {"LAST_STRIDE": 1},
+        expected={"Y": data[2 * stride:2 * stride + width] + [0] * width})
+    add("S9.descriptor.zero-padding", "S9", [desc])
+    bad_desc = copy.deepcopy(desc)
+    bad_desc["constants"]["LAST_STRIDE"] = 2
+    add("S9.descriptor.bad-stride", "S9", [bad_desc], error="NC_UNSUPPORTED_SHAPE")
+
+    for operation, comparison in (("hit", 41), ("miss", 9)):
+        add(f"S9.atomic-cas.{operation}", "S9", [step("atomic_cas_i32", {
+            "Counter": buffer("i32", [41]), "Old": buffer("i32", [SENTINEL]),
+        }, {"EXPECTED": comparison, "REPLACEMENT": 72},
+            expected={"Counter": [72 if comparison == 41 else 41], "Old": [41]})])

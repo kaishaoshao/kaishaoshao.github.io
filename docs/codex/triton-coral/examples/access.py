@@ -63,6 +63,23 @@ def program_accesses(step, program):
         add("Index", "read", offsets)
         add("X", "read", offsets if k["SCATTER"] else indices)
         add("Y", "write", indices if k["SCATTER"] else offsets)
+    elif name == "joined_halves_i32":
+        add("X", "read", range(2 * a["N"]))
+        add("Y", "write", range(4 * k["BLOCK"]))
+    elif name == "running_max_i32":
+        add("X", "read", range(a["N"]))
+        add("Y", "write", range(a["N"]))
+    elif name == "masked_histogram_i32":
+        add("X", "read", range(a["N"]))
+        add("Y", "write", range(k["BINS"]))
+    elif name == "descriptor_tail_i32":
+        add("X", "read", (row * 12 + col for row in range(2, min(4, a["N"])) for col in range(8)))
+        add("Y", "write", range(16))
+    elif name == "atomic_cas_i32":
+        add("Counter", "read", [0])
+        if step["buffers"]["Counter"]["values"][0] == a["EXPECTED"]:
+            add("Counter", "write", [0])
+        add("Old", "write", [0])
     elif name == "atomic_add_i32":
         add("Counter", "read", [0])
         add("Counter", "write", [0])

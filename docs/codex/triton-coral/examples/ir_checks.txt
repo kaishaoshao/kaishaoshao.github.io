@@ -110,3 +110,39 @@
 // IEEEADD: arith.constant dense<-0.000000e+00>
 // IEEEADD: arith.addf
 // GATHERBADAXIS: gather axis 2 must be < source rank (2)
+
+// JOINCAT-LABEL: tt.func public @joined_halves_i32
+// JOINCAT: tt.call @{{.*}}_join_lanes
+// JOINCAT: tt.split
+// JOINCAT: tt.reshape
+// JOINCAT: tt.store
+// JOINCAT: tt.join
+// JOINCAT: tt.trans
+// JOINCAT: tt.reshape
+// JOINCAT: tt.store
+// JOINCAT-LABEL: tt.func private @{{.*}}_join_lanes
+// JOINCAT: tt.join
+
+// SCANMAXFWD-LABEL: tt.func public @running_max_i32
+// SCANMAXFWD: "tt.scan"{{.*}}axis = 0 : i32, reverse = false
+// SCANMAXFWD: tt.scan.return
+
+// SCANMAXREV-LABEL: tt.func public @running_max_i32
+// SCANMAXREV: "tt.scan"{{.*}}axis = 0 : i32, reverse = true
+// SCANMAXREV: tt.scan.return
+
+// HISTOGRAM-LABEL: tt.func public @masked_histogram_i32
+// HISTOGRAM: %[[VALID:[^ ]+]] = arith.cmpi
+// HISTOGRAM: tt.histogram {{.*}}, %[[VALID]]
+
+// DESCTAIL-LABEL: tt.func public @descriptor_tail_i32
+// DESCTAIL: tt.make_tensor_descriptor
+// DESCTAIL: tt.descriptor_load
+// DESCTAIL: tt.store
+
+// ATOMICCAS-LABEL: tt.func public @atomic_cas_i32
+// ATOMICCAS: tt.atomic_cas acq_rel, cta
+// ATOMICCAS: ttg.barrier all
+// ATOMICCAS: tt.store
+// SCANBADAXIS: invalid axis 2. Expected -1 <= axis < 1
+// DESCBADSTRIDE: Tensor descriptor last dim must be 1 but got 2

@@ -20,6 +20,7 @@ from run_stage import (
     artifact, check_elf, check_executed_instructions, check_trace, check_values,
     digest, g9_report, request_for, verify_response,
 )
+from single_core_inventory import make_inventory
 from stage_cases.inputs import vector
 from suite import STAGE_ORDER, cases, inventory
 
@@ -118,7 +119,10 @@ class TutorialContractTests(unittest.TestCase):
         sources = {}
         for path in (HERE / "kernels").glob("s*.py"):
             module = ast.parse(path.read_text(encoding="utf-8"))
-            sources[path.stem] = tuple(n.name for n in module.body if isinstance(n, ast.FunctionDef))
+            sources[path.stem] = tuple(
+                node.name for node in module.body
+                if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
+            )
         self.assertEqual(sources, MODULE_KERNELS)
         names = {name for group in sources.values() for name in group}
         self.assertEqual({s["kernel"] for c in items for s in c["steps"]}, names)
@@ -274,6 +278,39 @@ class TutorialContractTests(unittest.TestCase):
                 self.assertEqual(program_accesses(item, [0, 0, 0]), expected)
                 check_trace(_synthetic_trace(item, case), item, case)
         self.assertEqual(self.by_id["S9.tensor-gather.bad-axis"]["error"], "NC_UNSUPPORTED_SHAPE")
+
+    def test_single_core_inventory_marks_unregistered_exports(self):
+        mapped = {"join": ["S9.shape.join-cat"]}
+        report = make_inventory("pinned", ["join", "reshape", "join"], mapped)
+        self.assertEqual(report["scope"], "frontend-inventory")
+        self.assertEqual(report["apis"], [
+            {"name": "join", "case_ids": ["S9.shape.join-cat"], "status": "registered"},
+            {"name": "reshape", "case_ids": [], "status": "pending"},
+        ])
+        with self.assertRaisesRegex(ValueError, "registered API missing"):
+            make_inventory("pinned", ["reshape"], mapped)
+
+    def test_s9_new_access_contracts_and_independent_results(self):
+        checks = {
+            "S9.shape.join-cat": {"Y": [11, 20, -4, 8, 7, -3, 0, 0, 20, 8, -3, 0, 11, -4, 7, 0]},
+            "S9.scan-max.forward": {"Y": [-10, -10, -3, -3, -3]},
+            "S9.scan-max.reverse": {"Y": [-3, -3, -3, -8, -9]},
+            "S9.histogram.masked": {"Y": [1, 1, 0, 2, 0, 0, 0, 1]},
+            "S9.descriptor.zero-padding": {"Y": list(range(14, 22)) + [0] * 8},
+            "S9.atomic-cas.hit": {"Counter": [72], "Old": [41]},
+            "S9.atomic-cas.miss": {"Counter": [41], "Old": [41]},
+        }
+        for identity, outputs in checks.items():
+            with self.subTest(case=identity):
+                case = self.by_id[identity]
+                item = case["steps"][0]
+                self.assertEqual(item["expected"], outputs)
+                self.assertEqual(self.by_id[identity + ".jit"]["steps"], case["steps"])
+                check_trace(_synthetic_trace(item, case), item, case)
+        descriptor = self.by_id["S9.descriptor.zero-padding"]["steps"][0]
+        self.assertEqual(program_accesses(descriptor, [0, 0, 0])[("X", "read")], set(range(24, 32)))
+        miss = self.by_id["S9.atomic-cas.miss"]["steps"][0]
+        self.assertNotIn(("Counter", "write"), program_accesses(miss, [0, 0, 0]))
 
     def test_g9_requires_closed_coverage_even_when_registered_cases_pass(self):
         plan = json.loads((HERE.parent / "plan.json").read_text())

@@ -1,4 +1,4 @@
-"""Check FP32/BF16, indexing and sort reference implementations on RV32."""
+"""Check the S9 reference implementations on RV32 and verify source TTIR."""
 import argparse
 import json
 import os
@@ -21,7 +21,10 @@ from suite import cases
 
 BASE, INDEX, OUT, DONE = 0x20000000, 0x20000400, 0x20000800, 0x20000C00
 IDS = ("S9.fp32", "S9.bf16", "S9.fp32-ieee-add", "S9.gather", "S9.scatter",
-       "S9.tensor-gather.axis0", "S9.tensor-gather.axis1", "S9.sort", "S9.atomic-add")
+       "S9.tensor-gather.axis0", "S9.tensor-gather.axis1", "S9.sort", "S9.atomic-add",
+       "S9.shape.join-cat", "S9.scan-max.forward", "S9.scan-max.reverse", "S9.histogram.masked",
+       "S9.descriptor.zero-padding", "S9.atomic-cas.hit", "S9.atomic-cas.miss")
+DIAGNOSTICS = ("S9.tensor-gather.bad-axis", "S9.scan-max.bad-axis", "S9.descriptor.bad-stride")
 FORMATS = {"i32": "i", "f32": "f", "bf16": "H"}
 
 
@@ -42,6 +45,16 @@ def conversion(case_id, step):
              "S9.atomic-add": (6, s.get("DELTA"))}
     if case_id.startswith("S9.tensor-gather"):
         return (4, *(c[k] for k in ("ROWS", "COLS", "INDEX_ROWS", "INDEX_COLS", "AXIS")))
+    if case_id == "S9.shape.join-cat":
+        return (7, s["N"], c["BLOCK"])
+    if case_id.startswith("S9.scan-max."):
+        return (8, s["N"], c["AXIS"], int(c["REVERSE"]))
+    if case_id == "S9.histogram.masked":
+        return (9, s["N"], c["BINS"])
+    if case_id.startswith("S9.descriptor."):
+        return (10, s["N"], c["LAST_STRIDE"])
+    if case_id.startswith("S9.atomic-cas."):
+        return (11, s["EXPECTED"], s["REPLACEMENT"])
     return fixed[case_id]
 
 
@@ -79,7 +92,10 @@ def main():
         env=os.environ | {"TRITON_BACKENDS_IN_TREE": "1"})
     for case, prefix in (("S9.tensor-gather.axis0", "TENSORGATHER0"),
                          ("S9.tensor-gather.axis1", "TENSORGATHER1"),
-                         ("S9.fp32-ieee-add", "IEEEADD"), ("S9.atomic-add", "ATOMIC")):
+                         ("S9.fp32-ieee-add", "IEEEADD"), ("S9.atomic-add", "ATOMIC"),
+                         ("S9.shape.join-cat", "JOINCAT"), ("S9.scan-max.forward", "SCANMAXFWD"),
+                         ("S9.scan-max.reverse", "SCANMAXREV"), ("S9.histogram.masked", "HISTOGRAM"),
+                         ("S9.descriptor.zero-padding", "DESCTAIL"), ("S9.atomic-cas.hit", "ATOMICCAS")):
         run(tools / "FileCheck", EXAMPLES / "ir_checks.txt", f"--check-prefix={prefix}",
             f"--input-file={ttir / (case + '.0.ttir')}")
     elf = out / "extended-linux.elf"
@@ -95,7 +111,7 @@ def main():
 
     inventory = {case["id"]: case for case in cases()}
     report = {}
-    for key in (*IDS, "S9.tensor-gather.bad-axis"):
+    for key in (*IDS, *DIAGNOSTICS):
         case = inventory[key]
         step = case["steps"][0]
         buffers = step["buffers"]
@@ -111,9 +127,9 @@ def main():
         result = run(args.qemu, elf, input=frame + memory, capture_output=True, timeout=15).stdout
         assert len(result) == len(memory)
         done = struct.unpack_from("<I", result, DONE - BASE)[0]
-        if key == "S9.tensor-gather.bad-axis":
+        if key in DIAGNOSTICS:
             assert done == 0 and result == memory
-            outputs = {"fixture_error": "invalid axis, no writes"}
+            outputs = {"fixture_error": "invalid axis or stride, no writes"}
         else:
             assert done == 1
             outputs = {name: read(result, buffers[name], locations[name]) for name in step["expected"]}

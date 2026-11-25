@@ -31,6 +31,44 @@
 
 每批通过标准源码、小 kernel 与适用的上游回归。完成后继续 [8.2](02-single-core-acceptance.md) 核销覆盖表。
 
+## 第一批新增用例与实现位置
+
+五个 kernel 在 [s9_extended.py](../../examples/kernels/s9_extended.py)，输入和独立真值在 [阶段用例](../../examples/stage_cases/s9_extended.py)。每个正例都进入 AOT 和标准 JIT。先用表中的标量实现对照出错的 lane，再在正式流水线对应的转换中实现。
+
+| Kernel | 正式 lowering 要实现什么 | 如何对照 |
+| --- | --- | --- |
+| `joined_halves_i32` | 先内联普通 JIT helper。`tt.join` 在末维交织两组值，`tt.split` 取末维的第 0、1 项。`tl.cat` 在本版本由 join、转置与 reshape 构造。用结构化张量操作表达元素映射，或在 bufferization 后用索引循环。 | `S9.shape.join-cat` 让 `N=3`、`BLOCK=4`。两段输出分别观察 join 的交织顺序及 split/cat 的拼接顺序，末尾缺的 lane 为 0。 |
+| `running_max_i32` | 在结构化转换中保留 `tt.scan` 的 combine 和方向。先把一维扫描映射成带携带值的 `scf.for`。正向从低索引推进，反向从最后一个有效 lane 推进。保留 combine 的操作数顺序，便于接非交换的 combine。 | `S9.scan-max.forward` 和 `S9.scan-max.reverse` 比较全负输入的每个前缀或后缀，`S9.scan-max.bad-axis` 检查非法轴诊断。 |
+| `masked_histogram_i32` | 先在单 program 的 scratch 清零 bin，再为每个有效输入更新对应 bin，最后一次写回。掩码和 bin 范围检查都要早于更新。 | `S9.histogram.masked` 的尾部载入值为 0，假 lane 不能增加 bin 0。 |
+| `descriptor_tail_i32` | 在 descriptor 展开中保留动态 shape、行 stride、tile shape 和 padding。分别算每维坐标并做界限判断，合法 lane 走普通 load，越界 lane 产出零。固定 32 位目标上，先证明地址计算落在设备窗口再降低指针。 | `S9.descriptor.zero-padding` 的逻辑宽度为 8、行 stride 为 12，从第 2 行起读取两行。只允许读取元素 24–31，第二行全为零。`S9.descriptor.bad-stride` 断言末维 stride 必须为 1。 |
+| `atomic_cas_i32` | 在目标转换中保留 CAS 的旧值、比较失败语义、`acq_rel` 和 `cta`。按实际设备同步契约选择原子实现。只有证明核内同步与内存效果仍成立时，才可简化 `ttg.barrier`。 | `S9.atomic-cas.hit` 写回 72 并返回旧值 41，`S9.atomic-cas.miss` 读旧值且原计数器保持 41。lit 检查前端保留作用域及 barrier，设备内存序另做交互验证。 |
+
+在本节参考程序中，descriptor 的标量展开形如下面。`source_row` 落在动态 shape 内才读取设备地址。步骤移到正式转换时，用 `scf.if` 或有真实屏蔽语义的 load 表达该分支。
+
+```c
+for (uint32_t row = 0; row < 2; ++row) {
+  uint32_t source_row = 2 + row;
+  for (uint32_t col = 0; col < 8; ++col)
+    y[row * 8 + col] = source_row < rows ? x[source_row * 12 + col] : 0;
+}
+```
+
+在已配置的开发环境运行源码 lit 检查。预期 `advanced-source.test` 通过，包括 scan 反向属性、descriptor 读取、CAS 与 barrier，以及非法轴和 stride 的前端诊断。
+
+```bash
+TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
+  -D frontend=coral -D python="$CORAL_PYTHON" -D filecheck="$CORAL_FILECHECK" \
+  -D out="$CORAL_TEST_OUT/s9-lit" "$CORAL_TUTORIAL/lit/advanced-source.test"
+```
+
+正式后端加入转换后，用同一个测试 runner 先测一个算子的 AOT/JIT，再练下一项。
+
+```bash
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S9 \
+  --case S9.shape.join-cat --case S9.shape.join-cat.jit \
+  --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/s9-shape-device"
+```
+
 ## 运行扩展算子的参考源码
 
 源码在 [extended.c](../../examples/ch08/extended.c)，测试在 [run.py](../../examples/ch08/run.py)。按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置环境：
@@ -38,6 +76,9 @@
 ```bash
 "$py" -B "$examples/ch08/run.py" --sdk "$sdk" --out "$out"
 ```
+
+预期打印 `PASS ch08: 19 RV32/QEMU reference checks`。C 程序验证标量展开的数值，CAS 部分只模拟隔离调用的结果。`summary.json` 标明 QEMU 参考执行，G9 的证据仍由正式适配器收集。
+
 
 预期 `PASS ch08: 10 RV32/QEMU reference checks`。打开 `ttir/` 区分按地址的 gather/scatter 与 `tt.gather`，打开 `extended.dis` 核对 `fadd.s`。IEEE 用例检查负零、无穷和次正规数的位模式，并允许 NaN payload 变化。非法轴执行前拒绝写出。`S9.atomic-add` 的参考只验证单 program 的旧值和新值。并发原子性、scope 和内存序需要正式设备的专门竞争测试。
 

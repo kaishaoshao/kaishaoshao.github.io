@@ -4,3 +4,13 @@
 # RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=TENSORGATHER1 --input-file=%t/S9.tensor-gather.axis1.0.ttir
 # RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=IEEEADD --input-file=%t/S9.fp32-ieee-add.0.ttir
 # RUN: not %coral_python -c "import sys; sys.path.insert(0, sys.argv[1]); from dump_ttir import make_ttir; from suite import cases; case = next(c for c in cases() if c['id'] == 'S9.tensor-gather.bad-axis'); make_ttir(case['steps'][0], frontend_target=sys.argv[2])" %S/.. %coral_frontend 2>&1 | %coral_filecheck %S/../ir_checks.txt --check-prefix=GATHERBADAXIS
+
+# RUN: %coral_python %S/../dump_ttir.py --frontend-target %coral_frontend --stage S9 --case S9.shape.join-cat --case S9.scan-max.forward --case S9.scan-max.reverse --case S9.histogram.masked --case S9.descriptor.zero-padding --case S9.atomic-cas.hit --output %t/coverage
+# RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=JOINCAT --input-file=%t/coverage/S9.shape.join-cat.0.ttir
+# RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=SCANMAXFWD --input-file=%t/coverage/S9.scan-max.forward.0.ttir
+# RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=SCANMAXREV --input-file=%t/coverage/S9.scan-max.reverse.0.ttir
+# RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=HISTOGRAM --input-file=%t/coverage/S9.histogram.masked.0.ttir
+# RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=DESCTAIL --input-file=%t/coverage/S9.descriptor.zero-padding.0.ttir
+# RUN: %coral_filecheck %S/../ir_checks.txt --check-prefix=ATOMICCAS --input-file=%t/coverage/S9.atomic-cas.hit.0.ttir
+# RUN: not %coral_python -c "import sys; sys.path.insert(0, sys.argv[1]); from dump_ttir import make_ttir; from suite import cases; case = next(c for c in cases() if c['id'] == sys.argv[3]); make_ttir(case['steps'][0], frontend_target=sys.argv[2])" %S/.. %coral_frontend S9.scan-max.bad-axis 2>&1 | %coral_filecheck %S/../ir_checks.txt --check-prefix=SCANBADAXIS
+# RUN: not %coral_python -c "import sys; sys.path.insert(0, sys.argv[1]); from dump_ttir import make_ttir; from suite import cases; case = next(c for c in cases() if c['id'] == sys.argv[3]); make_ttir(case['steps'][0], frontend_target=sys.argv[2])" %S/.. %coral_frontend S9.descriptor.bad-stride 2>&1 | %coral_filecheck %S/../ir_checks.txt --check-prefix=DESCBADSTRIDE

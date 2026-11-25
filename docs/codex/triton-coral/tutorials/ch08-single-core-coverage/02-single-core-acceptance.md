@@ -6,14 +6,14 @@
 
 ## 2. 列出固定版本的单核覆盖项
 
-先记下 Triton 提交，并用该工作树对应的 Python 列出 `triton.language` 的公开 API。`CORAL_REPO` 指向当前 `triton-coral` 工作树。
+先用 [single_core_inventory.py](../../examples/single_core_inventory.py) 从当前构建读取 `triton.language` 的公开 API。脚本核对导入位置和语言源码所属的 Git 提交，把每个名字写入清单。
 
 ```bash
-git -C "$CORAL_REPO" rev-parse HEAD
-"$CORAL_PYTHON" -c 'import triton.language as tl; print(tl.__file__); print("\n".join(sorted(set(tl.__all__))))'
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/single_core_inventory.py" \
+  --repo "$CORAL_REPO" --output "$CORAL_TEST_OUT/single-core-api.json"
 ```
 
-确认打印出的 `tl.__file__` 来自同一构建。逐项记录 API、合法 dtype 和 layout 组合、资源边界以及对应的标准 Triton 测试。先用小 kernel 定位问题，再挑出固定版本 `python/test/unit/language/test_core.py`、`test_tensor_descriptor.py` 和 `python/test/unit/runtime/test_launch.py` 中可移植的用例，用 Coral 运行它们。遇到测试依赖 CUDA buffer 或设备能力查询时，适配测试的设备和数据搬运入口，保留 kernel、输入及断言。
+`registered` 说明已有用例 ID，`pending` 提醒继续登记。实际通过状态以设备报告为准。映射保存在 `plan.json` 的 `single_core_api_cases`，由 `check_plan.py` 验证它们属于 G9 的覆盖表。每次增加算子，补上运行模式、合法 dtype/layout、资源边界和设备证据。先用小 kernel 定位问题，再挑出固定版本 `python/test/unit/language/test_core.py`、`test_tensor_descriptor.py` 和 `python/test/unit/runtime/test_launch.py` 中可移植的用例，用 Coral 运行它们。遇到测试依赖 CUDA buffer 或设备能力查询时，适配测试的设备和数据搬运入口，保留 kernel、输入及断言。
 
 | 情况 | G9 如何验收 |
 | --- | --- |

@@ -1,6 +1,6 @@
 # Triton Coral 开发教程与实施计划
 
-更新日期 2026-11-23（Asia/Shanghai）。
+更新日期 2026-11-25（Asia/Shanghai）。
 
 **后端骨架已搭建。接下来让 `scalar_copy` 从 Triton 源码生成真实 RV32 ELF，在 core0 上写回 −37。** 先复跑 S0 的前端检查，再进入单核闭环。ch02 的参考实现已在 RTL 验证，工程实现从当前工作树状态继续。
 
@@ -92,7 +92,7 @@ triton-coral/
 
 ## 大阶段目标
 
-**教学顺序**  `S0` → `S1` → `S2` → `S3` → `S4` → `S5` → `S8` → `S9` → `S7` → `S6` → `S10`。任务和用例 ID 保留，ID 的数字前缀不代表当前章节位置。S7 先完成单核分层课，S6 再学习共享 SRAM 多核。S6 的调度技术前置是 G9。G10 同时依赖 G7 和 G6。
+**教学顺序**  `S0` → `S1` → `S2` → `S3` → `S4` → `S5` → `S8` → `S9` → `S7` → `S6` → `S10`。任务和用例 ID 保留，ID 的数字前缀不代表当前章节位置。先在 S9 通过 G9，再做 S7 的单核多级存储。教程在 G7 通过后进入 S6 的共享 SRAM 多核。S6 的调度技术前置是 G9，G10 同时依赖 G7 和 G6。
 
 | 阶段 | 先实现什么 | 任务 | 验收出口 | 通过标准 |
 | --- | --- | --- | --- | --- |
@@ -103,7 +103,7 @@ triton-coral/
 | S4 | 二维访存与循环 / TTS-Linalg | S4-01～S4-06 | G4 | 二维 stride、广播、reshape/transpose、运行时 for/while/if 在结构化主线执行正确。 |
 | S5 | 整数归约、扫描与 RVV | S5-01～S5-03 | G5 | sum/max 产生实际执行的 RVV 指令。argmax 并列与整数前缀扫描算对。 |
 | S8 | 单核 dot 与 Zvt | S8-01～S8-04 | G8 | INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。 |
-| S9 | 单核语法补齐与验收 | S9-03、S9-04 | G9 | 约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。 |
+| S9 | 单核语法补齐与验收 | S9-03、S9-04 | G9 | 固定版本的全部可移植单核语义在 core0 通过。G9 签核后才开始分层与物理多核。 |
 | S7 | core0 多级存储与 DMA | S7-01～S7-04 | G7 | 同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。 |
 | S6 | 共享 SRAM 多核调度 | S6-01～S6-04 | G6 | 复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。 |
 | S10 | 多核分层与执行优化 | S7-05、S9-01～S9-02 | G10 | 四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。 |
@@ -281,7 +281,7 @@ triton-coral/
 
 ### S9 单核语法补齐与验收
 
-**本阶段目标**  补齐约定的单核语法和类型，并用 G9 检查实际执行、边界和能力登记。S9-03 可在 G5 后独立开发。
+**本阶段目标**  按固定前端补齐全部可移植单核语义，并用 G9 核对设备证据。S9-03 可在 G5 后独立开发。
 
 从 FP32 加法的源码出发，逐项覆盖类型、数值和间接访存。每个条目登记合法组合、AOT/JIT 实现路径及测试。G9 的累计命令覆盖全部基础扩展及单核矩阵。 [第 8 章](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) [Kernel](examples/kernels/s9_extended.py) · [用例和参考](examples/stage_cases/s9_extended.py)
 
@@ -294,10 +294,10 @@ triton-coral/
 
 | 小阶段 | 要完成的目标 | 测试与通过证据 | 实现注意 |
 | --- | --- | --- | --- |
-| S9-03 | 逐项补齐单核类型、非规则访存、排序与原子。 | `S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add` 及 JIT 镜像。 `S9.fp32-ieee-add`、`S9.tensor-gather.axis0`、`S9.tensor-gather.axis1` 及 JIT 镜像。`S9.tensor-gather.bad-axis` 检查拒绝路径。 | 逐操作登记精度与软件/原生路径。未补齐的组合按覆盖表阻塞承诺或给出诊断。 |
-| S9-04 | 按覆盖表完成单核累计验收。 | 用累计 S9 选择器验证所有已列单核用例；另核对覆盖表中的待补边界、资源和不支持项诊断。 完整累计生成 `g9.json`。使用 `--require-g9` 确认覆盖表逐项关闭。 | 用标准源码及设备证据核销，每个目标和模式分别登记。此门禁通过后再开始多核。 |
+| S9-03 | 按 API 补齐可移植的单核类型与算子。 | `S9.fp32`、`S9.bf16`、`S9.gather`、`S9.scatter`、`S9.sort`、`S9.atomic-add` 及 JIT 镜像。 `S9.fp32-ieee-add`、`S9.tensor-gather.axis0`、`S9.tensor-gather.axis1` 及 JIT 镜像。`S9.tensor-gather.bad-axis` 检查拒绝路径。 | 可移植项在 core0 原生执行或软件展开，未实现项继续阻塞 G9。 |
+| S9-04 | 对齐固定前端 API 与上游回归，完成累计验收。 | 用累计 S9 选择器验证所有已列单核用例；另核对覆盖表中的待补边界、资源和不支持项诊断。 完整累计生成 `g9.json`。使用 `--require-g9` 确认覆盖表逐项关闭。 | 逐项关联标准源码和设备证据。仅跨核语义留到物理多核。 |
 
-**G9 验收**  约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。
+**G9 验收**  固定版本的全部可移植单核语义在 core0 通过。G9 签核后才开始分层与物理多核。
 
 ### S7 core0 多级存储与 DMA
 
@@ -465,7 +465,7 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 | S4 | S4.stride-broadcast.jit、S4.transpose.jit、S4.loop.*、S4.while.* | structured-and-grid.test；真实 TTS、Linalg、Bufferization verifier | 非紧密 stride、转置、循环携带量和 0 次迭代算对。 |
 | S5 | S5.reduce_sum.*、S5.reduce_max.*、S5.argmax.*、S5.scan.jit | REDUCE/SCAN；RVV 指令轨迹和 VLEN 边界；逐 launch 核对归约 opcode、PC、ELF | 验证规约初值、argmax 并列、scan 前缀、RVV 尾块。 |
 | S8 | S8.dot.*.mask1 与 JIT；S8.state-reload；S8.reject-v2、S8.bad-tile | dot.test；tile 合法性、Zvt 轨迹和同会话顺序；逐 launch 核对 vtmms.tvv、PC、ELF | INT8→INT32 在共享 SRAM 和 DTCM 完成数值、尾部、真实 Zvt 及同会话状态切换验收。 |
-| S9 | S9 的基础类型与不规则操作、S9.fp32-ieee-add、S9.tensor-gather.* 及 JIT 镜像；累计 S9 | advanced-source.test；逐组合覆盖表、IEEE 位模式、资源及 g9.json | 约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。 |
+| S9 | S9 的基础类型与不规则操作、S9.fp32-ieee-add、S9.tensor-gather.* 及 JIT 镜像；累计 S9 | advanced-source.test；上游回归、逐 API 覆盖、IEEE 位模式及 g9.json | 固定版本的全部可移植单核语义在 core0 通过。G9 签核后才开始分层与物理多核。 |
 | S7 | S7.tiers.mask1 与 JIT；S7.hbf-write、S7.owner、S7.dma-mid | DMA 路径、buffer 版本、停止与重启断言 | 同一 block kernel 在 core0 完成 HBF→3D DRAM→DTCM→3D DRAM，验证边界和恢复。 |
 | S6 | S6.grid.*、S6.dot.shared.mask15.jit | GRID3D；核掩码、唯一写入和队列回收断言 | 复用逻辑 Grid 和单核矩阵，1/2/4 核调度与 core0 数值一致，队列、事件和隔离正确。 |
 | S10 | S7.tiers.mask15.jit、S8.dot.17x19x35.mask15.jit、S9.overlap.jit、S10.dma-mid | 分层、恢复、版本、重叠和单/双缓冲对照 | 四核分层数值与恢复通过后，基于相同结果验证单/双缓冲及重叠。 |
@@ -474,20 +474,20 @@ compiler-1（2026-11-20）：Triton Coral 骨架与 S0-03 的正式选项已在�
 
 ### 单核语法与指令覆盖表
 
-从 S2 开始逐组合登记实际支持情况，在 G9 收口。对每项记录标准 Triton API、dtype、形状/布局、目标配置、AOT/JIT、原生指令或软件 lowering，以及试验位置。当前表列出首批范围和仍需补的边界。需要撤出首轮支持的组合必须记录具体诊断与范围。固定 SDK、RTL 和目标特征，按承诺组合核销。ISA 中独立的启动/CSR 行为用固件或指令测试，Triton 暴露的操作以源码及实际执行验收。
+从 S2 开始逐组合登记实际支持情况，在 G9 收口。对每项记录标准 Triton API、dtype、形状/布局、目标配置、AOT/JIT、原生指令或软件 lowering，以及试验位置。当前表是首批用例索引。G9 还要求逐项核对固定前端的公开 API。合法且可用 core0 保持语义的组合需要实现并执行，超出设备契约的组合需记录具体原因和诊断。固定 SDK、RTL 和目标特征，按承诺组合核销。ISA 中独立的启动/CSR 行为用固件或指令测试，Triton 暴露的操作以源码及实际执行验收。
 
 | 语法或功能 | 类型与合法组合 | 设备及执行模式 | 实现路径 | 首批标准用例 | 验收边界与待补检查 |
 | --- | --- | --- | --- | --- | --- |
 | 签名、Grid 与启动 | v2 的 ptr+i32；v3 的三指针/六标量；一至三维 Grid | core0 \| AOT / JIT | 共享签名与坐标；RV32 入口 | S2.abi-grid-tail、S2.grid.3d、S3.abi-v3.jit、S3.abi-v3-order、S3.abi-v3-order.jit | 检查 runtime 参数、constexpr、缓存、零工作和 ABI 超量诊断。 |
 | 张量访存和布局 | i32 基础；连续及非紧密 stride；原地、mask/other | core0 \| AOT / JIT | TTIR→SCF / TTS / Linalg→LLVM | S2.other、S2.inplace、S2.mask.n0.b16、S4.stride-broadcast.jit | 全假 mask 检查实际访问；补对齐、地址溢出与合法别名边界。 |
-| 形状与控制流 | 广播、reshape/transpose；constexpr；动态 for/while/if | core0 \| AOT / JIT | Tensor / Linalg / SCF | S4.transpose.jit、S4.while.0 | 检查循环携带、零迭代、选择与形状诊断。 |
+| 形状与控制流 | 广播、reshape/transpose；constexpr；动态 for/while/if | core0 \| AOT / JIT | Tensor / Linalg / SCF | S4.transpose.jit、S4.while.0 | 检查循环携带、零迭代、形状变换、JIT helper 和坏形状诊断。 |
 | 整数与位运算 | 已约定的有符号/无符号位宽；逐项登记宽整数、转换和移位 | core0 \| AOT / JIT | RV32IMF / RVV 或软件展开 | S1.wrap、S2.constexpr.1 | 补各承诺位宽的符号、截断、回绕和移位边界；宽整数与设备指针宽度独立。 |
 | 浮点、转换与数学 | FP32 基础运算、BF16 load/widen；其他格式与数学函数逐项登记 | core0 \| AOT / JIT | RV32F 或设备端软件 lowering | S9.fp32、S9.bf16.jit、S9.fp32-ieee-add、S9.fp32-ieee-add.jit | FP32 的 ±0、±Inf、NaN 与最小次正规数已有按位用例。各承诺数学函数、舍入及 FMA/归约精度仍需专门证明。 |
 | 向量归约、扫描与排序 | i32；BLOCK 超 VLEN、尾块、并列和极值 | core0 \| AOT / JIT | Vector→RVV；排序选择算法 | S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort.jit | 精确核对整数与并列规则；声明 RVV 的用例绑定执行区间内的指令轨迹。 |
 | 间接访存与张量 gather | i32 指针间接读写；二维 tl.gather axis=0/1 与不支持 axis 诊断 | core0 \| AOT / JIT | 设备端索引与访存 | S9.gather、S9.scatter.jit、S9.tensor-gather.axis0、S9.tensor-gather.axis0.jit、S9.tensor-gather.axis1、S9.tensor-gather.axis1.jit、S9.tensor-gather.bad-axis | 张量 gather 检查索引所在轴和结果形状。间接地址还要补重复索引、无效 lane 与越界。 |
 | 矩阵与指令状态 | INT8→INT32，16×16×32 / 17×19×35；FP16、BF16、dot_scaled 分别登记 | core0 \| AOT / JIT \| Zvt | tt.dot→Linalg / tile→Zvt | S8.dot.16x16x32.mask1、S8.dot.17x19x35.mask1.jit、S8.state-reload.jit | 核对 M/N/K 边界、布局、scratch 和同会话 RVV/Zvt；拒绝未经验证的签名与精度。 |
-| 单 program 原子 | i32 add，返回旧值并更新；逐项登记原子操作和内存序 | core0 \| AOT / JIT | 声明并验证设备原子路径 | S9.atomic-add、S9.atomic-add.jit | 已有样例只证明单 program 观测；跨核竞争、GPU scope、内存序与协作进展另验收。 |
-| descriptor 与目标专用接口 | shape/stride/padding；内联汇编和特定目标 API 各自列项 | core0 \| 前端 / 设备 | 合法访存、软件端实现或诊断 | 待补标准源正/负用例 | 给每个组合记录可执行或拒绝；硬件专用 API 需明确目标，不能用其他后端的指令当 Coral 支持。 |
+| 单 program 原子 | i32 add，返回旧值并更新；逐项登记原子操作和内存序 | core0 \| AOT / JIT | 声明并验证设备原子路径 | S9.atomic-add、S9.atomic-add.jit | 单 program 原子、内存序和核内同步在 core0 验收。跨核竞争和进展在多核验收。 |
+| descriptor 与目标专用接口 | shape/stride/padding；内联汇编和特定目标 API 各自列项 | core0 \| 前端 / 设备 | 合法访存、软件端实现或诊断 | 待补标准源正/负用例 | 可移植 descriptor 用 core0 访存验收。目标专用接口分别登记约束和诊断。 |
 | 装载、资源与恢复 | ITCM/DTCM 栈、参数和 scratch；地址及会话界限 | core0 \| 主机断言 / RTL | 静态链接、加载器与控制固件 | S1.reload、S1.bad-abi、S8.reject-v2 | 补无 DMA 的容量、trap、超时及重用用例；记录源码到指令与回读的证据链。 |
 
 六项 S9 基础扩展样例在 G5 后可以单独运行。已验收模式可通过 `--capabilities` 提前纳入累计回归，从 G9 起 AOT/JIT 基础样例自动纳入。`--list` 和 `--emit-only` 用来核对用例集合及请求。完整 `--stage S9 --cumulative` 附带 `g9.json`，逐行列出本次尚缺的用例和 `plan.json` 中的 `single_core_pending`。需要判断能否进入多核时加 `--require-g9`。只有本轮所需用例通过、且登记的待补项已逐项对应新证据并清空，才返回 G9 通过。普通累计运行仍可用于逐步开发。
@@ -631,9 +631,9 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 
 ### Triton 兼容目标与芯片支持边界
 
-固定 Triton commit 的通用计算子集，按操作、dtype、布局和目标能力逐项扩展；不承诺全部 Python、厂商汇编或所有高级接口兼容。
+G9 的目标是固定 Triton commit 中全部可移植的单核语言语义。以公开的 `triton.language` API 为清单，按该版本允许的操作、dtype、布局与精度组合覆盖。芯片缺少专用指令时，在 core0 上实现语义等价的软件 lowering。
 
-按固定版本的 `triton.language` 导出维护覆盖账本。每个操作及代表性 dtype、rank、布局和同步作用域登记为待测、原生、合法展开或明确诊断。原生和展开都需独立参考及标准调用执行证据。对当前芯片无法实现的语义记录具体限制和诊断用例。按类别补齐以下项目，代表用例通过后再接入相应的上游 `python/test` 用例。
+按固定版本的 `triton.language` 导出维护覆盖账本。每个操作及代表性 dtype、rank、布局和同步作用域登记为待测、原生、合法展开或明确诊断。原生和展开都需独立参考及标准调用执行证据。对厂商专用语义和超出设备 ABI、地址窗口或资源契约的组合，记录具体限制与诊断回归。尚未实现的合法可移植项继续阻塞 G9。以下各类的代表用例与适用的上游 `python/test` 用例都在 G9 前加入；涉及真实跨核并发的作用域与进展在第 10–11 章另外验收。
 
 | 语法族 | 最少验证的扩展边界 |
 | --- | --- |
@@ -646,7 +646,7 @@ HBF 是 High Bandwidth Flash，计算平面只读；3D DRAM 承担存储。多�
 | 诊断、提示与目标扩展 | `static_assert` 的编译诊断、`device_assert` 的运行时报告、hint 前置条件和 RISC-V 汇编约束。单独记录其他目标绑定的接口。 |
 | Python host 接口 | grid callable、constexpr cache、autotune/heuristics、stream 和设备集成，根据固定版本逐项启用。 |
 
-S9 的 `atomic_add` 正例只测一个 program 的旧值和更新值。扩展 GPU scope 前，新增多核共享计数和不依赖执行顺序的旧值集合检查，再验证跨核可见性与内存序。descriptor 及其设备 API 在同一能力项中一起验收。语言族清单参考 [Triton language API](https://triton-lang.org/main/python-api/triton.language.html)，IR 测试命令参考 [LLVM lit](https://llvm.org/docs/CommandGuide/lit.html) 和 [FileCheck](https://llvm.org/docs/CommandGuide/FileCheck.html)。
+S9 的 `atomic_add` 正例先测一个 program 的旧值和更新值。G9 还要验证单核可实现的原子和核内同步。共享计数器争用、跨核可见性及跨 program 并发进展在多核章验证。可移植 descriptor 在 G9 用普通访存验收 shape、stride、padding 与边界，G7 再验证多级存储中的 DMA 路径。语言族清单参考 [Triton language API](https://triton-lang.org/main/python-api/triton.language.html)，IR 测试命令参考 [LLVM lit](https://llvm.org/docs/CommandGuide/lit.html) 和 [FileCheck](https://llvm.org/docs/CommandGuide/FileCheck.html)。
 
 硬件配置、编译通过、设备执行正确和性能达标分开记录。此矩阵为适配判断，不能替代自动生成 kernel 的执行证据。
 
@@ -896,14 +896,14 @@ grid=1、共享 SRAM；标准 LLVM 方言，不引入 TTS/RVV/DMA。
 
 ### S9 任务明细
 
-出口 **G9**。约定范围内的单核语法、类型、资源与指令证据通过；G9 是进入多核的前置。
+出口 **G9**。固定版本的全部可移植单核语义在 core0 通过。G9 签核后才开始分层与物理多核。
 
-共享 SRAM/DTCM；逐组合登记原生、软件实现或明确拒绝。
+在共享 SRAM/DTCM 逐组合登记原生或软件实现。拒绝项需注明具体的前端、目标或资源限制。
 
 | ID | 任务 | 实现内容 | 技术前置 | 交付物 | 通过标准 |
 | --- | --- | --- | --- | --- | --- |
-| S9-03 | 补齐单核类型、数值和非规则操作 | G5 后可独立实现。依覆盖表核对整数位宽、浮点与数学、间接访问、排序、descriptor 及单 program 原子；已知示例从 FP32、BF16 widening、gather/scatter、sort、atomic_add 起步。 | S5-03 | 逐组合的单核能力清单与正负用例 | 六项基础样例的 AOT/JIT 均通过；逐项补齐覆盖表约定的类型、布局、资源、精度与错误证据。未纳入的组合有精确诊断，原子证据标注当前作用域。 张量 gather 按 axis 独立验证；FP32 写回按 IEEE 位模式核对。 |
-| S9-04 | 收口单核语法与指令验收 | 逐项核销单核覆盖表，运行累计 S9 用例。匹配相同目标、ABI、AOT/JIT 数值、逻辑访存和芯片指令证据。记录独立参考和诊断。 | S9-03,S8-04 | G9 单核语法验收报告 | 覆盖表每项有原生、软件 lowering 或拒绝结论，约定支持项全部通过。累计用例仅用 core0 与共享 SRAM/DTCM，含状态切换、缓存与资源边界。 g9.json 的各行必需用例有设备或相应分层证据，显式待补项全部关闭。 |
+| S9-03 | 补齐单核类型、数值和非规则操作 | G5 后可独立实现。由 FP32、BF16、gather/scatter、sort 和 atomic_add 起步，逐 API 补齐可移植单核语义及设备软件路径。 | S5-03 | 逐组合的单核能力清单与正负用例 | 补齐覆盖表中的可移植组合及 AOT/JIT。张量 gather 逐轴验证，FP32 核对 IEEE 位模式。合法可移植项缺实现时继续阻塞 G9。 |
+| S9-04 | 收口单核语法与指令验收 | 核对固定前端的 API 清单及上游测试，运行累计 S9。匹配目标、ABI、AOT/JIT 数值、访存、指令和诊断证据。 | S9-03,S8-04 | G9 单核语法验收报告 | 全部可移植单核项在 core0 通过。g9.json 中必需用例通过且待补项清空。厂商专用或超出设备契约的组合记录原因和诊断。 |
 
 建议代码位置
 

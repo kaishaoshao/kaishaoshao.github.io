@@ -7,7 +7,7 @@
 - **阶段标记**：`S6-01`（所属章节：第 10 章：共享 SRAM 上的多核调度（coral_rt））
 - **实现注意**：物理容量来自实际 TargetSpec。运行掩码选择可用核的子集。
 
-先通过 [ch08 的 G9 单核验收](../ch08-single-core-coverage/02-single-core-acceptance.md)，逻辑坐标复用 [3.3](../ch03-block-mask/03-sequential-multi-program.md) 的定义。此章从共享 SRAM 验证 1/2/4 核 placement。
+先通过 [ch08 的 G9 单核语法验收](../ch08-single-core-coverage/02-single-core-acceptance.md) 和 [ch09 的 G7 单核 DMA 验收](../ch09-single-core-memory/04-single-core-tiered.md)。本章复用已验收的 kernel，逻辑坐标沿用 [3.3](../ch03-block-mask/03-sequential-multi-program.md) 的定义。此章从共享 SRAM 验证 1/2/4 核 placement。
 
 ## 2. 核心代码实现
 现有 RTL 在 `coralnpu` 的 `experiments/multicore/Cluster.scala` 与 `die/Die.scala`。PicoRV32 控制核管理四个私有 ITCM/DTCM 地址窗。固件已有如下核选择函数。[RTL 核簇](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/Cluster.scala) · [控制固件](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/runtime.c)

@@ -10,6 +10,10 @@
 
 ```python
     abi_version: int = 0
+    num_ctas: int = 1
+    enable_fp_fusion: bool = False
+    launch_cooperative_grid: bool = False
+    extern_libs: tuple = ()
     instrumentation_mode: str = ""
     fpsan_homomorphic_casts: bool = False
 ```
@@ -20,7 +24,9 @@
     result = CoralOptions(**opts)
     if type(result.abi_version) is not int or result.abi_version not in (0, 2, 3):
       raise ValueError("NC_ABI_VERSION")
-    if result.instrumentation_mode or result.fpsan_homomorphic_casts:
+    if (result.num_warps != 1 or result.num_ctas != 1 or result.launch_cooperative_grid
+        or result.enable_fp_fusion or result.extern_libs
+        or result.instrumentation_mode or result.fpsan_homomorphic_casts):
       raise ValueError("NC_UNSUPPORTED_INSTRUMENTATION")
     return result
 ```
@@ -42,6 +48,8 @@
 ```
 
 `make_elf()` 用 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])` 生成当次入口。六个运行时 i32 默认需要 v3，显式 `abi_version=2` 的 AOT 要报 `NC_ABI_CAPACITY`。
+
+这些默认字段也供锁定 Triton 的 `JITFunction._call_hook()` 读取。缺少 `num_ctas` 或 `extern_libs` 时，产物可能已经编译成功，缓存事件 hook 仍会因 `AttributeError` 中断。完整设置见 [参考编译器](../../examples/ch04/compiler.py)。
 
 ## 3. 在既有键上加入 Coral 代码身份
 

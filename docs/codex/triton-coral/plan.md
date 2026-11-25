@@ -186,6 +186,8 @@ triton-coral/
 
 ### S3 JIT 与特化调用
 
+先用 [第 4 章的完整参考命令](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-先跑可执行的参考测试) 执行标准 JIT 与 RV32 ABI 回归，再接下面的 G3 设备验收。
+
 **本阶段目标**  让普通 Triton `kernel[grid](...)` 能在 Coral 上执行。G3 同时验收真实设备 buffer、v3 参数、缓存和零 grid。
 
 准备同一会话的三次请求，前两次使用相同 constexpr，第三次改变 DELTA。阅读 `request.json` 的 `steps` 和 `cache_pattern`。 [Kernel](examples/kernels/s2_block.py) · [用例和参考](examples/stage_cases/s3_jit.py)
@@ -207,6 +209,8 @@ triton-coral/
 **G3 验收**  同一会话的缓存模式是 miss、hit、miss。零 grid 不启动。v3 六个运行参数产生 11，v2 容量不足被拒绝。
 
 ### S4 二维访存与循环 / TTS-Linalg
+
+先用 [第 5 章的完整参考命令](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 导出 IR、生成 RV32 对象并核对七组数值，再用正式后端验收 G4。
 
 **本阶段目标**  用二维 stride、广播、转置和动态控制流推动结构化编译。G4 在同一条 TTS/Linalg 主线上跑通新语法与已有 AOT/JIT 回归。
 

@@ -11,7 +11,7 @@
 
 ## 2. 写转换后必须形成的 strided view
 
-把以下代码保存为 `"$CORAL_TEST_OUT/strided-bias.mlir"`。本例只匹配 unit column stride、正行 stride、矩形 mask 和独立 X/Bias/Y 缓冲。入参描述符的逻辑尺寸须与 `m/n` 一致，`pid` 来自 3.0 的逻辑坐标。为避免算术溢出，launch 校验保证 `pid*4` 和真实缓冲访问范围可表示。未覆盖的布局继续走合法的显式索引路径或报告相应诊断。
+完整文件是 [strided-bias.mlir](../../examples/ch05/strided-bias.mlir)。[5.6 的脚本](06-converge-structured.md#4-运行完整参考测试) 会自动读取它。若单独执行下文命令，先将文件复制到 `"$CORAL_TEST_OUT/strided-bias.mlir"`。本例只匹配 unit column stride、正行 stride、矩形 mask 和独立 X/Bias/Y 缓冲。入参描述符的逻辑尺寸须与 `m/n` 一致，`pid` 来自 3.0 的逻辑坐标。为避免算术溢出，launch 校验保证 `pid*4` 和真实缓冲访问范围可表示。未覆盖的布局继续走合法的显式索引路径或报告相应诊断。
 
 ```mlir
 func.func @strided_bias(%x: memref<?x?xi32, strided<[?, 1], offset: ?>>,

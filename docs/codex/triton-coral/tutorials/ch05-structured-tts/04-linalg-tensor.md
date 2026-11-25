@@ -88,6 +88,8 @@ struct StaticTransposeLowering : mlir::OpConversionPattern<tt::TransOp> {
 
 加入现有 `RewritePatternSet`，加载 Tensor、Linalg，声明 `tt.trans` 必须消除。上面的 builder 以已经通过 Triton verifier 的 permutation 为前提。若生成了 `tensor.empty`，5.5 要把产生的分配与生命周期计入资源预算。
 
+完整实现见 [column-bias.mlir](../../examples/ch05/column-bias.mlir)、[transpose_lowering.py](../../examples/ch05/transpose_lowering.py) 和 [StaticTransposeLowering.cpp](../../examples/ch05/StaticTransposeLowering.cpp)。参考测试从真实 TTIR 的 SSA 链识别 `tt.reshape → tt.trans → tt.reshape`，根据形状生成 Linalg IR。正式 pass 的 C++ 转置 pattern 可单独做原生编译检查。
+
 ## 4. 验证 IR 与原始 Triton 源码
 
 按 [第一次运行](../../plan.md#第一次运行) 设置环境。

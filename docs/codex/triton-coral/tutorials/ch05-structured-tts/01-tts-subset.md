@@ -8,7 +8,11 @@
 
 在 Coral 工程中可以把移植代码放在 `third_party/coral/include/Dialect/TritonStructured/` 和配套的 `lib/Dialect/TritonStructured/`。目录归 Coral 后端维护，方言名由 TableGen 的 `let name = "tts"` 决定。Ch05 的转换 pass 加载独立的 `tts`。`tts.get_structured_state` 与后续 `coral.tile_mma` 各属自己的命名空间。如果按计划把两者都注册，`tts` 计作移植进来的方言，`coral` 计作 Coral 自研目标方言。
 
-## 2. 固定并注册最小方言
+## 2. 先定位完整代码与测试
+
+本章的 IR、lowering 与测试在 [examples/ch05](../../examples/ch05/) 中，可以按 [5.6 的完整命令](06-converge-structured.md#4-运行完整参考测试) 验证。先用 [check_native.py](../../examples/ch05/check_native.py) 核对移植源码与 TableGen；运行 numerics 时不要求先构建 TTS 插件。
+
+## 3. 固定并注册最小方言
 
 以下操作在 `triton-coral` 根目录执行。固定来源 `5a0947cc96edfdca91b986cb3f82f02cc2e54262`，只移植方言声明、op 与 verifier。保留来源提交和上游许可声明。`PtrAnalysis` 的 Coral 子集从 5.2 开始写。
 
@@ -67,7 +71,7 @@ print("loaded Coral TTS dialect")
 PY
 ```
 
-## 3. 在转换流水线里放在哪里
+## 4. 在转换流水线里放在哪里
 
 ```text
 TTIR 地址表达
@@ -112,7 +116,7 @@ static mlir::LogicalResult resolveStructuredState(
 
 匹配失败时保留诊断或走已定义的显式索引路径。每个成功渡过这一步的 module 进入 Bufferization 前都应清除所有状态占位。
 
-## 4. 测试与验证
+## 5. 测试与验证
 
 按 [第一次运行](../../plan.md#第一次运行) 配好环境，先观察两个已有标准 Triton kernel 的 TTIR。
 

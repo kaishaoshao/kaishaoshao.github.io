@@ -6,7 +6,7 @@
 
 ## 2. 写出循环和分支的参考 IR
 
-把下列模块存为 `"$CORAL_TEST_OUT/dynamic-control.mlir"`。`loop_sum` 的内层循环展示单个有效列并逐行搬动元素偏移，外层跳过屏蔽列。此版本要求输入/输出独立，或由别名分析证明按列写回安全。
+完整文件是 [dynamic-control.mlir](../../examples/ch05/dynamic-control.mlir)。[5.6 的脚本](06-converge-structured.md#4-运行完整参考测试) 会自动读取它。若单独执行下文命令，先将文件复制到 `"$CORAL_TEST_OUT/dynamic-control.mlir"`。`loop_sum` 的内层循环展示单个有效列并逐行搬动元素偏移，外层跳过屏蔽列。此版本要求输入/输出独立，或由别名分析证明按列写回安全。
 
 ```mlir
 func.func @loop_sum(%x: memref<?xi32>, %y: memref<?xi32>,

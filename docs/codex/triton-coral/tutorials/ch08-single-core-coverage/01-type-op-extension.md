@@ -24,6 +24,16 @@
 
 已有用例只覆盖各行入门语义，其他承诺项需实际补上正、负及边界测试。完成后继续 [8.2](02-single-core-acceptance.md) 核销覆盖表。
 
+## 运行扩展算子的参考源码
+
+源码在 [extended.c](../../examples/ch08/extended.c)，测试在 [run.py](../../examples/ch08/run.py)。按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置环境：
+
+```bash
+"$py" -B "$examples/ch08/run.py" --sdk "$sdk" --out "$out"
+```
+
+预期 `PASS ch08: 10 RV32/QEMU reference checks`。打开 `ttir/` 区分按地址的 gather/scatter 与 `tt.gather`，打开 `extended.dis` 核对 `fadd.s`。IEEE 用例检查负零、无穷和次正规数的位模式，并允许 NaN payload 变化。非法轴执行前拒绝写出。`S9.atomic-add` 的参考只验证单 program 的旧值和新值。并发原子性、scope 和内存序需要正式设备的专门竞争测试。
+
 ## 手写 RVV 数学函数
 
 以 `tl.exp` 为例，先在 lowering 保留指数语义。使用 `math.exp` 表达这一操作，等类型、布局、有效范围和目标特性已知，再选用设备数学例程。首版可以给连续 FP32 块定义一个普通 C ABI 接口。 [MLIR Math](https://mlir.llvm.org/docs/Dialects/MathOps/) · [RISC-V psABI](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/)

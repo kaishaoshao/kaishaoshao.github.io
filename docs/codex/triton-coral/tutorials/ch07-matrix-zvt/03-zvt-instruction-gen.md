@@ -14,6 +14,8 @@
 现有微内核的 16×16×4 分块使用有符号 INT8，结果逐项验证为 INT32。加载、配置、累加和取行放在同一 asm 块内，避免中间的 `vsetvli` 重置矩阵状态。已有 LLVM 补丁提供指令编码及工具链支持。后续 Triton 的 dot lowering 要从真实 TTIR 决定如何调用或生成该内核。[固定 LLVM 补丁](https://github.com/Learn-Compiler/coralnpu-compiler/blob/5c68026/llvm-project-0001-add-zvt-support.patch)
 
 ## 4. 测试与验证代码
+
+[本章的 run.py](../../examples/ch07/run.py) 从固定芯片提交提取已有微内核，在本次临时目录编译成 `coral_zvt_tile_entry`。新写的 [v3 矩阵 wrapper](../../examples/ch07/matmul.c) 通过这份叶函数生成真实 `matmul-zvt.elf`，同时验证链接、Zvt 操作码和静态栈预算。执行命令见 [7.4](04-single-core-matrix.md#3-运行参考代码与设备验收)。
 在 compiler-1 已有 Zvt 固件中查指令，并以现有仿真入口验证设备执行。
 
 ```bash

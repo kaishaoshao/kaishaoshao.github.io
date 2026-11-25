@@ -88,6 +88,8 @@ triton-coral/
 
 教程的 `examples/kernels/` 保存 Triton 源程序，`examples/stage_cases/` 保存输入、参考值和负例。实现进入 Triton 仓库时，编译回归放在 `python/test/backend/test_coral_compile.py`，空 kernel 和未支持的访存分别用一个测试函数。需要通过 `triton-opt` 直接运行 pass 时，接 CLI 注册后再写 `test/TritonCoralToLLVM/` 的 lit 回归。真实执行用例交给 Coral 模型与固件测试，核对同一编译产物的装载和回读。
 
+跑第 6–9 章的源码可直接用 [统一参考命令](tutorial.md#第-6-到-9-章参考测试)。要确定何时可以声明支持某一 Triton 语义，读 [第 9 章结束后的交付边界](tutorial.md#第-9-章结束后的交付边界)。
+
 ## 大阶段目标
 
 **教学顺序**  `S0` → `S1` → `S2` → `S3` → `S4` → `S5` → `S8` → `S9` → `S7` → `S6` → `S10`。任务和用例 ID 保留，ID 的数字前缀不代表当前章节位置。S7 先完成单核分层课，S6 再学习共享 SRAM 多核。S6 的调度技术前置是 G9。G10 同时依赖 G7 和 G6。

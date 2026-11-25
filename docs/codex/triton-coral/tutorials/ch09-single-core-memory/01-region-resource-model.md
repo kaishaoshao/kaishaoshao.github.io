@@ -20,6 +20,8 @@
 | HBF | `[0x80000000, 0xc0000000)` | 1 GiB 地址窗口，计算平面只读，DMA 目的端会拒绝。 |
 
 ## 3. 解释说明与注释
+
+[plan.py](../../examples/ch09/plan.py) 将这些边界变成可执行的 preflight。DTCM 在控制/DMA 侧使用 core0 的总线窗口，设备指针使用核内局部地址。资源判断先扣除参数和栈，再检查访问区间、owner、方向和 4B 对齐。
 这两个外存窗口由 RTL 分流。Verilator 使用 `storage_model.h` 的稀疏功能模型响应访问。地址窗口、物理容量和测量带宽是三个独立参数。本分支的 3D DRAM 只存储，算术在 Coral RVV/Zvt 核执行。Triton 的 region/owner 表示需要按这个契约建模。[原型设计与边界](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/hbf_3ddram.md)
 
 ## 4. 测试与验证代码

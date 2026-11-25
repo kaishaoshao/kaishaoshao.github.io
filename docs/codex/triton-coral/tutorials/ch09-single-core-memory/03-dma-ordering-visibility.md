@@ -34,6 +34,8 @@ coral_rt.wait %written
 这是控制侧的依赖草图。`copy_async` 与 `launch` 使用同一种拟议事件类型 `!coral_rt.event`。ch09 可以先用已有 core0 启动入口实现中间一步，`launch` 的通用核掩码和队列降低在 [10.2](../ch10-multicore-rt/02-coral-rt-dialect.md) 展开。搬运事件成功时，目标数据必须已对消费者可见。发布失败状态后，消费该版本的后继任务要按队列协议停止或报错。
 
 ## 3. 解释说明与注释
+
+[controller.c](../../examples/ch09/controller.c) 给出单核串行执行器。它先写 DMA 地址、长度和 tag，再启动并等待最终状态、tag 与 progress。到达可见完成后才放行后继。kernel 用 v2 帧启动 core0，等待 done 和 WFI 后才回写。任一任务出错立刻终止本次计划；平台必须确认停止或复位后才重启下一会话。ch10 再把这套依赖翻译到多核队列和带 generation 的事件。
 DMA 校验地址和长度至少 4 字节对齐、范围合法且不重叠。最后一个写响应成功后发布完成。固件同时核对 `DONE_TAG` 与搬运进度，再让依赖开始。满四核的分层用例提交 28 个任务，包含 24 次 DMA。最后的 SRAM 搬运供测试台读回。Triton 端的 copy/launch/wait lowering 仍需要对接这套 C 接口。
 
 ## 4. 测试与验证代码

@@ -1,17 +1,28 @@
 # 7.1 节：提供 Coral 真实 dot 形状和类型契约
 
 ## 1. 这节课做什么
-- **功能目标**：提供 Coral 真实 dot 形状和类型契约。
-- **支持语法**：`tl.dot(A, B) INT8 输入 -> INT32 累加契约`
-- **涉及方言**：tt.dot 前端契约
-- **阶段标记**：`S8-01`（所属章节：第 7 章：单核矩阵语义与 Zvt）
-- **实现注意**：源码 tile、硬件 K 子块和运行时 M/N/K 分开。正式验收移除教程下界覆盖。
 
-## 2. 核心代码实现
-> 待实现
+`S8-01` 在现有 `backend/compiler.py` 暴露 INT8 dot 的目标下界，让标准 Triton 生成真实 `tt.dot`。区分 `tl.dot` 的逻辑 tile 和芯片实际计算子块。
 
-## 3. 解释说明与注释
-> 待实现
+## 2. 接入前端与后端 verifier
 
-## 4. 测试与验证代码
-> 待实现
+[dot_contract.py](../../examples/ch07/dot_contract.py) 给出 `min_dot_size(lhs, rhs)`。在 `get_codegen_implementation()` 保留已有字典，加入同名回调：
+
+```python
+implementation["min_dot_size"] = min_dot_size
+```
+
+当前首批逻辑 tile 固定为 `16×16×32`。在 matrix conversion 再调用等价的 `verify_tile()`，检查实际形状、操作数 signed INT8、累加器 INT32。硬件 Zvt 每个叶函数处理 `16×16×4`，因此逻辑 K=32 会发生多个 K 子块的累加。运行时 M/N/K 的最后一块允许不整除。
+
+## 3. 验证
+
+先跑 [7.4](04-single-core-matrix.md#3-运行参考代码与设备验收) 的独立参考，观察真实 TTIR 和 `BK=16` 负例。移入正式后端以后，改用正式 options 生成 TTIR：
+
+```bash
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S8 \
+  --case S8.dot.16x16x32.mask1 --backend-options --output "$CORAL_TEST_OUT/s8-dot-ir"
+"$CORAL_FILECHECK" "$CORAL_TUTORIAL/ir_checks.txt" --check-prefix=DOT \
+  --input-file="$CORAL_TEST_OUT/s8-dot-ir/S8.dot.16x16x32.mask1.0.ttir"
+```
+
+参考脚本含 `--tutorial-dot-contract`，只用于已确定的 dot 下界预览。正式编译应由本节 callback 生效。

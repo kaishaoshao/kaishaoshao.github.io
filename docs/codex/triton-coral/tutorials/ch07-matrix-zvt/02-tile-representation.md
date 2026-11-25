@@ -25,6 +25,8 @@ Coral 可复用这种分层测试。先验证 `coral.tile_mma` 的布局、元�
 
 ## 3. 测试与验证
 
+[matmul.c](../../examples/ch07/matmul.c) 实现 `pack → tile → 累加 → 有效区写回`。A 和 B 搬入 K-major 临时行，只给缺失元素补零。C 的逻辑范围外保持初值。参考的 host tile 和真正 Zvt leaf 调用共用 pack/writeback 代码，可以在同样输入上定位尾块错误。
+
 先用 [7.1](01-dot-contract.md) 的标准源码生成实际 `tt.dot`。方言注册后，把合法 tile 与 K 不匹配、错误累加类型做成 verifier 正负例。下一步用 `S8.dot.17x19x35.mask1` 和 JIT 镜像检查 M/N/K 尾块，确认 C 的 padding 未改写，并记录实际 Zvt 指令。 [矩阵源码](../../examples/kernels/s8_dot.py) · [设备验收](04-single-core-matrix.md)
 
 本课的 `coral` 操作运行在 Coral 核内。HBF/DRAM 搬运及任务依赖见 [9.3](../ch09-single-core-memory/03-dma-ordering-visibility.md)。

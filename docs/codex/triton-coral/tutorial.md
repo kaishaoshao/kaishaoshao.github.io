@@ -88,6 +88,58 @@
 
 ---
 
+## 第 6 到 9 章参考测试
+
+从教程仓库根目录运行。示例用锁定的 LLVM 24 SDK 和 Triton venv。第 7/9 章要求芯片仓库中有 `f9ab975c`。第 6 章需要支持 RVV 1.0 的 QEMU，第 8 章可以用普通 `qemu-riscv32`。
+
+```bash
+cd /home/kaikai/private/kaishaoshao.github.io
+workspace=/home/kaikai/work/coral
+py="$workspace/triton-coral/.venv/bin/python"
+sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
+examples="$PWD/docs/codex/triton-coral/examples"
+out=$(mktemp -d /tmp/coral-chapters-XXXXXX)
+qemu_rvv=qemu-riscv32
+```
+
+如果 WSL 当前使用 QEMU 6.2，可把已验证的 QEMU 7.2 静态版本放进临时目录，或直接把 `qemu_rvv` 指向已有的 RVV 1.0 可执行文件。 [已验证版本的发布页](https://github.com/multiarch/qemu-user-static/releases/tag/v7.2.0-1)
+
+```bash
+qemu_rvv="$out/qemu-riscv32-static"
+curl -fL https://github.com/multiarch/qemu-user-static/releases/download/v7.2.0-1/qemu-riscv32-static \
+  -o "$qemu_rvv"
+chmod +x "$qemu_rvv"
+```
+
+```bash
+"$py" -B "$examples/ch06/run.py" --sdk "$sdk" --out "$out" --qemu "$qemu_rvv"
+"$py" -B "$examples/ch07/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"
+"$py" -B "$examples/ch08/run.py" --sdk "$sdk" --out "$out"
+"$py" -B "$examples/ch09/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"
+```
+
+| 章节 | 预期与证据 | 对应设备验收 |
+| --- | --- | --- |
+| ch06 | 22 项通过。同一份 RVV 参考 ELF 在两种 VLEN 的 QEMU 上执行，保存反汇编与 TTIR。 | G5 检查正式 lowering 和真机/RTL 指令轨迹。 |
+| ch07 | 2 组矩阵通过宿主打包、尾块与数值核对。生成含实际 Zvt opcode 的 ELF，静态栈合计须小于等于 4096 B。 | G8 检查真实 Zvt 数值及同会话 RVV/Zvt/RVV 切换。 |
+| ch08 | 10 项通过。QEMU 执行数值参考，包括负零、次正规数、索引、排序和非法轴。 | G9 需要正式编译器、AOT/JIT 与全量覆盖表。 |
+| ch09 | 模型通过 68 个任务和负例，生成真实 Triton 输入的 `block-add.elf` 以及 PicoRV32 启动镜像。 | G7 验证单核物理 DMA、回写及故障恢复。 |
+
+每个脚本打印临时产物目录和测试结论。`summary.json` 标记本次验证环境。生成 ELF 后可以核对目标指令；确认一个语法项可用，还要用同一份编译产物完成设备执行和独立数值对照。
+
+## 第 9 章结束后的交付边界
+
+完成第 6–9 章的参考代码，可以验证代表算子的 IR、代码生成、数值及 DMA 计划。正式 Coral 后端通过 G9，再通过 G7，才可以声明支持已登记的单核 Triton 子集及 core0 多级存储路径。这个子集按操作、dtype、layout、mask、精度与同步 scope 写入能力表。 [完整兼容范围](plan.md#triton-兼容目标与芯片支持边界)
+
+| 要补齐的目标 | 放在哪一部分 | 验收 |
+| --- | --- | --- |
+| 把参考实现变成正式 Coral 后端 | 在第 8 章验收前补一节「生产流水线与设备适配器」，复用 5.6 的正式 stage 入口，统一 Python/C++ lowering、ELF 装载、ABI、设备 buffer 和标准 JIT。 | 同一工作树、同一流水线通过累计 AOT/JIT。每个通过项保留源码、IR、ELF、真实设备轨迹与读回证据。 |
+| 多核执行与分层优化 | 完成既有第 10、11 章。 | 相同逻辑 Grid 在 1/2/4 核结果一致。验证资源隔离、跨核事件、DMA 恢复、双缓冲及周期。 |
+| 扩展 Triton 兼容范围 | 建议第 12 章做「语义兼容与上游回归」。 | 针对固定 Triton commit 扩 dtype、动态 shape、非规则访存、descriptor、矩阵精度和原子/同步。每项标为原生支持、合法软件实现或明确诊断。 |
+| 交付给实际应用调用 | 需要框架集成时，再开第 13 章「应用接入与发布」。 | 锁定工具链和设备配置，交付可安装后端、可重复的 JIT 缓存与性能基线，再分别验收 Torch/stream/autotune 等已选接口。 |
+
+现有第 10、11 章解决物理多核和优化；正式流水线与适配器应优先接通，因为 G9 与 G7 都要用它。跨核原子、设备布局相关接口和厂商专用汇编仍按 Coral 硬件能力逐项定义。
+
 ## 核心设计与分层理念
 
 ### 1. 硬件目标与约束

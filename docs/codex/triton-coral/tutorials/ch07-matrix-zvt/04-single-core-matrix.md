@@ -19,7 +19,16 @@
 
 每个矩阵 program 的轨迹需要出现 `vtmms.tvv`。校验器把相应 PC 与该次 ELF 的实际指令字和执行区间对应。RVV/Zvt 切换用例按步骤单独检查 opcode。
 
-## 3. 运行与验收
+## 3. 运行参考代码与设备验收
+
+按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置路径，再编译矩阵：
+
+```bash
+"$py" -B "$examples/ch07/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"
+```
+
+预期看到两组矩阵参考通过，并生成 `matmul-zvt.elf`、`zvt.dis`、栈占用报告与 `summary.json`。参考数值是在宿主执行 K-major 打包与 C 端叶函数验证的。ELF 的 Zvt 指令已由 SDK 实际编码和反汇编，Zvt 在 Coral 上的执行与状态切换由下列设备门禁继续核对。脚本要求芯片仓库包含 `f9ab975c`。
+
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S8 \

@@ -124,7 +124,7 @@ static mlir::LogicalResult resolveStructuredState(
 
 ## 5. 测试与验证
 
-按 [第一次运行](../../plan.md#第一次运行) 配好环境，先观察两个已有标准 Triton kernel 的 TTIR。
+按 [第一次运行](../../README.md#第一次运行) 配好环境，先观察两个已有标准 Triton kernel 的 TTIR。
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S4 \

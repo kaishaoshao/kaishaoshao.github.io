@@ -14,4 +14,4 @@
 
 - 上一章：[第 0 章：前置知识全景与学习路线](../ch00-triton-ir/README.md)
 - 下一章：[第 2 章：标量语法降级与单核 AOT 执行闭环](../ch02-scalar-single-core/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

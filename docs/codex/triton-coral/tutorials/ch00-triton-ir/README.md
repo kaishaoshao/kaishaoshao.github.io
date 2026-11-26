@@ -35,14 +35,14 @@ LLVM Dialect → RV32 LLVM IR (riscv32-unknown-unknown-elf, index=32)
 Coral NPU (core0..core3) 执行 → fence rw,rw → 共享完成槽 done=1 → 宿主读回
 ```
 
-## 与其他总览文档的关系
+## 与总览文档的衔接
 
-- 硬件约束与通用 RISC-V CPU 对比见 [tutorial.md](../../tutorial.md#核心设计与分层理念)。
-- 上游 MLIR / AscendNPU-IR 方言选型参考见 [方言选型与学习路线](../../tutorial.md#方言选型与学习路线)。
-- 环境变量首次配置见 [plan.md 第一次运行](../../plan.md#第一次运行)。
+- 硬件约束与通用 RISC-V CPU 对比见 [tutorial.md](../../README.md#核心设计与分层理念)。
+- 上游 MLIR / AscendNPU-IR 方言选型参考见 [方言选型与学习路线](../../README.md#方言选型与学习路线)。
+- 环境变量首次配置见 [plan.md 第一次运行](../../README.md#第一次运行)。
 
 ## 导航
 
 - 立即开始：[0.1 节：读懂 Triton 源码、TTIR 与后端中间产物](01-triton-ir-basics.md)
 - 进入实战：[第 1 章：验证 Triton 后端发现与 C++ 插件骨架](../ch01-skeleton/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

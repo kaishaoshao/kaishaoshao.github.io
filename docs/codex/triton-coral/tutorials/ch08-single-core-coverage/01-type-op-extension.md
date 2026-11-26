@@ -1,6 +1,6 @@
 # 8.1 节：逐项补齐单核类型和算子
 
-`S9-03` 可以在 G5 后独立开展。以 [单核覆盖表](../../plan.md#单核语法与指令覆盖表) 为进度清单，每次挑一个合法组合，定义精度和边界，生成 TTIR，增加 lowering 和独立参考，然后分别跑 AOT 与标准 JIT。
+`S9-03` 可以在 G5 后独立开展。以 [单核覆盖表](02-single-core-acceptance.md#单核语法与指令覆盖表) 为进度清单，每次挑一个合法组合，定义精度和边界，生成 TTIR，增加 lowering 和独立参考，然后分别跑 AOT 与标准 JIT。
 
 | 组 | 已有入门用例 | 课上需要补齐的边界 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
 
 ## 运行扩展算子的参考源码
 
-源码在 [extended.c](../../examples/ch08/extended.c)，测试在 [run.py](../../examples/ch08/run.py)。按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置环境：
+源码在 [extended.c](../../examples/ch08/extended.c)，测试在 [run.py](../../examples/ch08/run.py)。按 [统一命令](../../README.md#第-6-到-9-章参考测试) 设置环境：
 
 ```bash
 "$py" -B "$examples/ch08/run.py" --sdk "$sdk" --out "$out"

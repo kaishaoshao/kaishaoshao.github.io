@@ -16,4 +16,4 @@
 
 - 上一章：[第 7 章：单核矩阵语义与 Zvt](../ch07-matrix-zvt/README.md)
 - 下一章：[第 9 章：单核多级存储与显式 DMA（coral_mem）](../ch09-single-core-memory/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

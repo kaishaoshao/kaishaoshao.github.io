@@ -42,7 +42,7 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
 
 [collectives.c](../../examples/ch06/collectives.c) 给出了实际 RV32 RVV 分段实现。用 [6.3 的脚本](03-rvv-instructions.md#2-编译运行并检查指令) 在两种 VLEN 下比较结果。第 6.1 节的 MLIR 例子仍用于观察任意 mask 怎样变成 LLVM masked intrinsic。
 
-按 [第一次运行](../../plan.md#第一次运行) 设置环境。
+按 [第一次运行](../../README.md#第一次运行) 设置环境。
 
 ```bash
 "$CORAL_LLVM_BUILD/bin/mlir-opt" "$CORAL_TEST_OUT/masked-copy.mlir" \

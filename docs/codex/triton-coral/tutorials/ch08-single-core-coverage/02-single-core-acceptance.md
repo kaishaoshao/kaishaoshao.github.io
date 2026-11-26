@@ -13,7 +13,7 @@
   --repo "$CORAL_REPO" --output "$CORAL_TEST_OUT/single-core-api.json"
 ```
 
-`registered` 说明已有用例 ID，`pending` 提醒继续登记。实际通过状态以设备报告为准。映射保存在 `plan.json` 的 `single_core_api_cases`，由 `check_plan.py` 验证它们属于 G9 的覆盖表。每次增加算子，补上运行模式、合法 dtype/layout、资源边界和设备证据。先用小 kernel 定位问题，再挑出固定版本 `python/test/unit/language/test_core.py`、`test_tensor_descriptor.py` 和 `python/test/unit/runtime/test_launch.py` 中可移植的用例，用 Coral 运行它们。遇到测试依赖 CUDA buffer 或设备能力查询时，适配测试的设备和数据搬运入口，保留 kernel、输入及断言。
+`registered` 说明已有用例 ID，`pending` 提醒继续登记。实际通过状态以设备报告为准。映射保存在 `examples/coverage_config.json` 的 `single_core_api_cases`，由 `examples/check_docs.py` 验证它们属于 G9 的覆盖表。每次增加算子，补上运行模式、合法 dtype/layout、资源边界和设备证据。先用小 kernel 定位问题，再挑出固定版本 `python/test/unit/language/test_core.py`、`test_tensor_descriptor.py` 和 `python/test/unit/runtime/test_launch.py` 中可移植的用例，用 Coral 运行它们。遇到测试依赖 CUDA buffer 或设备能力查询时，适配测试的设备和数据搬运入口，保留 kernel、输入及断言。
 
 | 情况 | G9 如何验收 |
 | --- | --- |
@@ -23,11 +23,32 @@
 
 ## 3. 按组合核销
 
-逐行核对 [单核覆盖表](../../plan.md#单核语法与指令覆盖表)。每个承诺组合记录 API、dtype、形状/布局、目标配置、AOT/JIT、原生或软件路径及对应证据。针对越界、坏 ABI、非法形状和不支持组合，保留明确的诊断和启动状态。类目表中的待补项需要相应证据才能核销。
+逐行核对 [单核语法与指令覆盖表](#单核语法与指令覆盖表)。每个承诺组合记录 API、dtype、形状/布局、目标配置、AOT/JIT、原生或软件路径及对应证据。针对越界、坏 ABI、非法形状和不支持组合，保留明确的诊断和启动状态。类目表中的待补项需要相应证据才能核销。
 
 同时核对数值及状态：整数边界用精确值，浮点用操作规定的误差或位模式；mask 用访存轨迹；RVV/Zvt 用指令与执行区间。记录编译选项、ELF、装载和回读。每个真实证据与当前生成的 kernel 对应。
 
-在实现或扩展这些组合后，把对应验收用例登记到覆盖表，然后移除 `plan.json` 中该条 `single_core_pending`。如果任一待补项仍存在，即使当前全部回归通过，G9 仍显示 `INCOMPLETE`。
+在实现或扩展这些组合后，把对应验收用例登记到覆盖表，然后移除 `examples/coverage_config.json` 中该条 `single_core_pending`。如果任一待补项仍存在，即使当前全部回归通过，G9 仍显示 `INCOMPLETE`。
+
+
+### 单核语法与指令覆盖表
+
+从 S2 开始逐组合登记实际支持情况，在 G9 收口。对每项记录标准 Triton API、dtype、形状/布局、目标配置、AOT/JIT、原生指令或软件 lowering，以及试验位置。当前表是首批用例索引。G9 还要求逐项核对固定前端的公开 API。合法且可用 core0 保持语义的组合需要实现并执行，超出设备契约的组合需记录具体原因和诊断。固定 SDK、RTL 和目标特征，按承诺组合核销。ISA 中独立的启动/CSR 行为用固件或指令测试，Triton 暴露的操作以源码及实际执行验收。
+
+| 语法或功能 | 类型与合法组合 | 设备及执行模式 | 实现路径 | 首批标准用例 | 验收边界与待补检查 |
+| --- | --- | --- | --- | --- | --- |
+| 签名、Grid 与启动 | v2 的 ptr+i32；v3 的三指针/六标量；一至三维 Grid | core0 \| AOT / JIT | 共享签名与坐标；RV32 入口 | S2.abi-grid-tail、S2.grid.3d、S3.abi-v3.jit、S3.abi-v3-order、S3.abi-v3-order.jit | 检查 runtime 参数、constexpr、缓存、零工作和 ABI 超量诊断。 |
+| 张量访存和布局 | i32 基础；连续及非紧密 stride；原地、mask/other | core0 \| AOT / JIT | TTIR→SCF / TTS / Linalg→LLVM | S2.other、S2.inplace、S2.mask.n0.b16、S4.stride-broadcast.jit | 全假 mask 检查实际访问；补对齐、地址溢出与合法别名边界。 |
+| 形状与控制流 | 广播、reshape/transpose；constexpr；动态 for/while/if | core0 \| AOT / JIT | Tensor / Linalg / SCF | S4.transpose.jit、S4.while.0、S9.shape.join-cat、S9.shape.join-cat.jit | 检查循环携带、零迭代、形状变换、JIT helper 和坏形状诊断。 |
+| 整数与位运算 | 已约定的有符号/无符号位宽；逐项登记宽整数、转换和移位 | core0 \| AOT / JIT | RV32IMF / RVV 或软件展开 | S1.wrap、S2.constexpr.1 | 补各承诺位宽的符号、截断、回绕和移位边界；宽整数与设备指针宽度独立。 |
+| 浮点、转换与数学 | FP32 基础运算、BF16 load/widen；其他格式与数学函数逐项登记 | core0 \| AOT / JIT | RV32F 或设备端软件 lowering | S9.fp32、S9.bf16.jit、S9.fp32-ieee-add、S9.fp32-ieee-add.jit | FP32 的 ±0、±Inf、NaN 与最小次正规数已有按位用例。各承诺数学函数、舍入及 FMA/归约精度仍需专门证明。 |
+| 向量归约、扫描与排序 | i32；BLOCK 超 VLEN、尾块、并列和极值 | core0 \| AOT / JIT | Vector→RVV；排序选择算法 | S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort、S9.sort.jit、S9.scan-max.forward、S9.scan-max.forward.jit、S9.scan-max.reverse、S9.scan-max.reverse.jit、S9.scan-max.bad-axis、S9.histogram.masked、S9.histogram.masked.jit | 精确核对整数与并列规则；声明 RVV 的用例绑定执行区间内的指令轨迹。 |
+| 间接访存与张量 gather | i32 指针间接读写；二维 tl.gather axis=0/1 与不支持 axis 诊断 | core0 \| AOT / JIT | 设备端索引与访存 | S9.gather、S9.scatter.jit、S9.tensor-gather.axis0、S9.tensor-gather.axis0.jit、S9.tensor-gather.axis1、S9.tensor-gather.axis1.jit、S9.tensor-gather.bad-axis | 张量 gather 检查索引所在轴和结果形状。间接地址还要补重复索引、无效 lane 与越界。 |
+| 矩阵与指令状态 | INT8→INT32，16×16×32 / 17×19×35；FP16、BF16、dot_scaled 分别登记 | core0 \| AOT / JIT \| Zvt | tt.dot→Linalg / tile→Zvt | S8.dot.16x16x32.mask1、S8.dot.17x19x35.mask1.jit、S8.state-reload.jit | 核对 M/N/K 边界、布局、scratch 和同会话 RVV/Zvt；拒绝未经验证的签名与精度。 |
+| 单 program 原子 | i32 add，返回旧值并更新；逐项登记原子操作和内存序 | core0 \| AOT / JIT | 声明并验证设备原子路径 | S9.atomic-add、S9.atomic-add.jit、S9.atomic-cas.hit、S9.atomic-cas.hit.jit、S9.atomic-cas.miss、S9.atomic-cas.miss.jit | 单 program 原子、内存序和核内同步在 core0 验收。跨核竞争和进展在多核验收。 |
+| descriptor 与目标专用接口 | shape/stride/padding；内联汇编和特定目标 API 各自列项 | core0 \| 前端 / 设备 | 合法访存、软件端实现或诊断 | S9.descriptor.zero-padding、S9.descriptor.zero-padding.jit、S9.descriptor.bad-stride | 可移植 descriptor 用 core0 访存验收。目标专用接口分别登记约束和诊断。 |
+| 装载、资源与恢复 | ITCM/DTCM 栈、参数和 scratch；地址及会话界限 | core0 \| 主机断言 / RTL | 静态链接、加载器与控制固件 | S1.reload、S1.bad-abi、S8.reject-v2 | 补无 DMA 的容量、trap、超时及重用用例；记录源码到指令与回读的证据链。 |
+
+六项 S9 基础扩展样例在 G5 后可以单独运行。已验收模式可通过 `--capabilities` 提前纳入累计回归，从 G9 起 AOT/JIT 基础样例自动纳入。`--list` 和 `--emit-only` 用来核对用例集合及请求。完整 `--stage S9 --cumulative` 附带 `g9.json`，逐行列出本次尚缺的用例和 `examples/coverage_config.json` 中的 `single_core_pending`。需要判断能否进入多核时加 `--require-g9`。只有本轮所需用例通过、且登记的待补项已逐项对应新证据并清空，才返回 G9 通过。普通累计运行仍可用于逐步开发。
 
 ## 4. 执行累计用例
 

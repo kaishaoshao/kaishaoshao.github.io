@@ -15,4 +15,4 @@
 
 - 上一章：[第 8 章：补齐单核语法与累计验收](../ch08-single-core-coverage/README.md)
 - 下一章：[第 10 章：共享 SRAM 上的多核调度（coral_rt）](../ch10-multicore-rt/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

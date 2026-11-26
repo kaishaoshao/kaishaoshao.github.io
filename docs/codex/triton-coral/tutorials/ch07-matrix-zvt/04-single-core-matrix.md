@@ -21,7 +21,7 @@
 
 ## 3. 运行参考代码与设备验收
 
-按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置路径，再编译矩阵：
+按 [统一命令](../../README.md#第-6-到-9-章参考测试) 设置路径，再编译矩阵：
 
 ```bash
 "$py" -B "$examples/ch07/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"

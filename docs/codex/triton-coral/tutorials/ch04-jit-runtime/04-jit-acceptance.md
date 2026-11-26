@@ -66,7 +66,7 @@ def run_jit_step(request, step_index, session):
     return compiled, invocation, outputs
 ```
 
-适配器要在 `S3.bad-buffer` 的设备缓冲分配流程中注入失效句柄，核对 `NC_INVALID_BUFFER` 与零启动。正常请求的 `compiled.asm` 提供 TTIR、LLVM IR 与 ELF。`invocation` 是宿主调用记录，`trace`、装载身份和 launch 数需从实际控制端读取，再按项目协议写响应。别把 `session.last_elf_sha256` 当作独立的装载证明。 [适配器协议](../../plan.md#真实执行适配器协议版本2)
+适配器要在 `S3.bad-buffer` 的设备缓冲分配流程中注入失效句柄，核对 `NC_INVALID_BUFFER` 与零启动。正常请求的 `compiled.asm` 提供 TTIR、LLVM IR 与 ELF。`invocation` 是宿主调用记录，`trace`、装载身份和 launch 数需从实际控制端读取，再按项目协议写响应。别把 `session.last_elf_sha256` 当作独立的装载证明。 [适配器协议](../../README.md#真实执行适配器协议版本2)
 
 ## 4. 观察进程内缓存
 

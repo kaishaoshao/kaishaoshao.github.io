@@ -6,7 +6,7 @@
 
 ## 2. 生成计划与设备镜像
 
-按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置环境，再运行：
+按 [统一命令](../../README.md#第-6-到-9-章参考测试) 设置环境，再运行：
 
 ```bash
 "$py" -B "$examples/ch09/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"

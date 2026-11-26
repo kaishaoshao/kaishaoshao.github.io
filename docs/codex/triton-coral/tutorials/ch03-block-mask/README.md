@@ -16,4 +16,4 @@
 
 - 上一章：[第 2 章：标量语法降级与单核 AOT 执行闭环](../ch02-scalar-single-core/README.md)
 - 下一章：[第 4 章：JIT 运行时与动态特化](../ch04-jit-runtime/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

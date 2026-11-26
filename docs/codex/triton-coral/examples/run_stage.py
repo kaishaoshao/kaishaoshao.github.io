@@ -299,7 +299,7 @@ def main():
     full_g9 = args.stage == "S9" and args.cumulative and not args.case
     if args.require_g9 and (not full_g9 or args.list or args.emit_only):
         parser.error("--require-g9 needs a full --stage S9 --cumulative device run")
-    plan = json.loads((HERE.parent / "plan.json").read_text(encoding="utf-8"))
+    plan = json.loads((HERE / "coverage_config.json").read_text(encoding="utf-8"))
     if args.capabilities:
         capabilities = json.loads(args.capabilities.read_text(encoding="utf-8"))["validated_capabilities"]
     else:

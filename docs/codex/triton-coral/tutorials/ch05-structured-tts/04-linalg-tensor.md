@@ -92,7 +92,7 @@ struct StaticTransposeLowering : mlir::OpConversionPattern<tt::TransOp> {
 
 ## 4. 验证 IR 与原始 Triton 源码
 
-按 [第一次运行](../../plan.md#第一次运行) 设置环境。
+按 [第一次运行](../../README.md#第一次运行) 设置环境。
 
 ```bash
 "$CORAL_LLVM_BUILD/bin/mlir-opt" "$CORAL_TEST_OUT/column-bias.mlir" -o /dev/null

@@ -86,7 +86,7 @@ workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
 
 预期 `PASS ch03: 7 cases (QEMU reference)`。检查两次启动的 `S2.abi-grid-tail`，以及 `S2.other` 的 13 项尾部填 7。`S2.mask.n0.b16` 保持空数据路径，设备实际访问范围仍由下面的 G2 回归检查。二维和三维逻辑 Grid 按 3.3 固件与设备用例验收。
 
-下列命令使用 [协议 2 适配器](../../plan.md#真实执行适配器协议版本2) 执行累计回归，要求返回真实设备产物、启动、访问轨迹和读回数据。
+下列命令使用 [协议 2 适配器](../../README.md#真实执行适配器协议版本2) 执行累计回归，要求返回真实设备产物、启动、访问轨迹和读回数据。
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" \

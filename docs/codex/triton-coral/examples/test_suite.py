@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from abi import pack_frame, unpack_frame
-from check_plan import validate_plan
+from check_docs import validate_docs
 from access import all_programs, program_accesses, select_cases
 from jit_entry import call_kernel
 from kernels import MODULE_KERNELS
@@ -126,11 +126,7 @@ class TutorialContractTests(unittest.TestCase):
         self.assertEqual(sources, MODULE_KERNELS)
         names = {name for group in sources.values() for name in group}
         self.assertEqual({s["kernel"] for c in items for s in c["steps"]}, names)
-        plan = json.loads((HERE.parent / "plan.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(plan["syntax_stages"]), len(inventory()))
-        for row, actual in zip(plan["syntax_stages"], inventory()):
-            self.assertEqual(row["stage"], actual["stage"])
-            self.assertEqual(row["case_ids"], actual["case_ids"])
+        self.assertEqual(len(inventory()), 11)
         for case in items:
             for item in case["steps"]:
                 for name, expected in item["expected"].items():
@@ -169,8 +165,8 @@ class TutorialContractTests(unittest.TestCase):
         self.assertEqual(program_accesses(tail, [2, 0, 0]),
                          {("X", "read"): active, ("Y", "read"): active, ("Z", "write"): active})
 
-    def test_plan_data_markdown_and_abi_agree(self):
-        self.assertTrue(validate_plan()["consistent"])
+    def test_docs_links_and_coverage_config_agree(self):
+        self.assertTrue(validate_docs()["consistent"])
 
     def test_frontend_dump_diagnostic_case_requires_adapter(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -183,15 +179,15 @@ class TutorialContractTests(unittest.TestCase):
             self.assertIn("diagnostic cases require run_stage.py", result.stderr)
             self.assertFalse(output.exists())
 
-    def test_plan_checker_detects_scope_drift(self):
+    def test_docs_checker_detects_coverage_drift(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            data = json.loads((HERE.parent / "plan.json").read_text(encoding="utf-8"))
-            data["tasks"][0][7] += " accidental changed requirement"
-            (root / "plan.json").write_text(json.dumps(data), encoding="utf-8")
-            (root / "plan.md").write_text((HERE.parent / "plan.md").read_text(encoding="utf-8"), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "Markdown/data mismatch"):
-                validate_plan(root)
+            (root / "examples").mkdir()
+            data = json.loads((HERE / "coverage_config.json").read_text(encoding="utf-8"))
+            data["single_core_pending"]["nonexistent_row"] = []
+            (root / "examples" / "coverage_config.json").write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "G9 pending coverage"):
+                validate_docs(root)
 
     def test_request_hides_reference_values(self):
         first = request_for(self.by_id["S1.copy"], "first")
@@ -313,7 +309,7 @@ class TutorialContractTests(unittest.TestCase):
         self.assertNotIn(("Counter", "write"), program_accesses(miss, [0, 0, 0]))
 
     def test_g9_requires_closed_coverage_even_when_registered_cases_pass(self):
-        plan = json.loads((HERE.parent / "plan.json").read_text())
+        plan = json.loads((HERE / "coverage_config.json").read_text())
         selected = select_cases(cases(), "S9", cumulative=True)
         reports = [{"id": case["id"], "status": "pass"} for case in selected]
         gate = g9_report(plan, reports)

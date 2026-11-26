@@ -54,7 +54,7 @@ PASS: core0 copied -37
 
 - O2、O0 各自有五个 case。`S1.bad-abi` 通过的条件是控制固件拒绝请求，`launches=0`、`core_mask=0`、`done=0` 且输出还是初始值。
 - `S1.reload` 首尾 ELF 哈希相同，中间不同。三个启动序号来自同一份控制固件的硬件计数，三行结果都匹配各自的参考，输入和保护字未被改写。
-- 保留 `O2/summary.json`、`O0/summary.json` 和各自目录下的 `compiled/`、`runs/`。这里是本章的 AOT 验证入口。计划里的 [累计 runner protocol 2](../../plan.md#真实执行适配器协议版本2) 使用独立的适配器接口，后续集成该入口时沿用这些数值和加载证据。
+- 保留 `O2/summary.json`、`O0/summary.json` 和各自目录下的 `compiled/`、`runs/`。这里是本章的 AOT 验证入口。计划里的 [累计 runner protocol 2](../../README.md#真实执行适配器协议版本2) 使用独立的适配器接口，后续集成该入口时沿用这些数值和加载证据。
 
 ## 5. 实测记录
 

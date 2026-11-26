@@ -6,7 +6,7 @@
 
 ## 2. 编译、运行并检查指令
 
-按 [统一命令](../../tutorial.md#第-6-到-9-章参考测试) 设置环境，然后执行：
+按 [统一命令](../../README.md#第-6-到-9-章参考测试) 设置环境，然后执行：
 
 ```bash
 "$py" -B "$examples/ch06/run.py" --sdk "$sdk" --out "$out" --qemu "$qemu_rvv"
@@ -25,4 +25,4 @@
   --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/g5"
 ```
 
-对 signed sum/max，保存同一装载 ELF 的反汇编和实际指令轨迹。PC 必须落在当前 launch 区间并能映射到可执行段的实际字节。单独看到 `vsetvli` 只能确认配置指令。完整的 argmax 和 scan 还要逐项核对结果。 [证据协议](../../plan.md#真实执行适配器协议版本2)
+对 signed sum/max，保存同一装载 ELF 的反汇编和实际指令轨迹。PC 必须落在当前 launch 区间并能映射到可执行段的实际字节。单独看到 `vsetvli` 只能确认配置指令。完整的 argmax 和 scan 还要逐项核对结果。 [证据协议](../../README.md#真实执行适配器协议版本2)

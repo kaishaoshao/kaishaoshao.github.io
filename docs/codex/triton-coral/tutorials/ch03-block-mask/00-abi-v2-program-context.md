@@ -36,7 +36,7 @@
           "-I", str(_RUNTIME), "-c", str(entry_c), "-o", str(entry))
 ```
 
-先按 [第一次运行](../../plan.md#第一次运行) 设置环境。在同一个 shell 准备后续三节复用的目录。
+先按 [第一次运行](../../README.md#第一次运行) 设置环境。在同一个 shell 准备后续三节复用的目录。
 
 ```bash
 export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral

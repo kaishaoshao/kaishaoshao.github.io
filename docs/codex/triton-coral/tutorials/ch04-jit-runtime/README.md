@@ -15,4 +15,4 @@
 
 - 上一章：[第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](../ch03-block-mask/README.md)
 - 下一章：[第 5 章：二维结构化访存与循环（TTS / Linalg）](../ch05-structured-tts/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

@@ -1,0 +1,324 @@
+{
+  "testing": {
+    "protocol": 2,
+    "validated_capabilities": [],
+    "source_file": "examples/kernels/__init__.py",
+    "source_dir": "examples/kernels",
+    "cases_file": "examples/suite.py",
+    "case_source_dir": "examples/stage_cases",
+    "runner": "examples/run_stage.py",
+    "frontend_runner": "examples/dump_ttir.py",
+    "host_tests": "examples/test_suite.py",
+    "ir_checks": "examples/ir_checks.txt",
+    "adapter_status": "协议已设计；真实编译/执行适配器由后端实现阶段接通，本次不提供宿主代算适配器。",
+    "evidence_levels": [
+      "主机侧测试框架自检",
+      "前端 TTIR 生成与 verifier",
+      "真实 LLVM/ELF 与装载检查",
+      "Coral RTL/设备执行和独立数值",
+      "指令/资源/故障/性能证据"
+    ],
+    "case_selection": "按 execution_policy.main_order 选择累计阶段；稳定 ID 的数字前缀不决定顺序。基础扩展可提前登记，G9 起必须选中。",
+    "frontend_note": "默认选项只做源码检查。compiler-1 本地的正式 CoralOptions 已通过 --backend-options 的 5 个特化。教程 dot 合同的 34 个特化只证明源码可达，真实目标回调待验收。",
+    "current_gap": "4f045a9d77 的 get_codegen_implementation 返回空字典，dot 缺少 min_dot_size。前端脚本补充的语言选项也须在正式 CoralOptions 中按能力落实。",
+    "trust_boundary": "适配器须从真实编译工具和 RTL/设备采集产物及轨迹。校验器可拒绝缺失/错配/不合法证据，不能认证一个恶意适配器没有伪造文件。",
+    "regression_pipeline": "current-mainline；旧 case 也走当前主线，不能按 case.stage 偷切旧实现。",
+    "request_outputs": "发送 output_bindings 名称，不发送 expected 参考值。",
+    "timeout_policy": "超时退出不表示核或 DMA 已停止；终止后续用例，确认停止/复位后才复用资源。",
+    "validation": {
+      "current": {
+        "date": "2026-11-19",
+        "host": "compiler-1",
+        "triton_commit": "4f045a9d77",
+        "host_unit_tests": 34,
+        "coral_tutorial_specializations_s0_s7": 27,
+        "coral_proposed_dot_specializations_s0_s9": 34,
+        "coral_lit_passed": 4,
+        "coral_lit_pending": "dot.test，等待真实 min_dot_size 回调",
+        "offline_cuda_lit_passed": 5,
+        "tutorial_commands": {
+          "frontend": 7,
+          "prepare": 3
+        },
+        "formal_options": "S1.add 缺少 sanitize_overflow。"
+      },
+      "historical_frontend": {
+        "date": "2026-11-18",
+        "frontend_current_specializations": 22,
+        "frontend_proposed_dot_specializations": 25,
+        "frontend_filecheck_prefixes": [
+          "EMPTY",
+          "SCALAR",
+          "BLOCK",
+          "STRIDE",
+          "LOOP",
+          "WHILE",
+          "REDUCE",
+          "GRID",
+          "DOT"
+        ],
+        "filecheck_matcher": "LLVM 21 FileCheck",
+        "host_unit_tests": 32
+      },
+      "not_executed": [
+        "真实LLVM方言lowering/ELF生成",
+        "真实Coral设备/RTL运行",
+        "实际标准JIT集成与ABI v3固件",
+        "设备DMA故障注入/恢复及性能"
+      ],
+      "standard_plan": {
+        "date": "2026-11-19",
+        "host_unit_tests": 33,
+        "lit_tests": 5,
+        "frontend_target": "cuda (offline)",
+        "frontend_specializations": 34,
+        "triton_commit": "d63968303d5400c0634fd0f46c635665ff5712d7",
+        "device_execution": "pending"
+      },
+      "route_reorder": {
+        "date": "2026-11-23",
+        "host": "WSL Ubuntu-22.04",
+        "host_unit_tests": 36,
+        "coral_lit_passed": 4,
+        "coral_lit_skipped": [
+          "dot.test"
+        ],
+        "offline_cuda_lit_passed": 5,
+        "ttir_specializations": [
+          "S2.abi-grid-tail",
+          "S2.grid.2d",
+          "S2.grid.3d",
+          "S8.dot.16x16x32.mask1 (preview)",
+          "S9.fp32"
+        ],
+        "request_preparation_only": [
+          "S10.dma-mid",
+          "S9.overlap.jit"
+        ]
+      }
+    },
+    "additional_sources": [
+      "examples/abi.py",
+      "examples/access.py",
+      "examples/trace_contract.py",
+      "examples/jit_entry.py",
+      "examples/check_plan.py"
+    ],
+    "trace_contract": "协议2：逻辑access关联launch/view/version/mode，DMA关联src/dst版本，按mask/stride、producer end<=consumer start、owner、物理别名与复用校验。",
+    "jit_contract": "jit_entry.launch实际调用kernel[grid](...)，记录backend/kernel/grid/request/step和返回CompiledKernel的ELF哈希；适配器仍须真实等待与采集日志。",
+    "abi_contract": "v2维持68B/3 binding/4 scalar；S3-02必须实现128B v3/8 binding/12 scalar及双端解析。S8六运行参数仅以v3作正例。",
+    "source_of_truth": "任务、阶段及语法白名单以plan.json为统一数据源；check_plan.py防止MD/用例/ABI/XLSX漂移。进度沿用已有记录。",
+    "generated_counts": {
+      "kernels": 31,
+      "cases": 169
+    },
+    "standard_route": "@triton.jit + kernel[grid](...)；S1/S2 用 AOT 启动，S3 起每个语义正例经 JIT 累计运行。ABI、调度、存储与非法 IR 用宿主断言或 lit。",
+    "stage_lit": "examples/lit，默认 Coral 前端，显式 cuda 可独立做上游语义检查；dot 依赖实际目标回调。",
+    "workbench": {
+      "triton_checkout": "/home/compiler-1/work/coral/triton-coral",
+      "coral_checkout": "/home/compiler-1/work/coral/coralnpu",
+      "llvm_build": "/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build",
+      "llvm_commit": "6cce5bca3b901ec32e250fb43e88eb0fe511af93",
+      "filecheck_path": "bin/FileCheck",
+      "triton_opt_path": "build/install/bin/triton-opt"
+    },
+    "session_contract": "same_session 请求的每次 invocation 提交相同非空 session_id 和递增 submission_seq；step_features 匹配该步指令证据。",
+    "ieee_result_contract": "encoding=ieee_bits 的 f32/BF16 绑定以非负整数字发送和回读。与数值容差分开。宿主独立期望可用 NaN 类别，非 NaN 按位相等。",
+    "instruction_evidence_contract": "instruction_checks 按步骤和特征声明预期 opcode。每个 launch 至少退休其中一种，PC 与反汇编、ELF file-backed 可执行段的 bytes 和实际执行区间一致。"
+  },
+  "single_core_coverage": [
+    [
+      "签名、Grid 与启动",
+      "v2 的 ptr+i32；v3 的三指针/六标量；一至三维 Grid",
+      "core0 | AOT / JIT",
+      "共享签名与坐标；RV32 入口",
+      "S2.abi-grid-tail、S2.grid.3d、S3.abi-v3.jit、S3.abi-v3-order、S3.abi-v3-order.jit",
+      "检查 runtime 参数、constexpr、缓存、零工作和 ABI 超量诊断。"
+    ],
+    [
+      "张量访存和布局",
+      "i32 基础；连续及非紧密 stride；原地、mask/other",
+      "core0 | AOT / JIT",
+      "TTIR→SCF / TTS / Linalg→LLVM",
+      "S2.other、S2.inplace、S2.mask.n0.b16、S4.stride-broadcast.jit",
+      "全假 mask 检查实际访问；补对齐、地址溢出与合法别名边界。"
+    ],
+    [
+      "形状与控制流",
+      "广播、reshape/transpose；constexpr；动态 for/while/if",
+      "core0 | AOT / JIT",
+      "Tensor / Linalg / SCF",
+      "S4.transpose.jit、S4.while.0、S9.shape.join-cat、S9.shape.join-cat.jit",
+      "检查循环携带、零迭代、形状变换、JIT helper 和坏形状诊断。"
+    ],
+    [
+      "整数与位运算",
+      "已约定的有符号/无符号位宽；逐项登记宽整数、转换和移位",
+      "core0 | AOT / JIT",
+      "RV32IMF / RVV 或软件展开",
+      "S1.wrap、S2.constexpr.1",
+      "补各承诺位宽的符号、截断、回绕和移位边界；宽整数与设备指针宽度独立。"
+    ],
+    [
+      "浮点、转换与数学",
+      "FP32 基础运算、BF16 load/widen；其他格式与数学函数逐项登记",
+      "core0 | AOT / JIT",
+      "RV32F 或设备端软件 lowering",
+      "S9.fp32、S9.bf16.jit、S9.fp32-ieee-add、S9.fp32-ieee-add.jit",
+      "FP32 的 ±0、±Inf、NaN 与最小次正规数已有按位用例。各承诺数学函数、舍入及 FMA/归约精度仍需专门证明。"
+    ],
+    [
+      "向量归约、扫描与排序",
+      "i32；BLOCK 超 VLEN、尾块、并列和极值",
+      "core0 | AOT / JIT",
+      "Vector→RVV；排序选择算法",
+      "S5.reduce_sum.n1000、S5.argmax.n5、S5.scan.jit、S9.sort、S9.sort.jit、S9.scan-max.forward、S9.scan-max.forward.jit、S9.scan-max.reverse、S9.scan-max.reverse.jit、S9.scan-max.bad-axis、S9.histogram.masked、S9.histogram.masked.jit",
+      "精确核对整数与并列规则；声明 RVV 的用例绑定执行区间内的指令轨迹。"
+    ],
+    [
+      "间接访存与张量 gather",
+      "i32 指针间接读写；二维 tl.gather axis=0/1 与不支持 axis 诊断",
+      "core0 | AOT / JIT",
+      "设备端索引与访存",
+      "S9.gather、S9.scatter.jit、S9.tensor-gather.axis0、S9.tensor-gather.axis0.jit、S9.tensor-gather.axis1、S9.tensor-gather.axis1.jit、S9.tensor-gather.bad-axis",
+      "张量 gather 检查索引所在轴和结果形状。间接地址还要补重复索引、无效 lane 与越界。"
+    ],
+    [
+      "矩阵与指令状态",
+      "INT8→INT32，16×16×32 / 17×19×35；FP16、BF16、dot_scaled 分别登记",
+      "core0 | AOT / JIT | Zvt",
+      "tt.dot→Linalg / tile→Zvt",
+      "S8.dot.16x16x32.mask1、S8.dot.17x19x35.mask1.jit、S8.state-reload.jit",
+      "核对 M/N/K 边界、布局、scratch 和同会话 RVV/Zvt；拒绝未经验证的签名与精度。"
+    ],
+    [
+      "单 program 原子",
+      "i32 add，返回旧值并更新；逐项登记原子操作和内存序",
+      "core0 | AOT / JIT",
+      "声明并验证设备原子路径",
+      "S9.atomic-add、S9.atomic-add.jit、S9.atomic-cas.hit、S9.atomic-cas.hit.jit、S9.atomic-cas.miss、S9.atomic-cas.miss.jit",
+      "单 program 原子、内存序和核内同步在 core0 验收。跨核竞争和进展在多核验收。"
+    ],
+    [
+      "descriptor 与目标专用接口",
+      "shape/stride/padding；内联汇编和特定目标 API 各自列项",
+      "core0 | 前端 / 设备",
+      "合法访存、软件端实现或诊断",
+      "S9.descriptor.zero-padding、S9.descriptor.zero-padding.jit、S9.descriptor.bad-stride",
+      "可移植 descriptor 用 core0 访存验收。目标专用接口分别登记约束和诊断。"
+    ],
+    [
+      "装载、资源与恢复",
+      "ITCM/DTCM 栈、参数和 scratch；地址及会话界限",
+      "core0 | 主机断言 / RTL",
+      "静态链接、加载器与控制固件",
+      "S1.reload、S1.bad-abi、S8.reject-v2",
+      "补无 DMA 的容量、trap、超时及重用用例；记录源码到指令与回读的证据链。"
+    ]
+  ],
+  "single_core_pending": {
+    "签名、Grid 与启动": [
+      "ABI/ISA/编译选项改变后的缓存失效",
+      "固定前端提交的公开 API 逐项映射到覆盖项或有依据的目标诊断",
+      "将固定版本适用的上游 language/runtime 用例纳入 Coral 回归"
+    ],
+    "张量访存和布局": [
+      "承诺的对齐边界、部分重叠别名和 RV32 地址计算溢出"
+    ],
+    "形状与控制流": [
+      "按承诺范围补 reshape 和非法 shape 诊断",
+      "join/split/cat、运行时动态 N、嵌套 JIT helper 的组合与边界"
+    ],
+    "整数与位运算": [
+      "各承诺位宽的符号、移位、窄化与回绕"
+    ],
+    "浮点、转换与数学": [
+      "各承诺数学函数、浮点转换舍入及 FMA/归约精度",
+      "逐格式实现可移植的 FP16/BF16/FP64/FP8 计算与转换，按合法组合核对舍入和精度"
+    ],
+    "向量归约、扫描与排序": [
+      "目标 VLMAX 两侧、跨多段尾部的实际指令与数值回归",
+      "自定义 combine 的 reduce/scan、topk、histogram，及固定种子随机数"
+    ],
+    "间接访存与张量 gather": [
+      "间接读写的重复索引、越界和被 mask 保护的地址"
+    ],
+    "矩阵与指令状态": [
+      "INT8 极值、K=0 的结果或诊断及累加/scratch 边界",
+      "可移植 dot/dot_scaled 的合法输入、累加约定、布局和精度"
+    ],
+    "单 program 原子": [
+      "单 program 已承诺原子的掩码和非法使用诊断",
+      "单核合法作用域的 CAS、旧值、内存序和核内 barrier"
+    ],
+    "descriptor 与目标专用接口": [
+      "按实际 descriptor 接口分别列出 gather/scatter 等承诺项或明确拒绝，并登记用例",
+      "在 core0 用普通访存实现可移植 descriptor 与块指针语义，核对 shape、stride、padding 和边界"
+    ],
+    "装载、资源与恢复": [
+      "无 DMA 的资源越界、trap、超时与安全重用",
+      "编译期和设备端断言、适用的调试接口及对应诊断"
+    ]
+  },
+  "single_core_api_cases": {
+    "associative_scan": [
+      "S9.scan-max.forward",
+      "S9.scan-max.forward.jit",
+      "S9.scan-max.reverse",
+      "S9.scan-max.reverse.jit",
+      "S9.scan-max.bad-axis"
+    ],
+    "atomic_add": [
+      "S9.atomic-add",
+      "S9.atomic-add.jit"
+    ],
+    "atomic_cas": [
+      "S9.atomic-cas.hit",
+      "S9.atomic-cas.hit.jit",
+      "S9.atomic-cas.miss",
+      "S9.atomic-cas.miss.jit"
+    ],
+    "cat": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ],
+    "debug_barrier": [
+      "S9.atomic-cas.hit",
+      "S9.atomic-cas.hit.jit",
+      "S9.atomic-cas.miss",
+      "S9.atomic-cas.miss.jit"
+    ],
+    "gather": [
+      "S9.tensor-gather.axis0",
+      "S9.tensor-gather.axis0.jit",
+      "S9.tensor-gather.axis1",
+      "S9.tensor-gather.axis1.jit",
+      "S9.tensor-gather.bad-axis"
+    ],
+    "histogram": [
+      "S9.histogram.masked",
+      "S9.histogram.masked.jit"
+    ],
+    "join": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ],
+    "make_tensor_descriptor": [
+      "S9.descriptor.zero-padding",
+      "S9.descriptor.zero-padding.jit",
+      "S9.descriptor.bad-stride"
+    ],
+    "reshape": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ],
+    "sort": [
+      "S9.sort",
+      "S9.sort.jit"
+    ],
+    "split": [
+      "S9.shape.join-cat",
+      "S9.shape.join-cat.jit"
+    ]
+  }
+}

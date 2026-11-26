@@ -42,7 +42,7 @@ def main():
                                 "python/triton/language"], check=False)
     if unchanged.returncode:
         raise ValueError("cannot verify pinned language sources against " + commit)
-    plan = json.loads((HERE.parent / "plan.json").read_text(encoding="utf-8"))
+    plan = json.loads((HERE / "coverage_config.json").read_text(encoding="utf-8"))
     report = make_inventory(commit, tl.__all__, plan["single_core_api_cases"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

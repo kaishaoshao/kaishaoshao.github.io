@@ -17,4 +17,4 @@
 
 - 上一章：[第 4 章：JIT 运行时与动态特化](../ch04-jit-runtime/README.md)
 - 下一章：[第 6 章：向量归约、前缀扫描与 RVV 指令生成](../ch06-vector-rvv/README.md)
-- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)
+- 返回：[全书总目录](../../README.md)

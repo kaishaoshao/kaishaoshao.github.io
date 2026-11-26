@@ -39,3 +39,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
 ```
 
 2026-11-20 复跑通过，覆盖依赖顺序、环形队列回绕、generation、资源互斥、重叠、失败传播、死锁和容量。四核队列与独立 DMA 的 RTL 用例见 [9.3 节](../ch09-single-core-memory/03-dma-ordering-visibility.md)。
+
+## 5. 测试教程的提交方
+
+[check_dispatch.c](../../examples/ch11/check_dispatch.c) 实际链接同一份 `queue.c`，用 `dispatch.c` 连续提交 75 个 program，超过队列的 32 个槽。在每个 core 的上一任务完成后才提交它的下一次启动。检查掩码、PID 去重和队列清空。执行命令见 [11.3](../ch11-multicore-memory/03-double-buffering-overlap.md)。

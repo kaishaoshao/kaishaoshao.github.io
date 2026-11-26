@@ -188,6 +188,16 @@ chmod +x "$qemu_rvv"
 
 检查官方教程兼容性时，先使用 [ch08 的逐文件覆盖表与测试](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md#5-用官方-pythontutorials-交叉检查)。它分别记录源码能否生成 TTIR、CPU 参考结果和正式 Coral 编译的缺口。
 
+## 第 7 到 11 章的实现代码
+
+后续章节各有可独立构建的子任务。先完成第 2 章的首个端到端，再将这些实现接进当前后端，不提前引入矩阵、DMA 或多核依赖。
+
+| 章节 | 代码入口 | 独立验证 |
+| --- | --- | --- |
+| 7–8 | [点积转换、MemRef 调用与底层叶函数](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) | 源码生成 TTIR，原生 C++ 编译检查，真实 RV32 ELF 链接，宿主数值参考 |
+| 9–10 | [控制方言、DMA 与串行控制转换](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) | TableGen、C++ 对象与 IR verifier |
+| 9–11 | [有界队列、双槽与控制固件](tutorials/ch11-multicore-memory/03-double-buffering-overlap.md) | 真实队列源文件的宿主测试，以及单槽/双槽 RV32 固件链接 |
+
 ## 第 9 章结束后的交付边界
 
 这条路线先完成单核语法，再验证单核多级存储，最后加入物理多核。第 6–9 章的参考程序可以验证代表算子的 IR、数值和 DMA 计划。G9 和 G7 都使用正式 Coral 流水线及适配器。

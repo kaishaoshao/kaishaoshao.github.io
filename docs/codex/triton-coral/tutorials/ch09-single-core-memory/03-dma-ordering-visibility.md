@@ -83,3 +83,9 @@ python3 experiments/multicore/tools/ncoral.py pipeline --zvt --test --jobs 2
 ```
 
 历史报告覆盖尾部、空分片、背压、无效地址、拒绝重叠以及忙时 START 拒绝和活动描述符快照。[DMA 与队列验证记录](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/dma_events_zvt.md)
+
+## 5. 从任务事件到设备可见完成
+
+[CoralMem.td](../../examples/ch09/CoralMem.td) 和 [CoralMem.cpp](../../examples/ch09/CoralMem.cpp) 定义可注册的 `coral_mem.copy` 及 verifier。源、目标是 i32 设备地址，固定长度以字节计。verifier 检查允许的区域组合、DTCM owner 和常量对齐，动态地址由 [control_abi.c](../../examples/ch10/control_abi.c) 在提交前检查整段跨度和对齐。在 [10.2](../ch10-multicore-rt/02-coral-rt-dialect.md) 的命令里一并构建并验证。
+
+控制核代码见 [mmio_backend.c](../../examples/ch10/mmio_backend.c)。DMA 的 `start_task` 写入 src、dst、bytes、event token，执行 fence 后才触发 START。`poll_task` 核对 DONE 状态、token 和完成字节数，再执行 fence 并返回成功，随后真实 `nc_pump` 发布事件。Kernel 等完成字和 WFI。遇到 DMA 或 core 错误返回失败码，让队列拒绝继续运行依赖此结果的任务。构建和宿主回归命令见 [11.3](../ch11-multicore-memory/03-double-buffering-overlap.md)。

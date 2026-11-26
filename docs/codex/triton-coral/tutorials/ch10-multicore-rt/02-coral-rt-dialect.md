@@ -4,21 +4,47 @@
 
 任务 `S6-02` 将标准 Triton 的逻辑 Grid 变成可由 PicoRV32 控制核提交的任务。用 `coral_rt.launch` 描述 kernel 符号、设备参数、逻辑 Grid、允许的物理核与前驱。`wait` 消费完成事件，`join` 可以汇总多个事件。
 
-## 2. coral_rt 方言的拟议 IR
+## 2. 实现控制方言和串行 lowering
 
-在 `include/Dialect/CoralRT/` 和 `lib/Dialect/CoralRT/` 中声明控制操作和共享事件类型。`launch` 的 lowering 将 kernel 元数据和 ABI 参数帧映射为实际任务描述符。设备 ELF 仍由 kernel 编译流水线生成，控制计划引用其身份。
+| 位置 | 完整代码和职责 |
+| --- | --- |
+| `include/Dialect/CoralRT/` 与 `lib/Dialect/CoralRT/` | [CoralRT.td](../../examples/ch10/CoralRT.td)、[CoralRT.h](../../examples/ch10/CoralRT.h)、[CoralRT.cpp](../../examples/ch10/CoralRT.cpp) 定义启动、等待、合流和事件类型。 |
+| `include/Dialect/CoralMem/` 与 `lib/Dialect/CoralMem/` | [CoralMem.td](../../examples/ch09/CoralMem.td)、[CoralMem.h](../../examples/ch09/CoralMem.h)、[CoralMem.cpp](../../examples/ch09/CoralMem.cpp) 定义 DMA 并复用 RT 的事件类型。 |
+| 现有 Coral 转换库 | [LowerControlPlan.h](../../examples/ch10/LowerControlPlan.h)、[LowerControlPlan.cpp](../../examples/ch10/LowerControlPlan.cpp) 从单 block 的 plan 生成两种控制固件调用。 |
+| PicoRV32 控制固件 | [control_abi.h](../../examples/ch10/control_abi.h)、[control_abi.c](../../examples/ch10/control_abi.c) 实现实际调用，用 [dispatch.c](../../examples/ch10/dispatch.c) 分派任务。 |
 
-```mlir
-%done = coral_rt.launch @grid_ids(%output)
-    grid [5, 13, 1] core_mask 3
-coral_rt.wait %done
+TableGen 的输入、输出命名和各个开关见 [check_dialects.py](../../examples/ch10/check_dialects.py)。采用项目 CMake 时沿用 [第 5.1 节](../ch05-structured-tts/01-tts-subset.md) 的 `mlir_tablegen` 和生成目标依赖模式。把两个 dialect 注册进控制侧 pass 的 registry。若要直接用 `triton-opt` 测试，也要将注册和库链接加到该工具。
+
+```cpp
+registry.insert<mlir::coral::rt::CoralRTDialect,
+                mlir::coral::mem::CoralMemDialect>();
 ```
 
-这份计划有 65 个逻辑 program，核掩码 `3` 允许 core0 和 core1。调度器要给每个逻辑坐标恰好分派一次。任务验证还要检查掩码是否合法、参数帧是否符合版本、缓冲 owner 是否匹配，以及事件依赖有无非法引用或环。运行时要继续检查过期 token 与执行错误，旧事件不能完成新提交。现有固件用 `NC_COPY` 和 `NC_KERNEL` 共用 `wait[]` 与 `signal`，IR 里的依赖与这套接口对接。 [Coral 任务与事件队列](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.h)
+[control-plan.mlir](../../examples/ch10/control-plan.mlir) 是可解析的完整示例。启动有四个 i32 参数和一个已完成的搬运依赖：
+
+```mlir
+%done = "coral_rt.launch"(%out, %private, %n, %delta, %ready) {
+  kernel = @grid_ids, grid = array<i32: 5, 13, 1>, core_mask = 1 : i32,
+  operandSegmentSizes = array<i32: 4, 1>
+} : (i32, i32, i32, i32, !coral_rt.event) -> !coral_rt.event
+"coral_rt.wait"(%done) : (!coral_rt.event) -> ()
+```
+
+这份计划有 65 个逻辑 program。[grid_ids.c](../../examples/ch10/grid_ids.c) 是标准 Triton 用例的 C 参照，读取首个绑定 `%out`，另外三个字作为本次控制 ABI 的占位。mask 为 1 表示仅 core0，改成 3 可分派到 core0 和 core1。verifier 检查维度、积是否溢出、掩码和依赖数量。`lowerSerialControlPlan(function, kernelIds)` 从第一参数取控制上下文句柄。加载器给预装 ELF 分配数值 ID，并通过 `kernelIds` 传给转换。调用控制程序前初始化 `CoralControl` 及队列。串行版的每个 C 调用会等写入对消费者可见才返回，编译器在这条路径移除局部 `wait/join`。需要退出串行或支持事件逃逸时再引入异步的控制任务表示。
 
 ## 3. 测试与验证
 
-先准备标准 Triton 用例的执行请求，检查 `grid` 和 `core_mask`。接上多核 runtime 后，按同一源程序对照 1/2/4 核的数值和逻辑坐标。
+先从教程仓库根目录编译方言与 lowering：
+
+```bash
+sdk="${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install"
+python3 -B docs/codex/triton-coral/examples/ch10/check_dialects.py \
+  --sdk "$sdk" --out "$(mktemp -d /tmp/coral-dialects-XXXXXX)"
+```
+
+预期 `PASS control dialects and serial conversion`。注册工具以后在同一命令附加 `--verify-opt /实际构建目录/bin/triton-opt`，执行 [control-plan.mlir](../../examples/ch10/control-plan.mlir) 的合法计划和三个诊断测试。控制侧 pass 调用 `lowerSerialControlPlan` 后，打印的 IR 应出现 `call @coral_plan_copy`、`call @coral_plan_launch`，且无局部 event。
+
+然后准备标准 Triton 用例的执行请求。接通设备后用它对照 1/2/4 核的数值和逻辑坐标。
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S6 \

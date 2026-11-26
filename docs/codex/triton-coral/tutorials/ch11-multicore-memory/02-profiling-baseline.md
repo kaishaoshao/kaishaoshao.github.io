@@ -33,3 +33,7 @@ python3 experiments/multicore/tools/ncoral.py op run gemm --rows 7
 ```
 
 已有记录覆盖 23 项 RVV RTL 用例和 5 项报告校验，ADD 从 1 到 128 元素的总退休指令由 41 增至 416。命令输出的 `profile.json` 记录数值检查、实际计数和镜像版本。这份基线对应已有 C/RVV 算子。[指标口径](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/operator_profiling.md) · [验证结果](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/profiling_verification.md)
+
+## 5. 记录对照运行
+
+[同一构建脚本](../../examples/ch11/check_firmware.py) 生成 `controller-1.elf` 与 `controller-2.elf`。两者共享 `tile-add.elf` 和同一份输入，以 `CORAL_LANES` 区分。宿主回调的 `overlap` 计数只验证资源允许重叠。设备对照时用同一仿真器和时钟，分别保存开始和结束周期及读回状态。实际重叠用两个设备执行区间的交集验证。

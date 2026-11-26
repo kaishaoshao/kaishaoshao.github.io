@@ -45,3 +45,7 @@
 ```
 
 检查最终 DRAM 输出和拓扑路径。部分 DMA 写入后，确认设备已停止才回收，旧句柄应失效，新会话可以重新计算。设备侧正常 case 仍只调度 core0。完成后进入 [第 10 章多核调度](../ch10-multicore-rt/01-core-mask.md)。
+
+## 4. 构建队列版控制固件
+
+用 [11.3 的验证命令](../ch11-multicore-memory/03-double-buffering-overlap.md) 构建 `controller-1.elf`。它实际链接第 9.3 节的 MMIO callback 和固定版本队列。控制固件核对 257 项结果、17 次 launch 和首尾哨兵。运行 RTL 之前，仿真 loader 需要把生成的 `hbf-input.bin` 放到 `0x80008000`。当前构建验证链接，host fixture 验证事件与数据，不把这些结果登记成 G7 的设备证据。

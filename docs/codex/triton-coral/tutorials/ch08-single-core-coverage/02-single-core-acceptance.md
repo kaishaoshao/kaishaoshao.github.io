@@ -30,6 +30,8 @@
 在实现或扩展这些组合后，把对应验收用例登记到覆盖表，然后移除 `examples/coverage_config.json` 中该条 `single_core_pending`。如果任一待补项仍存在，即使当前全部回归通过，G9 仍显示 `INCOMPLETE`。
 
 
+当前交付可以分别跑 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 的编译检查和 [8.4](04-softmax-dropout-layernorm.md#3-编译与测试) 的宿主参考。下面的 G9 命令需要真实执行适配器。适配器应等 2.7 有稳定的 ELF 装载和读回之后实现，再复用 4.1 的 JIT dispatch。
+
 ### 单核语法与指令覆盖表
 
 从 S2 开始逐组合登记实际支持情况，在 G9 收口。对每项记录标准 Triton API、dtype、形状/布局、目标配置、AOT/JIT、原生指令或软件 lowering，以及试验位置。当前表是首批用例索引。G9 还要求逐项核对固定前端的公开 API。合法且可用 core0 保持语义的组合需要实现并执行，超出设备契约的组合需记录具体原因和诊断。固定 SDK、RTL 和目标特征，按承诺组合核销。ISA 中独立的启动/CSR 行为用固件或指令测试，Triton 暴露的操作以源码及实际执行验收。

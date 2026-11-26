@@ -27,6 +27,12 @@ assert row_spans(0x60000000, 1, 0, 7) == []
 
 上面的断言可直接交给 `python3` 运行。每行发起独立的字节区间，因此 stride 中间的 padding 不进入 DMA。
 
+### 生成可提交的任务
+
+[第 11 章共用实现](../../examples/ch11/tile_queue.c) 的 `coral_run_i32_tiles(..., lanes=1, ...)` 直接将 `pid * BLOCK` 和 `min(BLOCK, N - pid * BLOCK)` 转成 `NcTask` 的字节区间。它先检查长度、block 和分区容量，再为每个 tile 生成三次 DMA 和一次执行。和本章 `plan.py` 的对比点是逻辑跨度、尾部字节和读回数据。队列版复用一块暂存与一对本地窗口，因此物理地址随 buffer 策略变化。
+
+把这一版本作为 `i32` 连续前缀测试。正式转换时从已有结构化 view 提取 `N/BLOCK`，先证明 mask 是连续前缀、元素为四字节、地址和容量满足窗口约束。二维 stride 和带洞 mask 继续保留在本节的区间规则，不能把第一个跨度到最后一个跨度之间的空洞一起搬走。
+
 ## 3. 验证
 
 执行 [9.4 参考测试](04-single-core-tiered.md#2-生成计划与设备镜像)。检查 `plan.json` 的 68 个任务，每个 tile 依次搬入、计算、回写，最后一个 DMA 只有 4 字节。二维参考使用两行、三列、stride=7，产生两个 12 字节段。非法 owner、越界和未对齐的操作在模型的 preflight 全部拒绝。

@@ -4,9 +4,9 @@
 
 任务 `S8-02` 把已经验证过形状和类型的 INT8 `tl.dot` 映射到 Coral 核内的 tile 计算。保留逻辑矩阵形状以及累加、布局和写回信息，供 [7.3 Zvt lowering](03-zvt-instruction-gen.md) 使用。
 
-## 2. coral 方言的拟议 IR
+## 2. 可选扩展：为复杂调度保留 Coral tile IR
 
-首版在 buffer 阶段匹配合法矩阵。将 `CoralOps.td` 与方言声明放在 `third_party/coral/include/Dialect/Coral/`，实现、verifier 和注册代码放在对应 `lib/Dialect/Coral/`。Linalg 到 Coral 的匹配和 Coral 到 LLVM 的 lowering 各自放入转换组件。
+本节的可编译首版从 bufferized Linalg 生成设备调用。以后需要把目标 tile 交给多个调度 pass 时，再添加下方的独立 IR。将 `CoralOps.td` 与方言声明放在 `third_party/coral/include/Dialect/Coral/`，实现、verifier 和注册代码放在对应 `lib/Dialect/Coral/`。Linalg 到 Coral 的匹配和 Coral 到 LLVM 的 lowering 各自放入转换组件。
 
 下面是 `tile_mma` 的接口草图。A/B 是输入，C 是已初始化的 INT32 累加缓冲。示例采用逻辑连续布局，后续 lowering 负责打包成 Zvt 所需的布局。
 
@@ -64,6 +64,22 @@ static int multiply_program(const int8_t *a, const int8_t *b, uint32_t *c,
 ```
 
 将这组布局、读写范围和累加语义放进转换 verifier。随后把合法 `coral.tile_mma` 降到布局准备、叶函数调用和有效写回。上面的 C 实现可先用于数值对照。
+
+### 在 bufferization 后选择设备 tile
+
+把 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 加到和 7.1 相同的库目标，并在依赖里加入 `MLIRFuncDialect`、`MLIRMemRefDialect` 和 `MLIRTransforms`。在 one-shot bufferization 之后、`convert-linalg-to-loops` 之前，用一个模块 pass 调用下面的 helper。包含 `mlir/Transforms/GreedyPatternRewriteDriver.h`。
+
+```cpp
+void addCoralDeviceMatmulPattern(mlir::RewritePatternSet &);
+
+// 在这个模块 pass 的 runOnOperation() 中。
+mlir::RewritePatternSet patterns(&getContext());
+addCoralDeviceMatmulPattern(patterns);
+if (mlir::failed(mlir::applyPatternsGreedily(getOperation(), std::move(patterns))))
+  return signalPassFailure();
+```
+
+这个选择规则只接受三块不同的直接分配、连续的 row-major 布局和默认地址空间。任意 subview、未知 alias、转置索引或非标准 cast 保留给通用路径。首版可先使用静态 scratch 构造三块 tile，保持第 5 章的容量检查。INT8 降级连到 7.3 的设备符号。
 
 ## 4. 测试与验证
 

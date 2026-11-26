@@ -45,3 +45,18 @@
 | `S8.bad-tile` | `BK=16` 违反本目标的 INT8 tile 下界，编译阶段报形状错误。 |
 
 单核结果接到 [ch08 累计验收](../ch08-single-core-coverage/02-single-core-acceptance.md)。后续共享 SRAM 多核和四核分层章沿用同一个矩阵 kernel。
+
+## 4. 编译新增 C++ 和验证 MemRef 调用
+
+在教程仓库根目录运行：
+
+```bash
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
+triton="$workspace/triton-coral"
+"$triton/.venv/bin/python" -B docs/codex/triton-coral/examples/ch07/run.py \
+  --sdk "$sdk" --triton "$triton" --coralnpu "$workspace/coralnpu" \
+  --out "$(mktemp -d /tmp/coral-dot-XXXXXX)"
+```
+
+`--triton` 同时编译检查两个原生 C++ pattern。脚本用 [matmul-link.mlir](../../examples/ch07/matmul-link.mlir) 通过标准 Func-to-LLVM 生成真实 RV32 调用，链接 C wrapper 和 Zvt 微内核，预期输出 `PASS RV32 index32 MemRef calls linked to INT8 Zvt and FP16 software leaves`。原始 `tl.dot` 的 TTIR、宿主数值和 Zvt ELF 的编码也分别检查。把 pattern 注册进后端后，正式测试仍须从实际 `tl.dot` 一次编译得到该调用，再上设备验证。

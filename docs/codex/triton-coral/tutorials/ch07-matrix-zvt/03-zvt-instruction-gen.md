@@ -33,6 +33,12 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
 ## 3. 解释说明与注释
 现有微内核的 16×16×4 分块使用有符号 INT8，结果逐项验证为 INT32。加载、配置、累加和取行放在同一 asm 块内，避免中间的 `vsetvli` 重置矩阵状态。已有 LLVM 补丁提供指令编码及工具链支持。后续 Triton 的 dot lowering 要从真实 TTIR 决定如何调用或生成该内核。[固定 LLVM 补丁](https://github.com/Learn-Compiler/coralnpu-compiler/blob/5c68026/llvm-project-0001-add-zvt-support.patch)
 
+### 链接标准 MemRef 调用 ABI
+
+在 Linux 主机与 RV32 设备代码间分别编译 [matmul.c](../../examples/ch07/matmul.c) 的对应分支。把 [MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h) 与设备源码放在一起。上节生成带 `llvm.emit_c_interface` 的私有声明，`convert-func-to-llvm=index-bitwidth=32` 生成对 `_mlir_ciface_coral_zvt_accumulate_i8` 的调用。
+
+设备 wrapper 接收三份 rank-2 描述符指针。取 aligned pointer 和以元素计的 offset，再按每 4 个 K 元素装包。每次微内核写一个 partial tile，wrapper 累加到输入 C 的已有值。微内核失败时触发 trap，外层入口不应写成功完成字。构建时把 wrapper 和固定版本的 `zvt.c` 一同传入链接，禁止未解析符号。
+
 ## 4. 测试与验证代码
 
 [本章的 run.py](../../examples/ch07/run.py) 从固定芯片提交提取已有微内核，在本次临时目录编译成 `coral_zvt_tile_entry`。新写的 [v3 矩阵 wrapper](../../examples/ch07/matmul.c) 通过这份叶函数生成真实 `matmul-zvt.elf`，同时验证链接、Zvt 操作码和静态栈预算。执行命令见 [7.4](04-single-core-matrix.md#3-运行参考代码与设备验收)。

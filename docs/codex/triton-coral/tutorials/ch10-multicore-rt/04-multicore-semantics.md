@@ -60,3 +60,7 @@ need(not any(a["core"] == b["core"] and overlap(a, b) for b in launches[i + 1:])
 ```
 
 通过条件：`test_grid` 单测全通过；真实 G6 报告中 `S6.grid.*` 与 `S6.dot.shared.mask15.jit` 的全部输出与独立参考逐项一致，且轨迹证明每个 program 在合法核上唯一执行、同核无重叠。通过后进入 [第 11 章：多核分层与执行优化](../ch11-multicore-memory/README.md)。
+
+## 5. 区分控制队列通过和 kernel 运行通过
+
+[宿主测试](../../examples/ch11/check_dispatch.c) 从真实队列的 start/poll 回调读取 PID 和 core，检查 75 个坐标各执行一次，并断言选中的核都被使用。这一层能发现调度与 ABI 参数中的问题。G6 还需要用设备轨迹和原始 `tl.program_id` kernel 结果证明地址和写回正确。

@@ -31,12 +31,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--coralnpu", type=Path, required=True)
+    parser.add_argument("--triton", type=Path, help="check C++ patterns against a Triton checkout")
+    parser.add_argument("--triton-build", type=Path, help="directory containing generated headers")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="ch07-", dir=args.out.resolve()))
     print(f"artifacts: {out}", flush=True)
     tools = args.sdk / "bin"
+    if args.triton:
+        triton_build = args.triton_build or args.triton / "build/coral-llvm24"
+        run(tools / "clang++", "-std=c++20", "-fsyntax-only", "-I", args.sdk / "include",
+            "-I", args.triton / "include", "-I", triton_build / "include",
+            HERE / "DotToLinalg.cpp", HERE / "SelectDeviceMatmul.cpp",
+            EXAMPLES / "ch08/PortableWorkloadCalls.cpp")
+        print("PASS native Coral patterns and workload call builder (C++ syntax)", flush=True)
     ttir = out / "ttir"
     ids = ("S8.dot.16x16x32.mask1", "S8.dot.17x19x35.mask1")
     run(sys.executable, "-B", EXAMPLES / "dump_ttir.py", "--stage", "S8", "--tutorial-dot-contract",
@@ -71,6 +80,24 @@ def main():
     elf = out / "matmul-zvt.elf"
     run(tools / "ld.lld", "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
         "-T", DEVICE / "link.ld", out / "start.o", out / "matmul.o", out / "zvt.o", "-o", elf)
+    call_mlir, call_ll = out / "tile-call-llvm.mlir", out / "tile-call.ll"
+    run(tools / "mlir-opt", HERE / "matmul-link.mlir",
+        "--convert-func-to-llvm=index-bitwidth=32", "-o", call_mlir)
+    run(tools / "mlir-translate", "--mlir-to-llvmir", call_mlir, "-o", call_ll)
+    run(tools / "opt", "-passes=verify", "-disable-output", call_ll)
+    float_flags = ("--target=riscv32-unknown-elf", "-march=rv32imf",
+                   "-mabi=ilp32", "-O2", "-ffreestanding", "-mno-relax", "-ffp-contract=off", "-fno-math-errno")
+    for source, obj in ((call_ll, "tile-call"), (EXAMPLES / "ch08/HalfMatmul.c", "half"),
+                        (EXAMPLES / "ch08/PortableWorkloadLeaves.c", "workloads")):
+        run(tools / "clang", *float_flags, "-c", source, "-o", out / (obj + ".o"))
+    run(tools / "ld.lld", "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+        "-T", DEVICE / "link.ld", out / "start.o", out / "matmul.o", out / "zvt.o",
+        out / "tile-call.o", out / "half.o", out / "workloads.o", "-o", out / "tile-call.elf")
+    symbols = run(tools / "llvm-nm", "--defined-only", out / "tile-call.elf",
+                  capture_output=True, text=True).stdout
+    assert "_mlir_ciface_coral_zvt_accumulate_i8" in symbols and "_mlir_ciface_coral_accumulate_f16" in symbols
+    print("PASS RV32 index32 MemRef calls linked to INT8 Zvt and FP16 software leaves", flush=True)
+
     listing = run(tools / "llvm-objdump", "-d",
                   "--mattr=" + ",".join(("+m", "+zve32x", "+zvl128b", *FEATURES)), elf,
                   capture_output=True, text=True).stdout

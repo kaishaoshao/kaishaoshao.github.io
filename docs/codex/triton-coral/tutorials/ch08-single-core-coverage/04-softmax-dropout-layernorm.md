@@ -27,6 +27,18 @@ y[i] = random > p ? x[i] / (1.0f - p) : 0.0f;
 
 `coral_layer_norm_row_f32` 先求均值再求方差，然后应用 weight 和 bias。官方锁式反向需要 9 个指针，超出 v3 的 8 个槽，首版应诊断。后续通过版本化 ABI 或等价的 workspace 拆分解决，再验证两个反向 kernel、原子 CAS/exchange、barrier 和锁进展。
 
+### 生成真正的 LLVM 调用
+
+把 [PortableWorkloadCalls.h](../../examples/ch08/PortableWorkloadCalls.h) 和 [PortableWorkloadCalls.cpp](../../examples/ch08/PortableWorkloadCalls.cpp) 加入原转换组件。只有在上游分析已经得到连续有效区、正确元素类型及可用的设备指针后，才调用 `emitPortableWorkloadCall`。它用实际参数类型生成或复用 LLVM 函数声明，不按 kernel 名字选择。三条入口的参数按 C 签名排序：
+
+| 叶函数 | 参数 |
+| --- | --- |
+| Softmax | `x, y, cols` |
+| Dropout | `x, y, n, offset, seed, p`，`seed` 保留 i64 |
+| LayerNorm | `x, weight, bias, y, stats, cols, eps` |
+
+调用返回 i32。保留它作为错误分支的条件，只有状态为 0 才允许 wrapper 写完成字。编译设备对象时用现有 `rv32imf/ilp32`，加 `-fno-math-errno -ffp-contract=off`。前者让 freestanding 的 LayerNorm 使用 `fsqrt.s`，避免链接到宿主式 `sqrtf`。官方 TTIR 的融合图识别、layout/alias 证明以及设备端的整图测试仍各自实现。
+
 ## 3. 编译与测试
 
 从教程仓库根目录执行。 [完整构建与测试代码](../../examples/ch08/check_workload_leaves.py)

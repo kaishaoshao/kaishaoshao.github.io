@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "task_abi.h"
+#include "MatrixDescriptor.h"
 
 enum { TM = 16, TN = 16, TK = 4 };
 typedef int (*Tile)(const int8_t *, const int8_t *, int32_t *);
@@ -71,6 +72,29 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
   tile.done = (uint32_t)(uintptr_t)&done;
   coral_zvt_tile_entry(&tile);
   return done != 1;
+}
+
+
+void _mlir_ciface_coral_zvt_accumulate_i8(const MatrixDescriptor *a_desc,
+                                        const MatrixDescriptor *b_desc,
+                                        const MatrixDescriptor *c_desc) {
+  const int8_t *a = (const int8_t *)a_desc->aligned + a_desc->offset;
+  const int8_t *b = (const int8_t *)b_desc->aligned + b_desc->offset;
+  uint32_t *c = (uint32_t *)c_desc->aligned + c_desc->offset;
+  int8_t ap[TK * TM], bp[TK * TN];
+  int32_t partial[TM * TN];
+  for (unsigned k0 = 0; k0 < 32; k0 += TK) {
+    for (unsigned k = 0; k < TK; ++k) {
+      for (unsigned r = 0; r < TM; ++r)
+        ap[k * TM + r] = a[r * 32 + k0 + k];
+      for (unsigned col = 0; col < TN; ++col)
+        bp[k * TN + col] = b[(k0 + k) * TN + col];
+    }
+    if (zvt_tile(ap, bp, partial))
+      __builtin_trap();
+    for (unsigned i = 0; i < TM * TN; ++i)
+      c[i] += (uint32_t)partial[i];
+  }
 }
 
 void kernel_entry(const void *frame) {

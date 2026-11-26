@@ -59,6 +59,12 @@ c[row * sc + col] = acc;
 
 设备版先验证地址与 scratch 上界。采用 Zvt FP16 实现时，用相同输入对照软件基线，独立验证该 FP16 配置的指令和结果。
 
+### 选择可静态链接的 FP16 叶函数
+
+7.1 的 [DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp) 同时包含首个 FP16 转换范围，即 `16×16×16`、两个 f16 operand 和 f32 累加。7.2 的 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 对三块连续、独立的 tile 生成标准 MemRef 调用。把 [HalfMatmul.c](../../examples/ch08/HalfMatmul.c) 与本节的叶函数一起编译进设备 ELF。wrapper 以 `uint16_t` 读取 binary16 位模式，算术只使用 f32，因而这一条路径不需要额外 FP16 指令或以 `fpext half` 调用未链接的 helper。
+
+先用 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 运行真实 RV32 静态链接，再用本章参考覆盖特殊位模式和 K 尾部。第一个正式设备用例用 `BM=BN=BK=16`，其它 tile 或 attention 的累加与流水规则另行扩展。
+
 ## 4. 按工作负载扩展
 
 | 顺序 | 实现和测试 |

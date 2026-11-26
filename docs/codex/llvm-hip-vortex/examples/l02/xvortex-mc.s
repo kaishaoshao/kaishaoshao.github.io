@@ -26,6 +26,14 @@ vx_bar a0, a1
 # CHECK-ASM: vx_bar a0, a1
 # CHECK-DIS: vx_bar a0, a1
 
+vx_pred a0, a1
+# CHECK-ASM: vx_pred a0, a1
+# CHECK-DIS: vx_pred a0, a1
+
+vx_pred_n a0, a1
+# CHECK-ASM: vx_pred_n a0, a1
+# CHECK-DIS: vx_pred_n a0, a1
+
 vx_wsync
 # CHECK-ASM: vx_wsync
 # CHECK-DIS: vx_wsync

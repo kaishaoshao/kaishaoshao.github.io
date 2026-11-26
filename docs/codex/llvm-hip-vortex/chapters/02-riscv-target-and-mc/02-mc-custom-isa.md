@@ -61,6 +61,20 @@ let hasSideEffects = 1, mayLoad = 0, mayStore = 0 in {
     let rs2 = 0;
   }
 
+  // funct3 = 5: vx_pred rs1, rs2 (rd=0) / vx_pred_n rs1, rs2 (rd=1)
+  // 核对 decode.cpp:1028 & wctl_unit.cpp:42：按 rs1 & 1 (或取反) 收缩 tmask，
+  // 若全假则自动回落到 rs2；用于 L04.3 的 divergent 循环掩码降级！
+  def VX_PRED : RVInstR<0b0000000, 0b101, OPC_CUSTOM_0,
+                        (outs), (ins GPR:$rs1, GPR:$rs2),
+                        "vx_pred", "$rs1, $rs2"> {
+    let rd = 0;
+  }
+  def VX_PRED_N : RVInstR<0b0000000, 0b101, OPC_CUSTOM_0,
+                          (outs), (ins GPR:$rs1, GPR:$rs2),
+                          "vx_pred_n", "$rs1, $rs2"> {
+    let rd = 1;
+  }
+
   // funct3 = 7: vx_wsync
   def VX_WSYNC : RVInstR<0b0000000, 0b111, OPC_CUSTOM_0,
                          (outs), (ins), "vx_wsync", ""> {

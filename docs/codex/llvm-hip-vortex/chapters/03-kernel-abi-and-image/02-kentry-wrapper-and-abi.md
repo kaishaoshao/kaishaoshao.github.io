@@ -105,7 +105,7 @@ struct KernelArgDesc {
   uint32_t Offset;
   uint32_t Size;
   uint32_t Align;
-  uint32_t Kind; // 0 = scalar, 1 = device pointer
+  uint32_t Kind; // 0 = scalar, 1 = device pointer, 2 = byval struct
 };
 
 class RISCVVortexKEntryPass : public ModulePass {
@@ -153,13 +153,37 @@ public:
       Value *ArgBlob = Wrapper->getArg(0);
 
       SmallVector<Value *, 8> CallArgs;
+      SmallVector<std::pair<unsigned, Attribute>, 4> ByValAttrs;
       SmallVector<KernelArgDesc, 8> Descs;
       uint64_t Offset = 0;
 
       for (Argument &Arg : Kernel->args()) {
         if (Arg.hasByValAttr()) {
-          Ctx.emitError("byval struct argument lowering not yet supported in " + OrigName);
-          return false;
+          // 大结构体按值传参（> 16B，Clang RV64 ABI 发射为 ptr byval(%struct.T)）：
+          // 1) 从 ParamByValType 读取真实结构体布局，按设备 DataLayout 对齐进 arg_blob
+          Type *ByValTy = Arg.getParamByValType();
+          uint64_t Align = std::max<uint64_t>(
+              DL.getABITypeAlign(ByValTy).value(),
+              Arg.getParamAlign().valueOrOne().value());
+          uint64_t Size = DL.getTypeStoreSize(ByValTy);
+          Offset = alignTo(Offset, Align);
+
+          Value *FieldPtr =
+              B.CreateInBoundsGEP(B.getInt8Ty(), ArgBlob, B.getInt64(Offset));
+          // 2) 拷到当前 lane 的私有栈槽，防止某个 lane 修改形参结构体时污染共享 arg_blob！
+          //    在 -O2 下 .body 内联后，若只读结构体，SROA 会彻底消除这份栈拷贝，零开销！
+          AllocaInst *LocalCopy =
+              B.CreateAlloca(ByValTy, nullptr, Arg.getName() + ".byval");
+          LocalCopy->setAlignment(llvm::Align(Align));
+          B.CreateMemCpy(LocalCopy, llvm::Align(Align), FieldPtr,
+                         llvm::Align(Align), Size);
+
+          unsigned ArgIdx = CallArgs.size();
+          CallArgs.push_back(LocalCopy);
+          ByValAttrs.push_back({ArgIdx, Attribute::getWithByValType(Ctx, ByValTy)});
+          Descs.push_back({(uint32_t)Offset, (uint32_t)Size, (uint32_t)Align, 2u});
+          Offset += Size;
+          continue;
         }
         Type *Ty = Arg.getType();
         uint64_t Align = DL.getABITypeAlign(Ty).value();
@@ -176,7 +200,9 @@ public:
       }
 
       uint64_t TotalSize = alignTo(Offset, 8);
-      B.CreateCall(Kernel, CallArgs);
+      CallInst *CI = B.CreateCall(Kernel, CallArgs);
+      for (const auto &[Idx, Attr] : ByValAttrs)
+        CI->addParamAttr(Idx, Attr);
       B.CreateRetVoid();
 
       Wrapper->addFnAttr("vortex-arg-blob-size", std::to_string(TotalSize));
@@ -262,7 +288,18 @@ define void @_Z6vecaddPKfS0_Pfi(ptr %a, ptr %b, ptr %c, i32 %n) "vortex-hip-kern
 ; CHECK: getelementptr inbounds i8, ptr %0, i64 16
 ; CHECK: getelementptr inbounds i8, ptr %0, i64 24
 ; CHECK: @llvm.used = appending global [1 x ptr] [ptr @__vx_kentry__Z6vecaddPKfS0_Pfi]
+; 同时覆盖大结构体按值传参（byval > 16B，如 struct GemmParams { float a, b; int m, n, k; }）：
+%struct.GemmParams = type { float, float, i32, i32, i32 }
+define void @_Z9gemm_cfg10GemmParamsPf(ptr byval(%struct.GemmParams) align 4 %cfg, ptr %out) "vortex-hip-kernel" {
+  ret void
+}
+; CHECK-LABEL: define dso_local void @__vx_kentry__Z9gemm_cfg10GemmParamsPf(ptr %0)
+; CHECK:       %cfg.byval = alloca %struct.GemmParams, align 4
+; CHECK:       call void @llvm.memcpy.p0.p0.i64(ptr align 4 %cfg.byval, ptr align 4 %{{.*}}, i64 20, i1 false)
+; CHECK:       getelementptr inbounds i8, ptr %0, i64 24
 ```
+
+> **为什么 `byval` 无需修改宿主 `libhipvortex`？** 因为 `hipLaunchKernel(..., void** args, ...)` 传进来的 `args[i]` 本身就是指向宿主栈上 `GemmParams` 结构体的指针；[L07.2](../07-driver-and-runtime/02-native-hip-runtime-core.md) 的 `pack_kernel_args` 直接按 `KernelArgDesc` 做 `memcpy(blob + d.offset, args[i], d.size)` 即可原样打进设备参数区（注意宿主与 RV64 同为小端且标准 C 结构体成员对齐一致；含非标准对齐属性的结构体仍以设备 `DataLayout` 为准）。
 
 ## 常见反例
 
@@ -270,7 +307,7 @@ define void @_Z6vecaddPKfS0_Pfi(ptr %a, ptr %b, ptr %c, i32 %n) "vortex-hip-kern
 |---|---|
 | `RISCVVortexKEntryPass` 忘记把新生成的 `Wrapper` 挂入 `llvm.used` | 链接时 `--gc-sections` 把无人直接调用的入口删光，`vxbin.py` 产出 `kernels: []` |
 | 用 host 端 `sizeof` 算参数偏移而非设备 `DataLayout` | 遇到 32 位 + 64 位混排（如 SDK demo 的 40 字节洞）立刻错位 |
-| 对 `byval` 结构体静默跳过而不报错 | 编译通过、运行读回全垃圾 |
+| 把 `byval` 参数直接传 `arg_blob` 内部指针而不做每 lane `alloca` 拷贝 | 若核函数内部改写形参成员（如 `cfg.alpha *= 2`），会直接写坏全 block 共享的参数区 |
 
 ## 这一节的产出
 

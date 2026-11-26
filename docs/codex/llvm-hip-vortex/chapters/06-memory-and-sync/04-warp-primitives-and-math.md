@@ -132,11 +132,45 @@ __device__ inline int warp_reduce_sum(int v) {
    - 后果：在裸机独立 ELF 或未链接完整 `libc` 时直接报 `undefined symbol: memset`；即便链接了 `libc`，标量 `memset` 内部含未针对 SIMT 裁剪的分支循环，性能与栈深均不可控！
 2. **必须加 `-fno-math-errno`（或设备侧默认禁止 `errno`）**：
    - 原因：如果不关 `errno`，Clang 会把 `sqrtf(x)` 编成“若 `x < 0` 调库函数设置全局 `errno`”，生成不必要的 `call sqrtf` 与额外分支，而不是直接发射单条硬件 `fsqrt.s`！
-3. **链接 `libm.a` 时的“非内联函数分歧”提醒**：
-   - 当设备 kernel 在一个 `if (i < n)` 分歧分支内调用了 `libm.a` 里的 `sinf(x)`，因为 `libm.a` 是**提前用标准标量编译器预编译好的静态库**，其内部 `if/else` 区间归约**没有** `vx_split`/`vx_join`！
-   - 应对策略：
-     - 要么保证跨线程调用 `libm` 时做全 warp 统一调用（先算完再用 `select` 过滤）；
-     - 要么用我们的 `-mcpu=vortex`（开启 `+xvortex` SIMT Pass）**重新编译一份带 SIMT 保护的设备版 `libm`（或小型 header-only `device_math.h`）**，从根源消除预编译静态库里的未保护分歧分支！
+3. **链接 `libm.a` 时的“非内联函数分歧”与 SIMT 重编实战**：
+   - 当设备 kernel 在一个 `if (i < n)` 分歧分支内调用了 `$TOOLS/libc64/lib/libm.a` 里的 `sinf(x)`/`expf(x)`，因为原版 `libm.a` 是**提前用标准标量编译器预编译好的静态库**，其内部的区间归约 `if/else` **完全没有** `vx_split`/`vx_join`！一旦同 warp 里不同 lane 的输入落在不同区间（如 lane 0 走 `|x| < 1e-4` 泰勒快路径、lane 1 走通用多项式路径），就会静默算错！
+   - **完整根治方案（两轨任选或叠加）**：
+     - **方案 A（通用完整：用 `-mcpu=vortex` 交叉重编 `libm_vortex.a`）**：用你刚做好的 LLVM 23 编译器（开启 `+xvortex`，使 [L05.2](../05-simt-isel-and-mir/02-token-ra-and-device-calls.md) 的 SIMT Pass 覆盖全部设备函数）重新编译开源单精度数学源码（如 `musl/src/math/*.c` 或 `newlib/libm/math/*.c`），打包成 `libm_vortex.a` 替换链接行里的 `-lm`！
+       配套可复用重编与验证脚本见 [`examples/l06/build_simt_libm.sh`](../../examples/l06/build_simt_libm.sh)，核心编译标志如下：
+       ```bash
+       # 用你的 -mcpu=vortex 编译器逐个编译 musl/newlib 数学源文件
+       "$CLANG" --target=riscv64-unknown-elf -mcpu=vortex -mabi=lp64d -mcmodel=medany \
+         -O2 -fno-math-errno -fno-trapping-math -ffunction-sections -fdata-sections \
+         -mllvm -disable-loop-idiom-all -I"$MATH_SRC/include" -c "$f" -o "$obj"
+       "$LLVM_AR" rcs libm_vortex.a "$BUILD_DIR"/*.o
+
+       # 验收：1) readelf 确认含 xvortex1p0 且无意外的 a2p1/c2p0；
+       #       2) objdump 确认 expf/sinf 内部条件分支已被保护（带 vx_split/vx_join 或纯 czero）！
+       "$LLVM_READELF" -A libm_vortex.a | head -n 20
+       "$LLVM_OBJDUMP" -d libm_vortex.a | rg -C 3 '<expf>:|vx_split|vx_join'
+       ```
+     - **方案 B（轻量零调用开销：纯头文件无分支设备数学函数）**：对深度学习算子最高频的 `expf`/`tanhf`/`rsqrtf`，在设备头文件中直接用无分支区间归约 + 极小极大（minimax）多项式实现，只产生 `fmadd.s` 和 `czero`——**零函数调用、零栈帧、零 `vx_split`、天然 100% SIMT 安全**：
+       ```cpp
+       // 无分支单精度 fast_expf（Softmax / SiLU / GELU 高频核心，仅依赖 RV64F + Zicond）
+       __device__ inline float __vx_fast_expf(float x) {
+         // 钳位防溢出：[-88.0, 88.0]
+         x = (x < -88.0f) ? -88.0f : ((x > 88.0f) ? 88.0f : x);
+         constexpr float kLog2E = 1.4426950408889634f;
+         constexpr float kLn2   = 0.6931471805599453f;
+         float kf = __builtin_rintf(x * kLog2E);
+         int   ki = static_cast<int>(kf);
+         float r  = x - kf * kLn2; // |r| <= ln(2)/2
+         // 5 阶泰勒/极小极大展开（全部编译成 fmadd.s 流水线）
+         float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f +
+                   r * (0.04166667f + r * 0.00833333f))));
+         // 乘以 2^ki：IEEE-754 指数位构造（零分支！）
+         uint32_t scale_bits = static_cast<uint32_t>(ki + 127) << 23;
+         float scale;
+         __builtin_memcpy(&scale, &scale_bits, sizeof(scale));
+         return p * scale;
+       }
+       ```
+       若在 [L07.1](../07-driver-and-runtime/01-clang-driver-and-offload.md) 的 `VortexHIPToolChain::buildLinker()` 中优先链接 `libm_vortex.a`，同时给快路径提供 `__expf` → `__vx_fast_expf`（或开启 TFU 时走 `vx_ex2f`），就同时兼顾了**任意 `libm` 函数的 SIMT 正确性**与**高频算子的极致性能**！
 
 ## 四、`lit / FileCheck` 回归（[`examples/l06/warp-vote.ll`](../../examples/l06/warp-vote.ll)）
 

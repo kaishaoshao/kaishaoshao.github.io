@@ -15,16 +15,40 @@
 
 工程实现极其干净：**先按 `DominatorTree` 深度从浅到深排序所有待处理分支，然后依次用 `IRBuilder` 往 `IPDOM->getFirstInsertionPt()` 插入 `vx_join`**——因为后插入的指令会插到先前插入指令的**前面**（或显式按深度从深到浅顺序插入），天然形成严格 LIFO 逆序！
 
-## 二、循环回边（Divergent Loop Exit）如何避免爆栈
+## 二、循环回边（Divergent Loop Exit / 提前 `break`）零压栈降级原理
 
-看 [L04.2](02-structurize-cfg-walkthrough.md) 中 `%Flow` 的回边分支 `br i1 %exit_flag, label %loop.exit, label %loop.header`：
+看 [L04.2](02-structurize-cfg-walkthrough.md) 中 `%Flow` 的回边分支 `br i1 %exit_flag, label %loop.exit, label %loop.header`（例如 `while (x > 0) { if (cond(tid)) break; ... }`）：
 - 如果把它当普通 `if` 在每轮迭代都做一次 `vx_split`，循环 8 次就会压栈 8 层，直接触发 Vortex SimX 的 `IPDOM stack is full! abort()`！
-- 正确做法（也是 Vortex 硬件与 `StructurizeCFG` 配合的标准模式）：
-  - **在循环外部（`LoopPreheader`）只压一次栈或保存初始掩码**，进入循环后每轮在 `%Flow` 通过 **`vx_pred_n(%exit_flag, fallback=0)`** 屏蔽掉本轮退出的 lane；
-  - 只有当本 warp **所有活跃 lane 都退出**（即 `%exit_flag` 全真，硬件自动用 `vx_join` 或 `vx_tmc` 恢复循环前的 `orig_tmask`）时才跳出到 `%loop.exit`！
-  - 初版实现如果暂未编写循环专用 `vx_pred_n` 路径，**必须通过 `LoopInfo` 检测出 divergent loop backedge 并显式报错（或仅支持循环体内分歧、不支持 divergent loop exit）**，绝不能当作普通 `if` 静默插每轮压栈的 `vx_split`！
 
-## 三、`RISCVVortexDivergencePass.cpp` 完整实现（基于 LLVM 23.1.4，拟实现）
+### 核对硬件真源后的零压栈完美方案（`0xCC4` + `vx_vote_all` + `vx_pred_n` + `vx_tmc`）
+
+核对本机 Vortex SimX 两处关键源码：
+1. `sim/simx/wctl_unit.cpp`（第 42～50 行）：`vx_pred_n rs1, rs2` 计算 `pred[t] = tmask[t] && !(rs1[t] & 1)`，若 `pred.any()` 则把 `tmask` 收缩为 `tmask & pred`（关闭本轮退出循环的 lane）；若全假则回落到 `rs2`。
+2. **`sim/simx/alu_unit.cpp`（第 387 行，极其隐蔽的硬件陷阱！）**：标准 RISC-V 条件分支 `BrType::BR`（`beq`/`bne`）只读取**当前最高活跃 lane `thread_last`** 的寄存器值！
+   - 如果你在分支之前就用 `vx_pred_n` 把 `tmask` 恢复成 `orig_tmask`，那些早在第 1 轮就休眠的高位 lane 寄存器里还残留着旧的 `%all_exit = 0`，`bne` 读到旧 `0` 会导致**无限死循环**！
+   - **100% 无竞争的正确顺序**（零 IPDOM 压栈、零旧 lane 污染）：
+     1. **`LoopPreheader`**（循环前只执行一次）：`%orig_tmask = csrr(0xCC4)`（保存进入循环时的活跃掩码，支持任意外层分歧嵌套）；
+     2. **`LoopLatch`**（每轮末尾，此时活跃的都是本轮仍在循环内的 lane）：
+        - 计算 `%all_exit = vx_vote_all(%exit_flag)`（所有当前活跃 lane 同时收到一致的 0 或 1，且 `thread_last` 必在其中！）；
+        - **先**做 uniform 分支 `br i1 %all_exit, label %loop.exit.restore, label %loop.continue`（因为 `%all_exit` 对全部活跃 lane 一致，**不需要** `vx_split`！）；
+     3. **`%loop.continue`**（说明至少一条 lane 还要继续循环，`pred.any()` 必为真）：执行 `vx_pred_n %exit_flag, %orig_tmask` 关闭本轮退出的 lane，然后无条件跳回 `%loop.header`；
+     4. **`%loop.exit.restore`**（所有剩余 lane 都已退出）：执行 `vx_tmc %orig_tmask` 恢复进入循环前的完整活跃掩码，再进入 `%loop.exit`！
+
+所需新增的 3 条 Intrinsic / SelectionDAG 模式（放入 `IntrinsicsRISCVXVortex.td` 与 `RISCVInstrInfoXVortex.td`；**均带 `IntrConvergent, IntrHasSideEffects`，严禁加 `IntrNoMem`**）：
+
+```tablegen
+// IntrinsicsRISCVXVortex.td
+def int_riscv_vortex_active_threads : Intrinsic<[llvm_i64_ty], [], [IntrConvergent, IntrHasSideEffects]>;
+def int_riscv_vortex_pred_n         : Intrinsic<[], [llvm_i64_ty, llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+def int_riscv_vortex_tmc            : Intrinsic<[], [llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+
+// RISCVInstrInfoXVortex.td
+def : Pat<(i64 (int_riscv_vortex_active_threads)), (CSRRS 0xCC4, (XLenVT X0))>;
+def : Pat<(int_riscv_vortex_pred_n GPR:$cond, GPR:$fallback), (VX_PRED_N GPR:$cond, GPR:$fallback)>;
+def : Pat<(int_riscv_vortex_tmc GPR:$mask), (VX_TMC GPR:$mask)>;
+```
+
+## 三、`RISCVVortexDivergencePass.cpp` 完整实现（含共享 IPDOM 与循环掩码，拟实现）
 
 新建 `llvm/lib/Target/RISCV/RISCVVortexDivergencePass.cpp`（并加入 `CMakeLists.txt`、`RISCV.h`、`RISCVTargetMachine.cpp`）：
 
@@ -39,11 +63,62 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/Pass.h"
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include <algorithm>
 
 using namespace llvm;
 
 namespace {
+
+// 零 IPDOM 压栈的 divergent 循环回边降级（支持任意层嵌套循环与提前 break）
+static void lowerDivergentLoopLatch(Loop *L, BranchInst *BI, BasicBlock *Header,
+                                    BasicBlock *ExitBB, bool ExitOnTrue,
+                                    Module *M) {
+  BasicBlock *Preheader = L->getLoopPreheader();
+  assert(Preheader && "LoopSimplify must provide a dedicated LoopPreheader");
+  BasicBlock *LatchBB = BI->getParent();
+  LLVMContext &Ctx = M->getContext();
+
+  Function *ActiveFn = Intrinsic::getOrInsertDeclaration(M, Intrinsic::riscv_vortex_active_threads);
+  Function *VoteAllFn = Intrinsic::getOrInsertDeclaration(M, Intrinsic::riscv_vortex_vote_all,
+                                                        {Type::getInt64Ty(Ctx)});
+  Function *PredNFn  = Intrinsic::getOrInsertDeclaration(M, Intrinsic::riscv_vortex_pred_n);
+  Function *TmcFn    = Intrinsic::getOrInsertDeclaration(M, Intrinsic::riscv_vortex_tmc);
+
+  // 1) 在 LoopPreheader 末尾保存进入循环时的活跃掩码 orig_tmask
+  IRBuilder<> PreB(Preheader->getTerminator());
+  Value *OrigTmask = PreB.CreateCall(ActiveFn, {}, "vx.loop.tmask");
+
+  // 2) 在 Latch 计算归一化退出标志 exit_cond (1=退出, 0=继续) 与全员退出投票 all_exit
+  IRBuilder<> LatchB(BI);
+  Value *Cond = BI->getCondition();
+  Value *ExitFlag1 = ExitOnTrue ? Cond : LatchB.CreateNot(Cond, "vx.exit.i1");
+  Value *ExitFlag64 = LatchB.CreateZExt(ExitFlag1, LatchB.getInt64Ty(), "vx.exit.i64");
+  Value *AllExit64 = LatchB.CreateCall(VoteAllFn, {ExitFlag64}, "vx.all.exit");
+  Value *AllExit1 = LatchB.CreateICmpNE(AllExit64, LatchB.getInt64(0), "vx.all.exit.i1");
+
+  // 3) 构造 %loop.continue（收缩掩码并回跳 header）与 %loop.exit.restore（恢复掩码并进 exit）
+  Function *F = LatchBB->getParent();
+  BasicBlock *ContBB = BasicBlock::Create(Ctx, LatchBB->getName() + ".vx.cont", F, Header);
+  BasicBlock *RestoreBB = BasicBlock::Create(Ctx, LatchBB->getName() + ".vx.restore", F, ExitBB);
+
+  // 修正 Header 与 ExitBB 中的 PHI 前驱块名
+  Header->replacePhiUsesWith(LatchBB, ContBB);
+  ExitBB->replacePhiUsesWith(LatchBB, RestoreBB);
+
+  // 替换 Latch 原分歧分支为 uniform 分支（先跳，绝不在分支前恢复掩码！）
+  LatchB.CreateCondBr(AllExit1, RestoreBB, ContBB);
+  BI->eraseFromParent();
+
+  IRBuilder<> ContB(ContBB);
+  ContB.CreateCall(PredNFn, {ExitFlag64, OrigTmask});
+  ContB.CreateBr(Header);
+
+  IRBuilder<> RestB(RestoreBB);
+  RestB.CreateCall(TmcFn, {OrigTmask});
+  RestB.CreateBr(ExitBB);
+}
+
 class RISCVVortexDivergencePass : public FunctionPass {
 public:
   static char ID;
@@ -72,7 +147,8 @@ public:
     for (BasicBlock &BB : F)
       for (Instruction &I : BB)
         if (auto *II = dyn_cast<IntrinsicInst>(&I))
-          if (II->getIntrinsicID() == Intrinsic::riscv_vortex_split)
+          if (II->getIntrinsicID() == Intrinsic::riscv_vortex_split ||
+              II->getIntrinsicID() == Intrinsic::riscv_vortex_pred_n)
             return false;
 
     struct DivSite {
@@ -80,7 +156,15 @@ public:
       BasicBlock *IPDOM;
       unsigned DomLevel;
     };
+    struct DivLoopSite {
+      Loop *L;
+      BranchInst *BI;
+      BasicBlock *Header;
+      BasicBlock *ExitBB;
+      bool ExitOnTrue;
+    };
     SmallVector<DivSite, 8> Sites;
+    SmallVector<DivLoopSite, 4> LoopSites;
 
     for (BasicBlock &BB : F) {
       Instruction *Term = BB.getTerminator();
@@ -93,19 +177,18 @@ public:
       if (!BI || !BI->isConditional() || !UI.isDivergent(BI))
         continue;
 
-      // 检测是否为循环回边（latch 跳回 header）
+      // 分类 1：循环回边（latch 跳回 header）-> 走零 IPDOM 压栈的循环掩码路径！
       if (Loop *L = LI.getLoopFor(&BB)) {
         BasicBlock *Header = L->getHeader();
         if (BI->getSuccessor(0) == Header || BI->getSuccessor(1) == Header) {
-          // 循环回边不能每轮压 IPDOM 栈！此处需走循环掩码路径（vx_pred_n / preheader split）
-          // 在循环掩码路径落地前，显式拒绝而非静默生成会爆栈的机器码：
-          F.getContext().emitError(
-              "divergent loop backedge requires loop-mask lowering (not yet enabled) in " +
-              F.getName());
-          return false;
+          bool ExitOnTrue = (BI->getSuccessor(1) == Header);
+          BasicBlock *ExitBB = ExitOnTrue ? BI->getSuccessor(0) : BI->getSuccessor(1);
+          LoopSites.push_back({L, BI, Header, ExitBB, ExitOnTrue});
+          continue;
         }
       }
 
+      // 分类 2：普通前向分歧分支 -> 走 IPDOM 栈 vx_split / vx_join
       const DomTreeNode *PNode = PDT.getNode(&BB);
       if (!PNode || !PNode->getIDom() || !PNode->getIDom()->getBlock()) {
         F.getContext().emitError(
@@ -118,7 +201,7 @@ public:
       Sites.push_back({BI, IPDOM, Level});
     }
 
-    if (Sites.empty())
+    if (Sites.empty() && LoopSites.empty())
       return false;
 
     // 关键排序：按 DominatorTree 深度从浅到深排；
@@ -140,6 +223,11 @@ public:
       // 插在 IPDOM 块首（所有 PHI 之后、第一条非 PHI 指令之前）
       IRBuilder<> JoinB(&*S.IPDOM->getFirstInsertionPt());
       JoinB.CreateCall(JoinFn, {Token});
+    }
+
+    // 处理所有 divergent 循环回边（注意：须在 StructurizeCFG + LoopSimplify 之后运行）
+    for (const DivLoopSite &LS : LoopSites) {
+      lowerDivergentLoopLatch(LS.L, LS.BI, LS.Header, LS.ExitBB, LS.ExitOnTrue, M);
     }
     return true;
   }
@@ -178,13 +266,14 @@ INITIALIZE_PASS_END(RISCVVortexDivergencePass, "riscv-vortex-divergence",
 // 放在 if (getOptLevel() != CodeGenOptLevel::None) 之外，确保 -O0 也执行！
 addPass(createRISCVVortexKEntryPass());
 addPass(createUnifyFunctionExitNodesPass());
+addPass(createLoopSimplifyPass()); // 保证每个循环都有唯一 LoopPreheader 存放 orig_tmask
 addPass(createStructurizeCFGPass(/*SkipUniformRegions=*/true));
 addPass(createRISCVVortexDivergencePass());
 ```
 
-## 四、验证共享 IPDOM 逆序的 `lit` 测试
+## 四、验证共享 IPDOM 逆序与循环掩码的 `lit` 测试
 
-配套完整可运行 IR 模板见 [`examples/l04/divergence-diamond.ll`](../../examples/l04/divergence-diamond.ll) 与 [`examples/l04/divergence-nested-ipdom.ll`](../../examples/l04/divergence-nested-ipdom.ll)：
+配套完整可运行 IR 模板见 [`examples/l04/divergence-diamond.ll`](../../examples/l04/divergence-diamond.ll)、[`examples/l04/divergence-nested-ipdom.ll`](../../examples/l04/divergence-nested-ipdom.ll) 与 [`examples/l04/divergence-loop-break.ll`](../../examples/l04/divergence-loop-break.ll)：
 
 ```bash
 cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target llc opt FileCheck
@@ -208,6 +297,7 @@ cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target llc opt 
 |---|---|
 | 按基本块遍历顺序直接插 `vx_join`，不做 `DomLevel` 逆序 | 共享 `%UnifiedReturnBlock` 时外层先 join，直接打爆硬件 IPDOM 栈 |
 | 把 divergent 循环回边当普通 `if` 插 `vx_split` | 每迭代一次压栈一层，超过硬件 IPDOM 栈深立刻 `abort()` |
+| 在 `bne %all_exit, x0, %exit` **之前**就用 `vx_pred_n` 恢复 `orig_tmask` | 核对 `alu_unit.cpp:387`：`BrType::BR` 读最高活跃 lane `thread_last`，已休眠 lane 残留旧 `0` 会导致无限死循环 |
 | 忘记给 Pass 加幂等性检查 | Pass 跑两遍生成双套 `vx_split`/`vx_join`，破坏栈配对 |
 
 ## 这一节的产出

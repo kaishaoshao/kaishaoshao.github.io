@@ -151,3 +151,19 @@ __device__ __attribute__((always_inline)) inline int __shfl_xor(int var,
   return static_cast<int>(__builtin_riscv_vortex_shfl_bfly(
       static_cast<uint64_t>(static_cast<uint32_t>(var)), bc));
 }
+
+// ---- 5. Branchless SIMT-Safe Device Fast Math (L06.4: zero calls, zero vx_split) ----
+__device__ __attribute__((always_inline)) inline float __vx_fast_expf(float x) {
+  x = (x < -88.0f) ? -88.0f : ((x > 88.0f) ? 88.0f : x);
+  constexpr float kLog2E = 1.4426950408889634f;
+  constexpr float kLn2 = 0.6931471805599453f;
+  float kf = __builtin_rintf(x * kLog2E);
+  int ki = static_cast<int>(kf);
+  float r = x - kf * kLn2;
+  float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f +
+            r * (0.04166667f + r * 0.00833333f))));
+  uint32_t scale_bits = static_cast<uint32_t>(ki + 127) << 23;
+  float scale;
+  __builtin_memcpy(&scale, &scale_bits, sizeof(scale));
+  return p * scale;
+}

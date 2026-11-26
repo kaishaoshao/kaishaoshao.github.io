@@ -112,7 +112,7 @@ cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang ll
 | `0` | `2` | `vx_split` / `vx_split_n` | [L04.3](../04-simt-ir-and-cfg/03-divergence-pass.md) / [L05.1](../05-simt-isel-and-mir/01-pseudo-split-branch.md) | **未做**（设备与 SDK 已有，MC 与 Pass 待实现） |
 | `0` | `3` | `vx_join` | 同上 | **未做** |
 | `0` | `4` | `vx_bar` | [L06.2](../06-memory-and-sync/02-barrier-and-memory-order.md) | **未做** |
-| `0` | `5` | `vx_pred` / `vx_pred_n` | — | **未做** |
+| `0` | `5` | `vx_pred` / `vx_pred_n` | [L02.2](02-mc-custom-isa.md) / [L04.3](../04-simt-ir-and-cfg/03-divergence-pass.md)（divergent 循环掩码） | **未做**（设备与 SDK 已有，MC 与循环 Pass 待合入） |
 | `0` | `6` | `vx_bar.arrive/wait` | — | **未做** |
 | `0` | `7` | `vx_wsync` | — | **未做**（当前由 `vx_start.S` 触发） |
 | `1` | `0..3` | `vx_vote_{all,any,uni,ballot}` | 本节样板 / [L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md) | **未做**（设备与 SDK 已有，待合入代码） |

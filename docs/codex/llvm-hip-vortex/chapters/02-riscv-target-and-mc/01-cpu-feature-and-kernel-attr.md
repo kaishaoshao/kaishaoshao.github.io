@@ -87,8 +87,28 @@ if (CPU == "vortex" && Triple.isRISCV32()) {
 增量编译并运行两份 `lit` 测试：
 
 ```bash
-cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang llc llvm-mc FileCheck
+# 1. 增量编译（仅重编受影响的 TableGen 目标、Clang 与 llc）
+cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 \
+  --target clang llc llvm-mc FileCheck
+
+# 2. 用 llvm-lit 精准跑本节两份回归，无需全量跑测试套
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/CodeGen/RISCV/vortex-cpu.ll \
+  /home/kaikai/vortex-word/llvm-project/clang/test/CodeGenHIP/vortex-kernel-attr.hip
 ```
+
+### 本节完整补丁清单（照着改就能编过）
+
+| 序号 | 文件路径 | 修改位置与职责 | 是否需改 `CMakeLists.txt` |
+|---|---|---|---|
+| 1 | `llvm/lib/Target/RISCV/RISCVFeatures.td` | 新增 `FeatureVendorXVortex` + `HasVendorXVortex` | 否（已被 `RISCV.td` include） |
+| 2 | `llvm/lib/Target/RISCV/RISCVProcessors.td` | 新增 `def VORTEX : RISCVProcessorModel<"vortex", RocketModel, [...]>` | 否 |
+| 3 | `clang/lib/CodeGen/Targets/RISCV.cpp` | `RISCVTargetCodeGenInfo::setTargetAttributes` 收窄 `hasFeature("xvortex")` 门控 | 否 |
+| 4 | `clang/lib/Driver/ToolChains/Arch/RISCV.cpp` | `getRISCVTargetFeatures` 补 RV32 位宽冲突诊断 | 否 |
+| 5 | `llvm/test/CodeGen/RISCV/vortex-cpu.ll` | 验证 `.attribute 5` 与默认扩展集合 | 否（`lit` 自动发现） |
+| 6 | `clang/test/CodeGenHIP/vortex-kernel-attr.hip` | 验证 `vortex` 带标记、`generic-rv64` 不带标记 | 否 |
+
+> **如何一眼确认 TableGen 生成成功**：编译完成后执行 `rg 'FeatureVendorXVortex|hasVendorXVortex' /home/kaikai/vortex-word/build/llvm/lib/Target/RISCV/RISCVGenSubtargetInfo.inc`，应立刻看到 `FeatureVendorXVortex` 枚举与内联 getter。
 
 ```llvm
 ; llvm/test/CodeGen/RISCV/vortex-cpu.ll

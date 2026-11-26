@@ -41,4 +41,4 @@
 
 ---
 
-[上一章](../06-memory-and-sync/README.md) · [全书目录](../../tutorial.md) · [下一章](../08-verification-and-porting/README.md)
+[上一章](../06-memory-and-sync/README.md) · [全书目录](../../tutorial.md) · [下一章](../08-debugging-and-profiling/README.md)

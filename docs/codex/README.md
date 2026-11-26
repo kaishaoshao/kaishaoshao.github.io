@@ -9,7 +9,7 @@
 
 Triton Coral 从已搭建的后端骨架开始。第一次跑样例请打开[教程入口](triton-coral/README.md#第一次运行)，前置知识地图见[第 0 章](triton-coral/tutorials/ch00-triton-ir/README.md)，接着按[标量单核闭环](triton-coral/tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)完成首个真实 AOT。S0–S9 各课都有代表用例、观察点和验收信号。回看 CMake、nanobind 与 Python 注册时读[骨架课](triton-coral/tutorials/ch01-skeleton/01-toolchain-discovery.md)。
 
-LLVM HIP/Vortex 按四篇、9 章、28 节展开，以 LLVM 23 `RISCV` 后端子系统为主轴：从 HIP/Vortex 与 LLVM 23 背景起步，解剖 Clang 双端前端与 `CGCUDANV` Fatbin ABI，接入 `-mcpu=vortex`/`xvortex` 与 MC/ISel，打通独立 ELF、`RISCVVortexKEntryPass` 与 SDK 闭环，深挖 SIMT IR/SelectionDAG/MIR、LMEM/屏障/原子、Clang Offload Driver 与原生 `libhipvortex` runtime，最后用八级能力阶梯压测套件与 SDK 移植验收。[全书目录](llvm-hip-vortex/tutorial.md) · [第 0 章背景](llvm-hip-vortex/chapters/00-hardware-and-boot/README.md)
+LLVM HIP/Vortex 按四篇、10 章、32 节展开，并配套覆盖全阶段的 `examples/` 源码与回归工具库，以 LLVM 23 `RISCV` 后端子系统为主轴：从 HIP/Vortex 与 LLVM 23 背景起步，解剖 Clang 双端前端与 `CGCUDANV` Fatbin ABI，接入 `-mcpu=vortex`/`xvortex` 与 MC/ISel，打通独立 ELF、`RISCVVortexKEntryPass` 与 SDK 闭环，深挖 SIMT IR/SelectionDAG/MIR、LMEM/屏障/原子/Warp 原语与裸机数学库、Clang Offload Driver 与原生 `libhipvortex` runtime，再配合 LLVM/SimX 联动排错、MPM 性能剖析、七组算子探针与第三方 HIP 移植收口。[全书目录](llvm-hip-vortex/tutorial.md) · [第 0 章背景](llvm-hip-vortex/chapters/00-hardware-and-boot/README.md)
 
 ## 更新方式
 

@@ -25,7 +25,7 @@
 ## 本章目录
 
 - [L05.1 SelectionDAG 到 MIR：PseudoVXSplitBeq 原子绑定与 PC+4 铁律](01-pseudo-split-branch.md)
-- [L05.2 token 寄存器活跃期、非内联 __device__ 调用与每线程栈帧](02-token-ra-and-device-calls.md)
+- [L05.2 token 寄存器活跃期、Post-RA 捆绑、非内联 __device__ 调用与每线程栈帧](02-token-ra-and-device-calls.md)
 - [L05.3 机器层新增分支治理：emitSelectPseudo、Zicond 与 VerifySIMTPass](03-machine-branch-and-zicond.md)
 
 ## 开始前

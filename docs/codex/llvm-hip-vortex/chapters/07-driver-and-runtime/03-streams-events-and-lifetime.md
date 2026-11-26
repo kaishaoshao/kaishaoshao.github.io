@@ -52,7 +52,7 @@ echo "exit=$?"
 
 <a id="target-hip-program"></a>
 
-## 四、目标程序 `vecadd.hip`
+## 四、目标程序 `vecadd.hip`（配套源文件：[`examples/l07/vecadd_e2e.hip`](../../examples/l07/vecadd_e2e.hip)）
 
 37 个元素、8 线程 block，最后一个 warp 为 1 真 3 假混合 lane——单程序同时压测参数序列化、CTA 坐标、SIMT 分歧汇合、镜像嵌入与原生 runtime：
 
@@ -117,4 +117,4 @@ int main() {
 
 ---
 
-[上一节 · L07.2](02-native-hip-runtime-core.md) · [本章目录](README.md) · [下一节 · L08.1](../08-verification-and-porting/01-operator-verification-suite.md)
+[上一节 · L07.2](02-native-hip-runtime-core.md) · [本章目录](README.md) · [下一节 · L08.1](../08-debugging-and-profiling/01-llvm-ir-mir-debugging.md)

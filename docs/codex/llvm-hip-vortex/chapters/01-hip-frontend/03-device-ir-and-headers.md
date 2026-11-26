@@ -83,10 +83,27 @@ __device__ inline int atomicAdd(int* addr, int val) {
 #endif
 ```
 
-**设备侧数学库（`sinf`/`sqrtf`/`fabsf`）与 `compiler-rt` 边界**：
-- 基础浮点加减乘除与 `sqrtf`（若开启 F/D 标准 `fsqrt.s`/`fsqrt.d`）由 LLVM `RISCV` 后端直接生成硬件指令；
+**设备侧数学库（`sinf`/`sqrtf`/`fabsf`）与 `compiler-rt` 边界**（完整实现详见 [L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md)）：
+- 基础浮点加减乘除与 `sqrtf`（开启 F/D 标准 `fsqrt.s`/`fsqrt.d`）由 LLVM `RISCV` 后端直接生成硬件指令；
 - 64 位整数除法/浮点软实现与超越函数（`sinf`/`expf`）复用工具链里的裸机 `libm`（`$TOOLS/libc64/lib/libm.a`）和 `libclang_rt.builtins-riscv64.a`；
+- **必须向设备侧传递 `-mllvm -disable-loop-idiom-all`**（核对本机 `vortex/tests/hip/common.mk` 第 45 行）：否则 `-O2`/`-O3` 下的 `LoopIdiomRecognize` 会把简单的归零/拷贝循环改写成 `call @memset` / `call @memcpy`，在未链接 `libc` 或独立 ELF 场景下直接报未定义符号！
 - 在双端头文件中必须避免让设备侧 `#include <iostream>` 或宿主 `<cstdio>` 的 `printf` 实现，设备侧 `printf` 明确划入范围外并在编译期拒绝。
+
+完整可直接 `#include` 的双端参考头文件模板已落地在本仓库：
+- 公共双端入口：[`examples/include/hip/hip_runtime.h`](../../examples/include/hip/hip_runtime.h)
+- 设备侧内置坐标 / 同步 / Warp / 数学封装：[`examples/include/vortex_hip_device_runtime.h`](../../examples/include/vortex_hip_device_runtime.h)
+
+### Host IR vs Device IR 关键对照清单
+
+同一份 `attributes.hip` 经两次编译后，务必核对下表 5 项差异，确认双前端隔离干净：
+
+| 观察项 | Host IR（x86_64） | Device IR（riscv64-unknown-elf） |
+|---|---|---|
+| `plain_host()` | 正常定义 | **不存在**（被 Clang 剔除） |
+| `twice()` (`__device__`) | **不存在** | 正常定义（普通内部/外部函数，**无** `vortex-hip-kernel`） |
+| `store42()` (`__global__`) | 变成发射 `__hipPushCallConfiguration` + `hipLaunchKernel` 的 **stub** | 真正的核函数实现体（L02.1 起带 `noinline "vortex-hip-kernel"`） |
+| `__shared__ int s[16]` | 宿主侧无真实分配 | 落在 `addrspace(3)` 全局符号（L06.1 降至 `VX_CSR_CTA_LMEM_ADDR`） |
+| `.hip_fatbin` 与 `FatbinWrapper` | 仅宿主侧生成并挂进 `llvm.global_ctors` | 设备侧无 |
 
 ## 常见反例
 

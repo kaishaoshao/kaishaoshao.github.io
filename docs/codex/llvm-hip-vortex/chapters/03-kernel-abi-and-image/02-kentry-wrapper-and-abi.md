@@ -196,10 +196,56 @@ ModulePass *llvm::createRISCVVortexKEntryPass() {
 }
 ```
 
-### 挂载点与 `lit / FileCheck` 测试
+### 完整三处 Pass 注册代码（照抄即可编译注册进 LLVM 23）
 
-- 加入 `llvm/lib/Target/RISCV/CMakeLists.txt`，在 `RISCV.h` 声明，在 `RISCVTargetMachine.cpp` 的 `RISCVPassConfig::addIRPasses()` 最前面注册（**在 SIMT 与 LMEM Pass 之前，且不受 `-O0` 跳过**）。
-- 注意：**参数描述符表（`KernelArgDesc`）如何交给第 7 章的 host runtime？** 最简洁的方案是在 `RISCVVortexKEntryPass` 生成一个只读全局字节表（带 magic `"VXKARGS\0"`、版本号 `1`、kernel 数量、每 kernel 的 `name` + `total_size` + `{offset, size, align, kind}[]`），或由打包脚本把 ELF 里的 `.vortex_kargs` 段一并附进 fatbin，让 `libhipvortex` 在加载 fatbin 时一次性解析完所有 kernel 的参数布局。
+很多初学者写完 `.cpp` 却遇到 `undefined reference` 或 `llc` 根本不跑这个 Pass，原因全在漏了下面三处注册：
+
+1. **`llvm/lib/Target/RISCV/CMakeLists.txt`**（在 `add_llvm_target(RISCVCodeGen ...)` 列表加入一行）：
+```cmake
+  RISCVVortexKEntryPass.cpp
+```
+
+2. **`llvm/lib/Target/RISCV/RISCV.h`**（在 Pass 声明区加入）：
+```cpp
+ModulePass *createRISCVVortexKEntryPass();
+void initializeRISCVVortexKEntryPass(PassRegistry &);
+```
+
+3. **`llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`**（在 `LLVMInitializeRISCVTarget` 注册，并在 `RISCVPassConfig::addIRPasses()` 最前面挂载）：
+```cpp
+// 1) LLVMInitializeRISCVTarget(PassRegistry *PR):
+initializeRISCVVortexKEntryPass(*PR);
+
+// 2) RISCVPassConfig::addIRPasses() —— 必须在所有优化与 SIMT Pass 之前、且 O0 也执行：
+void RISCVPassConfig::addIRPasses() {
+  addPass(createRISCVVortexKEntryPass());
+  addPass(createAtomicExpandLegacyPass());
+  // ... 原有代码 ...
+}
+```
+同时在 `RISCVVortexKEntryPass.cpp` 末尾补齐 `INITIALIZE_PASS(RISCVVortexKEntryPass, "riscv-vortex-kentry", "RISCV Vortex HIP Kernel Entry Wrapper", false, false)`，就能直接用 `llc -stop-after=riscv-vortex-kentry` 单独截断观测！
+
+### 变换后的最终 RV64 汇编预期对照（`vecadd` 内联后）
+
+经过 `RISCVVortexKEntryPass` + `Inliner` + `llc -O2` 后，单指针 `a0` 参数解包在机器码层只有 4 条加载指令，零额外函数调用开销：
+
+```asm
+__vx_kentry__Z6vecaddPKfS0_Pfi:
+  ld  a1, 0(a0)      # a (const float*)
+  ld  a2, 8(a0)      # b (const float*)
+  ld  a3, 16(a0)     # c (float*)
+  lw  a4, 24(a0)     # n (int32)
+  # ... 随后直接接 CTA 坐标 CSRRS 与 vecadd 循环体 ...
+  ret
+```
+
+- 注意：**参数描述符表（`KernelArgDesc`）如何交给第 7 章的 host runtime？** 最简洁的方案是在 `RISCVVortexKEntryPass` 生成一个只读全局字节表（带 magic `"VXKARGS\0"`、版本号 `1`、kernel 数量、每 kernel 的 `name` + `total_size` + `{offset, size, align, kind}[]`），放入 `.vortex_kargs` 段，由 `libhipvortex` 在加载 fatbin 时一次性解析完所有 kernel 的参数布局。
+
+```bash
+cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target llc FileCheck
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/CodeGen/RISCV/xvortex-kentry.ll
+```
 
 ```llvm
 ; llvm/test/CodeGen/RISCV/xvortex-kentry.ll

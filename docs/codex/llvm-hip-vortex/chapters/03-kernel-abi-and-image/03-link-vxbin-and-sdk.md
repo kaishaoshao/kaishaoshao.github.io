@@ -19,6 +19,19 @@
 
 四个必选项缺一不可：`-mcmodel=medany` 支撑 `0x180000000` 地址；`-nostartfiles -nostdlib` 防止混入 x86_64 宿主 CRT；`--gc-sections` 裁剪无用段（这也是 `used, retain` / `llvm.used` 不可缺的原因）；`--defsym=STARTUP_ADDR=0x180000000` 固定 `min_vma` 与 `_start`。
 
+### `link64.ld` 关键段布局速查表
+
+用 `llvm-readelf -S ./kernel.elf` 核对最终可执行 ELF 时，必须确认以下 6 个核心段落在正确地址区间：
+
+| 段名 | 属性 | 关键内容与排错要点 |
+|---|---|---|
+| `.init` / `.text.startup` | `AX` | 位于 `STARTUP_ADDR (0x180000000)` 起始处，放置 `vx_start.S` 的 `_start` 与 20B KMU 窗口 |
+| `.text` | `AX` | 所有 `__vx_kentry_*` 入口、核函数体与链接进来的 `libvortex2` / `libm` 代码 |
+| `.rodata` | `A` | 浮点常量池、只读查找表 |
+| `.vortex_kargs`（第 7 章新增） | `A`（或非 ALLOC 元数据段） | `RISCVVortexKEntryPass` 导出的参数布局描述符，供 `libhipvortex` 序列化 `void** args` |
+| `.data` / `.sdata` | `WA` | 已初始化全局设备变量（占 `.vxbin` 镜像字节） |
+| `.bss` / `.sbss` | `WA` (`SHT_NOBITS`) | 未初始化全局设备变量（不占 `.vxbin` 磁盘字节，仅撑大 `max_vma` 由加载器清零） |
+
 > **如实记录组件来源**：`store42.o` 与 `kernel_wrapper.o` 由**新 LLVM 23** 生成；`vx_start.S.2.o`、`libvortex2`、`libc64` 与链接驱动当前复用**参考 SDK 环境**（且参考链接行含 `rv64imafd`，本例不涉及原子指令，不计作 A 扩展已验证）。
 
 ## 二、打包与多 Kernel `VXSYMTAB` 验证

@@ -79,7 +79,7 @@ let hasSideEffects = 1, mayLoad = 1, mayStore = 1 in {
   }
 }
 
-// ---- funct7 = 0b0000001: Warp 级投票（注意 funct7=1，绝不可写成 0） ----
+// ---- funct7 = 0b0000001: Warp 级投票与 Shuffle（注意 funct7=1，绝不可写成 0） ----
 let hasSideEffects = 1, mayLoad = 0, mayStore = 0 in {
   class VXVoteInst<bits<3> funct3, string opcodestr>
       : RVInstR<0b0000001, funct3, OPC_CUSTOM_0,
@@ -90,6 +90,16 @@ let hasSideEffects = 1, mayLoad = 0, mayStore = 0 in {
   def VX_VOTE_ANY    : VXVoteInst<0b001, "vx_vote_any">;
   def VX_VOTE_UNI    : VXVoteInst<0b010, "vx_vote_uni">;
   def VX_VOTE_BALLOT : VXVoteInst<0b011, "vx_vote_ballot">;
+
+  // funct3 = 4..7: Warp 内跨 lane 洗牌（rs1=src_val, rs2=packed {mask[17:12], cval[11:6], bval[5:0]}）
+  class VXShflInst<bits<3> funct3, string opcodestr>
+      : RVInstR<0b0000001, funct3, OPC_CUSTOM_0,
+                (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2),
+                opcodestr, "$rd, $rs1, $rs2">;
+  def VX_SHFL_UP   : VXShflInst<0b100, "vx_shfl_up">;
+  def VX_SHFL_DOWN : VXShflInst<0b101, "vx_shfl_down">;
+  def VX_SHFL_BFLY : VXShflInst<0b110, "vx_shfl_bfly">;
+  def VX_SHFL_IDX  : VXShflInst<0b111, "vx_shfl_idx">;
 }
 
 } // Predicates = [HasVendorXVortex], DecoderNamespace = "XVortex"
@@ -99,14 +109,27 @@ let hasSideEffects = 1, mayLoad = 0, mayStore = 0 in {
 1. `VX_BAR` 显式设置了 `mayLoad = 1, mayStore = 1`（而不仅仅是 `hasSideEffects = 1`），防止 MIR 调度器把共享内存的 `lw`/`sw` 跨过 `vx_bar` 乱序重排；
 2. 每条指令中未在 `(outs)`/`(ins)` 绑定的固定字段（如 `rd = 0`、`rs2 = 0`、`rs2 = 1`）都显式赋值，防止编码位段未初始化。
 
-## 三、四类 MC `lit` 回归测试与首个设备对象 `store42.o`
+### 本节完整补丁清单与构建单测命令
 
-增量构建：
+| 序号 | 文件路径 | 修改要点 |
+|---|---|---|
+| 1 | `llvm/lib/Target/RISCV/RISCVInstrInfoXVortex.td` | 写入上述 `VX_*` 指令定义（含 `VX_VOTE_*` 与 `VX_SHFL_*`） |
+| 2 | `llvm/lib/Target/RISCV/RISCVInstrInfo.td` | 在末尾供应商扩展 include 区确认存在 `include "RISCVInstrInfoXVortex.td"` |
+| 3 | `llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp` | 在 `DecoderList32[]` 注册 `{DecoderTableXVortex32, XVortexGroup, ...}` |
+| 4 | `llvm/test/MC/RISCV/xvortex-valid.s` / `xvortex-invalid.s` | 写入编码、反汇编往返与 `-mattr=-xvortex` 负例（可参考 [`examples/l02/xvortex-mc.s`](../../examples/l02/xvortex-mc.s)） |
+
+增量构建并单跑 MC 回归：
 
 ```bash
 cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 \
   --target llvm-mc llvm-objdump llc clang FileCheck
+
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/MC/RISCV/xvortex-valid.s \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/MC/RISCV/xvortex-invalid.s
 ```
+
+## 三、四类 MC `lit` 回归测试与首个设备对象 `store42.o`
 
 正反例 `lit` 测试（`llvm/test/MC/RISCV/xvortex-valid.s` 与 `xvortex-invalid.s`）：
 

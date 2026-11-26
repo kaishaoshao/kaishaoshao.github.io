@@ -18,7 +18,7 @@ BARE_LESSON = re.compile(r"\bL(\d{2})\.(\d+)\b")
 RETIRED = {"architecture.md", "design.md", "plan.md", "tasks.md"}
 RETIRED_MENTION = re.compile(r"\b(?:architecture|design|plan|tasks)\.md\b|`design`")
 
-CHAPTER_COUNT = 9
+CHAPTER_COUNT = 10
 STAGES = ["L%02d" % index for index in range(CHAPTER_COUNT)]
 
 
@@ -195,13 +195,36 @@ def main():
     require(l03_fixtures == {"store42.hip", "check_store42.S", "kernel_wrapper.cpp",
                              "host_store42.cpp", "build-00.sh", "run-sim.sh"},
             "unexpected L03 fixture set")
-    for path in (ROOT / "examples").glob("*.py"):
+    expected_companion = [
+        "examples/include/hip/hip_runtime.h",
+        "examples/include/vortex_hip_device_runtime.h",
+        "examples/l02/xvortex-mc.s",
+        "examples/l02/xvortex-intrinsics.ll",
+        "examples/l04/divergence-diamond.ll",
+        "examples/l04/divergence-nested-ipdom.ll",
+        "examples/l05/split-bundle.mir",
+        "examples/l05/noinline-device-call.ll",
+        "examples/l05/select-fp-zicond.ll",
+        "examples/l06/shared-lmem.ll",
+        "examples/l06/barrier-order.ll",
+        "examples/l06/atomics-dual.ll",
+        "examples/l06/warp-vote.ll",
+        "examples/l07/CMakeLists.txt",
+        "examples/l07/hip_vortex.cpp",
+        "examples/l07/vecadd_e2e.hip",
+        "examples/l08/debug_pipeline.sh",
+        "examples/l08/trace_correlate.py",
+        "examples/l09/run_suite.py",
+    ]
+    for rel in expected_companion:
+        require((ROOT / rel).is_file(), f"missing companion example file: {rel}")
+    for path in sorted((ROOT / "examples").rglob("*.py")):
         ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
 
     print(f"PASS: {len(documents)} documents, {link_count} local links/anchors")
     print(f"PASS: {len(chapters)} chapters, {len(lessons)} lessons, chapter == directory == stage")
     print("PASS: inline/bare Lxx.y labels, retired doc guard, unique headings, and 反例 coverage")
-    print("PASS: L01/L03 fixtures, D/ABI observation options, Python syntax")
+    print("PASS: L01-L09 companion fixtures, D/ABI observation options, Python syntax")
     print("Scope: static document/input checks; no compiler build or GPU execution.")
 
 

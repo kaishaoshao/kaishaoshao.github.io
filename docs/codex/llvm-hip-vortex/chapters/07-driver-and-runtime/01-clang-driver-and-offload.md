@@ -93,6 +93,9 @@ public:
     CC1Args.push_back("-target-abi");
     CC1Args.push_back("lp64d");
     CC1Args.push_back("-mcmodel=medany");
+    // 防裸机陷阱（见 L06.4）：禁用 LoopIdiom 把循环改写为 memset/memcpy，并禁止 math errno
+    CC1Args.push_back("-mllvm");
+    CC1Args.push_back("-disable-loop-idiom-all");
     // 注入安装目录下的 <install>/include/vortex-hip 设备头文件搜索路径
   }
 
@@ -113,10 +116,20 @@ public:
 **为什么这套设计如此干净？**
 借助 [L01.2](../01-hip-frontend/02-host-fatbin-and-stub.md) 剖析的 `-fcuda-include-gpubinary`：设备作业先产出打包好的单文件镜像，再作为输入喂给 host `-cc1`，`CGCUDANV.cpp` 自动把它嵌进 host `.o` 的 `.hip_fatbin` 段并生成 `__hip_module_ctor` 注册代码——**完全不需要魔改 host 链接器或手写 `objcopy` 段拼接！**
 
-## 三、增量构建与 `lit / FileCheck` 驱动测试
+## 三、本节完整补丁清单、增量构建与 `lit / FileCheck` 驱动测试
+
+| 序号 | 文件路径 | 修改要点 |
+|---|---|---|
+| 1 | `clang/include/clang/Basic/OffloadArch.h` / `clang/lib/Basic/OffloadArch.cpp` | 注册 `OffloadArch::VORTEX` 与 `IsVortexOffloadArch` |
+| 2 | `clang/lib/Driver/Driver.cpp` | `OffloadArchToTriple`、`inferOffloadToolchains`（兼容并剥离 `-mcpu=vortex`）、`getOffloadToolChain` |
+| 3 | `clang/lib/Driver/ToolChains/VortexHIP.h` / `.cpp` | 新建 `VortexHIPToolChain`（设备参数、链接+`vxbin.py` 打包、`-lhipvortex` + `-rpath`） |
+| 4 | `clang/lib/Driver/CMakeLists.txt` | 加入 `ToolChains/VortexHIP.cpp` |
+| 5 | `clang/test/Driver/hip-vortex-offload.hip` | `-###` 驱动回归（同时验 `-mcpu=vortex` 与 `--offload-arch=vortex`） |
 
 ```bash
 cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang FileCheck
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/clang/test/Driver/hip-vortex-offload.hip
 ```
 
 新建 `clang/test/Driver/hip-vortex-offload.hip`：
@@ -146,4 +159,4 @@ cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang Fi
 
 ---
 
-[上一节 · L06.3](../06-memory-and-sync/03-atomics-and-globals.md) · [本章目录](README.md) · [下一节 · L07.2](02-native-hip-runtime-core.md)
+[上一节 · L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md) · [本章目录](README.md) · [下一节 · L07.2](02-native-hip-runtime-core.md)

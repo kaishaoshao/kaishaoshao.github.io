@@ -58,6 +58,8 @@ public:
 
   bool runOnFunction(Function &F) override {
     // 语义转换：严禁被 optnone / -O0 跳过！
+    // 注意：此处先演示按 vortex-hip-kernel 门控；在 L05.2 引入非内联 __device__ helper 后，
+    // 将统一放宽为“目标 Subtarget 开启 hasVendorXVortex() 的全部非声明设备函数”。
     if (F.isDeclaration() || !F.hasFnAttribute("vortex-hip-kernel"))
       return false;
 
@@ -150,7 +152,27 @@ FunctionPass *llvm::createRISCVVortexDivergencePass() {
 }
 ```
 
-### 挂载点（`RISCVTargetMachine.cpp` 的 `RISCVPassConfig::addIRPasses()`）
+### 完整依赖注册与挂载点（避免 `llc` 报分析依赖未初始化）
+
+因为 `RISCVVortexDivergencePass` 依赖了 4 个 LLVM 分析 Pass，**不能**用简写 `INITIALIZE_PASS`，必须使用 `INITIALIZE_PASS_BEGIN` / `INITIALIZE_PASS_DEPENDENCY` / `INITIALIZE_PASS_END` 显式声明依赖，否则执行 `llc -stop-after=riscv-vortex-divergence` 时会直接触发断言崩溃：
+
+```cpp
+// llvm/lib/Target/RISCV/RISCVVortexDivergencePass.cpp 末尾
+char RISCVVortexDivergencePass::ID = 0;
+INITIALIZE_PASS_BEGIN(RISCVVortexDivergencePass, "riscv-vortex-divergence",
+                      "RISCV Vortex SIMT Divergence Lowering", false, false)
+INITIALIZE_PASS_DEPENDENCY(UniformityInfoWrapperPass)
+INITIALIZE_PASS_DEPENDENCY(DominatorTreeWrapperPass)
+INITIALIZE_PASS_DEPENDENCY(PostDominatorTreeWrapperPass)
+INITIALIZE_PASS_DEPENDENCY(LoopInfoWrapperPass)
+INITIALIZE_PASS_END(RISCVVortexDivergencePass, "riscv-vortex-divergence",
+                    "RISCV Vortex SIMT Divergence Lowering", false, false)
+```
+
+三处文件注册清单：
+1. `llvm/lib/Target/RISCV/CMakeLists.txt`：加入 `RISCVVortexDivergencePass.cpp`；
+2. `llvm/lib/Target/RISCV/RISCV.h`：声明 `createRISCVVortexDivergencePass()` 与 `initializeRISCVVortexDivergencePass(PassRegistry &)`；
+3. `llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`：在 `LLVMInitializeRISCVTarget` 调用 `initializeRISCVVortexDivergencePass(*PR);`，并在 `RISCVPassConfig::addIRPasses()` 按严格顺序挂载：
 
 ```cpp
 // 放在 if (getOptLevel() != CodeGenOptLevel::None) 之外，确保 -O0 也执行！
@@ -161,6 +183,14 @@ addPass(createRISCVVortexDivergencePass());
 ```
 
 ## 四、验证共享 IPDOM 逆序的 `lit` 测试
+
+配套完整可运行 IR 模板见 [`examples/l04/divergence-diamond.ll`](../../examples/l04/divergence-diamond.ll) 与 [`examples/l04/divergence-nested-ipdom.ll`](../../examples/l04/divergence-nested-ipdom.ll)：
+
+```bash
+cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target llc opt FileCheck
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/CodeGen/RISCV/xvortex-nested-shared-ipdom.ll
+```
 
 ```llvm
 ; llvm/test/CodeGen/RISCV/xvortex-nested-shared-ipdom.ll

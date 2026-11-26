@@ -1,0 +1,28 @@
+# Companion MIR lit template for L05.1 (atomic expansion of PseudoVXSplitBeq)
+# RUN: llc -mtriple=riscv64 -mcpu=vortex -run-pass=riscv-expand-pseudo \
+# RUN:   -verify-machineinstrs %s -o - | FileCheck %s
+---
+name:            split_beq_expand
+tracksRegLiveness: true
+body:             |
+  bb.0.entry:
+    liveins: $x10, $x11
+    successors: %bb.1.then, %bb.2.else
+    ; CHECK-LABEL: name: split_beq_expand
+    ; CHECK:       $x13 = VX_SPLIT $x12
+    ; CHECK-NEXT:  BEQ $x12, $x0, %bb.2
+    $x12 = SLT $x10, $x11
+    early-clobber $x13 = PseudoVXSplitBeq $x12, %bb.2.else
+    PseudoBR %bb.1.then
+
+  bb.1.then:
+    liveins: $x13
+    successors: %bb.2.else
+    $x10 = ADDI $x0, 42
+    PseudoBR %bb.2.else
+
+  bb.2.else:
+    liveins: $x13
+    VX_JOIN $x13
+    PseudoRET
+...

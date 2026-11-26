@@ -235,6 +235,7 @@ int hipLaunchKernel_spt(const void*, dim3, dim3, void**, size_t, void*) {
 ## 这一节的产出
 
 - `libhipvortex` 核心头文件与注册/序列化/内存映射 C++ 源码，以及 5 项独立单元测试清单。
+- 配套独立可构建的 CMake 工程骨架已落地本仓库：[`examples/l07/CMakeLists.txt`](../../examples/l07/CMakeLists.txt)、[`examples/l07/hip_vortex.cpp`](../../examples/l07/hip_vortex.cpp) 与公共头文件 [`examples/include/hip/hip_runtime.h`](../../examples/include/hip/hip_runtime.h)。
 
 ---
 

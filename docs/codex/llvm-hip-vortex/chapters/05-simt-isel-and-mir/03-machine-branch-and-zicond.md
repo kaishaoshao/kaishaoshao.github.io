@@ -123,6 +123,37 @@ public:
   }
 };
 } // namespace
+
+char RISCVVortexVerifySIMT::ID = 0;
+INITIALIZE_PASS(RISCVVortexVerifySIMT, "riscv-vortex-verify-simt",
+                "RISCV Vortex SIMT Machine Verification", false, false)
+
+FunctionPass *llvm::createRISCVVortexVerifySIMTPass() {
+  return new RISCVVortexVerifySIMT();
+}
+```
+
+### 挂载点与浮点 `select` 回归测试
+
+1. `llvm/lib/Target/RISCV/CMakeLists.txt` 加入 `RISCVVortexVerifySIMTPass.cpp`；
+2. `llvm/lib/Target/RISCV/RISCV.h` 声明 `createRISCVVortexVerifySIMTPass()` 与 `initializeRISCVVortexVerifySIMTPass(PassRegistry &)`；
+3. `llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`：
+   - 在 `LLVMInitializeRISCVTarget` 注册 `initializeRISCVVortexVerifySIMTPass(*PR);`；
+   - 在 `RISCVPassConfig::addPreEmitPass2()` **最后一行**（`createRISCVExpandPseudoPass()` 与 `createRISCVExpandAtomicPseudoPass()` 之后）挂载：
+   ```cpp
+   addPass(createRISCVVortexVerifySIMTPass());
+   ```
+
+配套完整 `lit` 回归模板见 [`examples/l05/select-fp-zicond.ll`](../../examples/l05/select-fp-zicond.ll)，核对浮点 `select` 生成纯无分支 Zicond 序列：
+
+```asm
+# select i1 %cmp, float %x, float %y  (开 +xvortex,+zicond)
+fmv.x.w   a1, fa0          # bitcast float -> i32
+fmv.x.w   a2, fa1
+czero.eqz a1, a1, a0       # cmp == 0 时清零 TrueV
+czero.nez a2, a2, a0       # cmp != 0 时清零 FalseV
+or        a1, a1, a2
+fmv.w.x   fa0, a1          # bitcast i32 -> float（零条件分支！）
 ```
 
 ## 四、四条 Pipeline 不变量自检清单

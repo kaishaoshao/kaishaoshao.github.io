@@ -70,7 +70,24 @@ define i64 @test_vote_all(i64 %pred) {
 }
 ```
 
-后续第 4 章的 CTA CSR（`CSRRS`）、第 5 章的 `vx_split`/`vx_join`、第 6 章的 `vx_bar`，**100% 复用这同一套 4 步模板**。
+后续第 4 章的 CTA CSR（`CSRRS`）、第 5 章的 `vx_split`/`vx_join`、第 6 章的 `vx_bar` / `vx_vote_*` / `vx_shfl_*`，**100% 复用这同一套 4 步模板**。配套完整 `.ll` 模板见 [`examples/l02/xvortex-intrinsics.ll`](../../examples/l02/xvortex-intrinsics.ll)。
+
+### 本节完整补丁清单与单测命令
+
+| 序号 | 文件路径 | 修改要点 |
+|---|---|---|
+| 1 | `llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td` | 新建：定义 `int_riscv_vortex_*`（带 `IntrConvergent`） |
+| 2 | `llvm/include/llvm/IR/IntrinsicsRISCV.td` | 文件末尾追加 `include "llvm/IR/IntrinsicsRISCVXVortex.td"` |
+| 3 | `llvm/lib/Target/RISCV/RISCVInstrInfoXVortex.td` | 追加 SelectionDAG `Pat<(i64 (int_...)), (VX_...)>` |
+| 4 | `clang/include/clang/Basic/BuiltinsRISCV.td` | 追加 `RISCVBuiltin`（注意**不加** `Const`） |
+| 5 | `clang/lib/CodeGen/TargetBuiltins/RISCV.cpp` | `EmitRISCVBuiltinExpr` 中分发 `BI__builtin_riscv_vortex_*` |
+| 6 | `llvm/test/CodeGen/RISCV/xvortex-vote.ll` | `llc -mtriple=riscv64 -mcpu=vortex -verify-machineinstrs` 回归 |
+
+```bash
+cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang llc FileCheck
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/CodeGen/RISCV/xvortex-vote.ll
+```
 
 ## 二、全书 ISA 覆盖矩阵（单一事实源，按当前实测结算）
 
@@ -98,8 +115,9 @@ define i64 @test_vote_all(i64 %pred) {
 | `0` | `5` | `vx_pred` / `vx_pred_n` | — | **未做** |
 | `0` | `6` | `vx_bar.arrive/wait` | — | **未做** |
 | `0` | `7` | `vx_wsync` | — | **未做**（当前由 `vx_start.S` 触发） |
-| `1` | `0..3` | `vx_vote_{all,any,uni,ballot}` | 本节样板 | **未做**（设备与 SDK 已有，待合入代码） |
-| `1` | `4..7` | `vx_shfl_{up,down,bfly,idx}` | — | **未做** |
+| `1` | `0..3` | `vx_vote_{all,any,uni,ballot}` | 本节样板 / [L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md) | **未做**（设备与 SDK 已有，待合入代码） |
+| `1` | `4..7` | `vx_shfl_{up,down,bfly,idx}` | [L02.2](02-mc-custom-isa.md) / [L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md) | **未做**（SimX `alu_unit.cpp` 已实现，MC 与内建待合入） |
+| `CUSTOM2` | `0` | TFU `vx_{rcp,rsqrt,ex2,lg2,sinpi,cospi,tanh}f` | [L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md)（可选快路径） | **未做**（默认 `VX_CFG_EXT_TFU_ENABLE=false`，默认走裸机 `libm`） |
 | — | — | TCU / DXA / 纹理光追 | 范围外/默认关 | **未做 / 不支持** |
 
 ## 三、开启默认关闭标准扩展（如 A/C）的三端对齐流程

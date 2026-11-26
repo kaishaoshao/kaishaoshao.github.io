@@ -1,35 +1,156 @@
-# L05.2 token 寄存器活跃期、非内联 __device__ 调用与每线程栈帧
+# L05.2 token 寄存器活跃期、Post-RA 捆绑、非内联 __device__ 调用与每线程栈帧
 
-把 `vx_split` 绑牢之后，紧接着要直面两个 GPU 后端深水区问题：
-1. **寄存器分配（RA）时，`token` 寄存器在分支内被溢出（spill）到栈上安不安全？**
-2. **当 `__device__` 辅助函数因为体积太大或 `-O0` 没有被内联时，在分歧分支内部发生 `call`（`jal`/`jalr`）会发生什么？**
+把 `vx_split` 与分支绑牢之后，紧接着要直面两个 GPU 后端深水区问题：
+1. **寄存器分配（RA）时，`token` 寄存器在分支内被溢出（spill）到栈上安不安全？`Terminator` 输出虚拟寄存器会触发什么 `MachineVerifier` 约束？**
+2. **当 `__device__` 辅助函数因为体积太大、加了 `noinline` 或 `-O0` 没有被内联时，在分歧分支内部发生 `call`（`jal`/`jalr`）会发生什么？**
 
 ## 一、`token` 虚拟寄存器的活跃期与安全溢出原理
 
 看一段两层嵌套分歧：
+
 ```text
-%tok1 = PseudoVXSplitBeq %c1, %exit     # %tok1 定义点
-  ...（中间可能调用函数或做大量浮点计算，寄存器不够用，RA 决定把 %tok1 spill 到栈！）
-  %tok2 = PseudoVXSplitBeq %c2, %exit   # %tok2 定义点
+%tok1 = VX_SPLIT %c1              # %tok1 定义点（外层，栈深 0 -> 1）
+beq     %c1, x0, %exit
+  ...（中间有大量浮点计算或函数调用，寄存器不够用，RA 决定把 %tok1 spill 到栈！）
+  %tok2 = VX_SPLIT %c2            # %tok2 定义点（内层，栈深 1 -> 2）
+  beq     %c2, x0, %exit
   ...
 exit:
-  VX_JOIN %tok2                         # %tok2 消费点
-  VX_JOIN %tok1                         # %tok1 消费点
+  VX_JOIN %tok2                   # %tok2 消费点（栈深 2 -> 1）
+  VX_JOIN %tok1                   # %tok1 消费点（栈深 1 -> 0）
 ```
 
-为什么在 Vortex 上 **RA 把 `%tok1` spill 到栈上是安全的**，但必须守住两条前提？
-- **安全原因**：核对 [L00.3](../00-hardware-and-boot/03-boot-chain-and-vxbin.md) 的 `vx_start.S`，每个硬件 lane（`MHARTID`）都有**独立的私有栈帧**，且 `wctl_unit.cpp` 第 119 行把相同的 `stack_size` 写入了所有 lane 的 `rd`！因此，如果 `%tok1` 在分歧前被写入当前 lane 的栈槽 `sd a3, 24(sp)`，在汇合点 `%exit` 处活跃 lane 从各自栈槽 `ld a3, 24(sp)` 读回的值都是同一个 `stack_size`！
-- **必须守住的两条前提**：
-  1. **Spill 只能发生在 `PseudoVXSplitBeq` 定义之后、且在所有活跃 lane 仍覆盖汇合点读取 lane 的位置**——注意：`PseudoVXSplitBeq` 定义 `%tok1` 时，由于是 `isTerminator = 1`，**LLVM 的 `MachineVerifier` 要求 Terminator 定义的虚拟寄存器不能在同一个块内作为普通指令被后续插入 spill**！
-     - **关键工程技巧**：在 LLVM MIR 中，**普通 `Terminator` 指令通常不应定义需要跨块存活的虚拟寄存器**（因为 RA 无法在 Terminator 之后、块尾之前插入 spill 指令）！
-     - **两种合法工程解法**：
-       - **解法 A（物理捆绑 `MachineInstrBundle`）**：在 `Post-RA` 之前用标准 `VX_SPLIT`（非 Terminator）定义 `%tok`（允许 RA 自由 spill `%tok`），在 `Post-RA` 调度前用 `finalizeBundle(MBB, SplitMI, BrMI)` 把 `VX_SPLIT` 和 `BEQ` 捆绑成不可拆分的硬件 bundle，发射前再拆包校验；
-       - **解法 B（`Split` 定义在 Terminator 前 + 保留 `Pseudo` 仅做标记）**：`VX_SPLIT` 在正常位置定义 `%tok`，条件寄存器 `$cond` 单独冻结，并紧贴 `BEQ`。
-     - **结论**：对照 LLVM 寄存器分配器（`RegAllocGreedy` / `RegAllocFast`）的真实约束，**解法 A（非 Terminator `VX_SPLIT` + Post-RA 捆绑/防插队 + 发射前 `VerifySIMTPass` 强校验）** 更贴合 LLVM RA 内部假设，不会触发 `MachineVerifier: Instruction after terminator` 断言！
+### 为什么在 Vortex 上 RA 把 `%tok1` spill 到栈上是安全的？
+
+核对 [L00.3](../00-hardware-and-boot/03-boot-chain-and-vxbin.md) 的 `vx_start.S` 与 `wctl_unit.cpp`：
+- **每线程独立私有栈**：每个硬件 lane（`MHARTID`）启动时都有互不重叠的私有栈指针 `sp = VX_MEM_STACK_BASE_ADDR - (MHARTID << VX_MEM_STACK_LOG2_SIZE)`；
+- **全 lane 一致值写入**：`wctl_unit.cpp` 把同一个 `stack_size`（`token`）广播写入了该 warp **所有活跃 lane** 的 `rd`；
+- 因此，如果 `%tok1` 在分歧发生后（或在分歧块前）被写入当前 lane 的私有栈槽 `sd a3, 24(sp)`，在汇合点 `%exit` 处活跃 lane 从各自栈槽 `ld a3, 24(sp)` 读回的值都是同一个 `stack_size`，不存在多线程踩踏或读到不一致值的问题！
+
+### 但是：`Terminator` 输出虚拟寄存器与 `RegAllocGreedy` 的真实冲突
+
+在 [L05.1](01-pseudo-split-branch.md) 中，我们把 `PseudoVXSplitBeq` 标成了 `isTerminator = 1` 且 `(outs GPR:$tok)`。但只要你真把它送进开启了 `-verify-machineinstrs` 的 `RegAllocGreedy` / `RegAllocFast`，一旦发生 `%tok` 溢出，会立刻撞上 LLVM 的一条经典硬约束：
+
+> **`MachineVerifier` 约束**：基本块中 `isTerminator = 1` 的指令之后不能再插入普通非 Terminator 指令（如 `sd` spill 指令）！如果寄存器分配器决定把 `PseudoVXSplitBeq` 定义的 `%tok` 立刻 spill 到栈上，它找不到“定义点之后、Terminator 之前”的合法插槽，就会直接触发 `Instruction after terminator` 断言或分配失败！
+
+### 两种工业级工程解法对比
+
+| 维度 | 解法 A（推荐生产路线）：非 Terminator `VX_SPLIT` + Post-RA 捆绑/防插队 | 解法 B（简化原型路线）：`PseudoVXSplitBeq` + 禁止 spill（分配到预留 callee-saved 槽） |
+|---|---|---|
+| RA 阶段形态 | `VX_SPLIT` 是普通非 Terminator 指令，紧接 `BEQ $cond, x0, MBB` | 单条 `PseudoVXSplitBeq`（`isTerminator = 1`） |
+| `%tok` 溢出能力 | **完全支持自由 spill/reload**，兼容任意深层嵌套与 `-O0` `RegAllocFast` | 需把 spill 放到后继块首（复杂）或预留寄存器（浪费寄存器） |
+| 如何防 `PC+4` 被插队 | ① `RISCVVortexSIMTBundlePass` 在 Post-RA（`addPreSched2()` 之前）把 `VX_SPLIT` + `BEQ` 钉紧并清理中间 spill；② `finalizeBundle` 锁定防止 `PostRAScheduler` 插队；③ 发射前拆包 + `VerifySIMTPass` 强校验 | 伪指令在 `RISCVExpandPseudo` 展开前天然不可拆 |
+| 关键细节 | 必须把 `VX_SPLIT` 后的 `%tok` spill 挪到后继块首，**或**保证 `$cond` 在 `VX_SPLIT` 后仍存活且两者之间零真实指令 | 必须处理 `MachineVerifier` 对 Terminator Def 的 spill 报错 |
+
+下面给出 **解法 A 的核心 Post-RA 捆绑 Pass**（`llvm/lib/Target/RISCV/RISCVVortexSIMTBundlePass.cpp`，拟实现）：
+
+```cpp
+// llvm/lib/Target/RISCV/RISCVVortexSIMTBundlePass.cpp
+#include "RISCV.h"
+#include "RISCVSubtarget.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
+#include "llvm/CodeGen/MachineFunctionPass.h"
+#include "llvm/CodeGen/MachineInstrBundle.h"
+
+using namespace llvm;
+
+namespace {
+class RISCVVortexSIMTBundle : public MachineFunctionPass {
+public:
+  static char ID;
+  RISCVVortexSIMTBundle() : MachineFunctionPass(ID) {}
+
+  bool runOnMachineFunction(MachineFunction &MF) override {
+    const auto &ST = MF.getSubtarget<RISCVSubtarget>();
+    if (!ST.hasVendorXVortex())
+      return false;
+
+    bool Changed = false;
+    for (MachineBasicBlock &MBB : MF) {
+      for (auto I = MBB.begin(), E = MBB.end(); I != E;) {
+        MachineInstr &MI = *I++;
+        if (MI.getOpcode() != RISCV::VX_SPLIT &&
+            MI.getOpcode() != RISCV::VX_SPLIT_N)
+          continue;
+
+        // 找到块内紧随其后的第一条条件分支（BEQ / BNE）
+        auto BrIt = I;
+        SmallVector<MachineInstr *, 4> Intervening;
+        while (BrIt != E && !BrIt->isConditionalBranch()) {
+          if (!BrIt->isDebugInstr() && !BrIt->isMetaInstruction())
+            Intervening.push_back(&*BrIt);
+          ++BrIt;
+        }
+        if (BrIt == E)
+          continue;
+
+        // 1) 若 RA 在 VX_SPLIT 与 BEQ 之间插了无关指令或 tok 的 spill：
+        //    - 不依赖 tok 的指令上移到 VX_SPLIT 之前；
+        //    - 消费 tok 的 spill（如 sd tok, off(sp)）下沉到两个后继块首（均在分支后，安全！）
+        Register TokReg = MI.getOperand(0).getReg();
+        for (MachineInstr *Mid : Intervening) {
+          if (!Mid->readsRegister(TokReg, /*TRI=*/nullptr)) {
+            MBB.splice(MI.getIterator(), &MBB, Mid->getIterator());
+            Changed = true;
+          } else {
+            // 将 spill 复制到两个后继块首（如果后继块仍需要该 tok）
+            for (MachineBasicBlock *Succ : MBB.successors()) {
+              MachineInstr *Cloned = MF.CloneMachineInstr(Mid);
+              Succ->insert(Succ->begin(), Cloned);
+            }
+            Mid->eraseFromParent();
+            Changed = true;
+          }
+        }
+
+        // 2) 使用 finalizeBundle 将 [VX_SPLIT, BEQ] 捆绑为原子束，
+        //    彻底禁止 Post-RA MachineScheduler 往两者之间塞任何指令！
+        finalizeBundle(MBB, MI.getIterator(), std::next(BrIt));
+        I = std::next(BrIt);
+        Changed = true;
+      }
+    }
+    return Changed;
+  }
+};
+} // namespace
+
+char RISCVVortexSIMTBundle::ID = 0;
+INITIALIZE_PASS(RISCVVortexSIMTBundle, "riscv-vortex-simt-bundle",
+                "RISCV Vortex SIMT Split-Branch Bundling", false, false)
+
+FunctionPass *llvm::createRISCVVortexSIMTBundlePass() {
+  return new RISCVVortexSIMTBundle();
+}
+```
+
+> **挂载点**：`RISCVTargetMachine.cpp::addPreSched2()` 中挂载 `createRISCVVortexSIMTBundlePass()`，在 `addPreEmitPass2()`（`RISCVVortexVerifySIMTPass` 之前）用 `UnpackMachineBundles` 拆包（或由 `RISCVAsmPrinter` 自动顺序发射 bundle 内指令），最后由 `RISCVVortexVerifySIMTPass` 终检 `PC + 4` 铁律。
+
+### Spill 场景 MIR / 汇编对照（直观验证安全性）
+
+当外层 `%tok1`（分配到 `a3`）因寄存器压力溢出到栈槽 `24(sp)` 时，经上述 Pass 挪动并拆包后的合法汇编为：
+
+```asm
+.Louter:
+  slt      a2, a0, a1
+  vx_split a3, a2          # PC     (4B) —— 所有活跃 lane 的 a3 = 0
+  beq      a2, zero, .Lexit # PC + 4 (4B) —— 零插队！
+.Lthen_outer:
+  sd       a3, 24(sp)      # 落入后继块首：仅活跃 lane 写入各自私有栈槽 24(sp)
+  ...                      # a3 被复用去做浮点/地址计算
+  slt      a4, a5, a6
+  vx_split a3, a4          # 内层分歧：a3 = 1
+  beq      a4, zero, .Lexit
+  ...
+.Lexit:
+  vx_join  a3              # 弹出内层（栈深 2 -> 1）
+  ld       a3, 24(sp)      # 从各自私有栈读回 tok1 = 0
+  vx_join  a3              # 弹出外层（栈深 1 -> 0，所有 lane 重新汇合！）
+```
 
 ## 二、非内联 `__device__` 函数调用：栈帧、寄存器与分歧继承
 
-在 `-O0` 或递归/大型 helper 下，`__device__` 函数不会被内联，调用方会直接发出 `call _Z5twicei`：
+在 `-O0` 或递归/大型 helper 下，`__device__` 函数不会被内联，调用方会直接发出 `call _Z14branchy_helperi`：
 
 ```cpp
 __device__ __attribute__((noinline)) int branchy_helper(int x) {
@@ -45,11 +166,48 @@ __global__ void caller(int* out, int n) {
 }
 ```
 
-逐层核对此时 Vortex 硬件发生的事：
-1. **活跃掩码继承**：`caller` 执行 `jal ra, branchy_helper` 时，warp 的 `tmask` 保持为外层分歧后的子集（例如 lane 0..2 活跃、lane 3 关闭）；
-2. **每线程私有栈与 Callee-Saved 寄存器**：进入 `branchy_helper` 后，RISC-V 标准序言 `addi sp, sp, -16; sd ra, 8(sp)` 只对活跃的 lane 0..2 执行；因为每个 lane 有独立 `sp`，不会踩坏 lane 3 的栈；
-3. **Callee 内部的分歧叠加在 Caller 的 IPDOM 栈顶**：`branchy_helper` 内部执行 `vx_split` 时，硬件 IPDOM 栈深从 1 压到 2，返回 `token = 1`。因此 **`__device__` 函数也必须同样经过 `UnifyFunctionExitNodes` + `StructurizeCFG` + `RISCVVortexDivergencePass`**！如果 [L04.3](../04-simt-ir-and-cfg/03-divergence-pass.md) 只对带 `vortex-hip-kernel` 的函数运行 SIMT Pass 而漏掉了普通 `__device__` 函数，一旦 `branchy_helper` 不内联，整个分歧语义就彻底失效！
-4. **收口修正**：在 `RISCVVortexDivergencePass` 中，正确的门控条件应当是**“当前 Subtarget 开启 `hasVendorXVortex()` 且函数非声明”**（覆盖模块内所有设备函数：既包括 `vortex-hip-kernel`，也包括非内联的 `__device__` 辅助函数），而 `RISCVVortexKEntryPass` 才只针对 `vortex-hip-kernel` 生成外部 `__vx_kentry_*` 入口！
+### 逐指令跟踪硬件现场（`n = 5`，4 lane warp，lane 0..3 中 `i = 3, 4, 5, 6`）
+
+```asm
+# 1) caller 外层分歧：lane 0,1 满足 i<5 (tmask=0b0011)，lane 2,3 被压栈待回放
+caller:
+  vx_split s0, a2          # IPDOM 栈深 0 -> 1, s0 = 0
+  beq      a2, zero, .Lcaller_join
+  call     branchy_helper  # 带着 tmask=0b0011 跳入！ra/s0 压在 lane 0,1 的私有栈上
+
+# 2) branchy_helper 内部再次分歧：lane 0 (x=3) 走 else，lane 1 (x=4) 走 then
+branchy_helper:
+  addi     sp, sp, -32     # 仅 lane 0,1 移动各自私有 sp，绝不碰 lane 2,3 的栈！
+  sd       ra, 24(sp)
+  vx_split t0, a1          # IPDOM 栈深 1 -> 2, t0 = 1（叠加在 caller 的栈顶之上！）
+  beq      a1, zero, .Lhelper_else
+  ...
+.Lhelper_join:
+  vx_join  t0              # IPDOM 栈深 2 -> 1，恢复 tmask=0b0011（lane 0,1 汇合）
+  ld       ra, 24(sp)
+  addi     sp, sp, 32
+  ret                      # 返回 caller，tmask 保持 0b0011
+
+# 3) 回到 caller 写内存并弹出外层分歧
+  sw       a0, 0(s1)
+.Lcaller_join:
+  vx_join  s0              # IPDOM 栈深 1 -> 0，恢复 tmask=0b1111！
+```
+
+### 关键收口修正：放宽 `RISCVVortexDivergencePass` 的门控范围
+
+从上面的跟踪能一眼看出致命陷阱：如果 [L04.3](../04-simt-ir-and-cfg/03-divergence-pass.md) 只对带 `vortex-hip-kernel` 的函数运行 SIMT Pass 而漏掉了普通 `__device__` 函数，那么 `-O2` 内联时一切碰巧正常，一开 `-O0` 或加 `noinline`，`branchy_helper` 里的 `if` 就会完全缺失 `vx_split`/`vx_join`，整个分歧语义彻底崩塌！
+
+因此最终正确门控必须区分两类 Pass：
+- **`RISCVVortexKEntryPass`**：**仅**针对带 `vortex-hip-kernel` 的函数生成 `__vx_kentry_*` 外部入口；
+- **`UnifyFunctionExitNodes` + `StructurizeCFG` + `RISCVVortexDivergencePass`**：针对**所有开启 `ST.hasVendorXVortex()` 且非声明的设备函数**（同时覆盖 `__global__` 与所有非内联 `__device__` helper）！
+
+配套回归模板见 [`examples/l05/noinline-device-call.ll`](../../examples/l05/noinline-device-call.ll)：
+```bash
+llc -mtriple=riscv64 -mcpu=vortex -O0 -verify-machineinstrs \
+  examples/l05/noinline-device-call.ll -o - | rg 'vx_split|vx_join|call'
+```
+预期同时在 `branchy_helper` 和 `caller` 两个函数体内都看到配对的 `vx_split` 与 `vx_join`。
 
 ## 三、硬件栈深与函数调用风险边界
 
@@ -57,20 +215,20 @@ __global__ void caller(int* out, int n) {
 |---|---|---|
 | 深层递归 + 分歧 | 硬件 IPDOM 栈深度有限，溢出直接 `abort()` | 明确把设备侧递归划入不支持/受限范围，并在支持矩阵声明 |
 | 漏对 `__device__` helper 跑 SIMT Pass | `-O2` 内联时碰巧全对，`-O0` 不内联立刻错 | SIMT Pass 覆盖所有 `+xvortex` 设备函数，不仅限 `vortex-hip-kernel` |
-| 大型局部数组 `int tmp[4096]` 放私有栈 | 超出 `2^VX_MEM_STACK_LOG2_SIZE` 踩坏相邻 hart 的栈 | 关注 `llvm-objdump` 栈帧大小 `addi sp, sp, -N`，大缓冲改放 shared/global |
+| 大型局部数组 `int tmp[4096]` 放私有栈 | 超出 `2^VX_MEM_STACK_LOG2_SIZE` 踩坏相邻 hart 的栈 | 用 `llvm-objdump` 检查每个函数 `addi sp, sp, -N` 的栈帧大小，大缓冲改放 shared/global |
 
 ## 常见反例
 
 | 反例 | 为什么危险 |
 |---|---|
-| 让 `isTerminator = 1` 的伪指令输出跨块虚拟寄存器并送进 `RegAllocGreedy` | 触发 `MachineVerifier` 报错或无法在 Terminator 后插入 spill |
+| 让 `isTerminator = 1` 的伪指令输出跨块虚拟寄存器并送进 `RegAllocGreedy` 而不处理 spill | 触发 `MachineVerifier: Instruction after terminator` 报错 |
 | `RISCVVortexDivergencePass` 只检查 `hasFnAttribute("vortex-hip-kernel")` | `-O0` 下非内联 `__device__` helper 的 `if` 全漏 `vx_split`/`vx_join` |
 | 只在 `-O2` 测试带 `__device__` helper 的 kernel | helper 被内联掩盖了跨函数 SIMT bug |
 
 ## 这一节的产出
 
-- 明确 `RegAllocGreedy` 与 Terminator 输出寄存器的真实冲突及 `Post-RA` 捆绑对策。
-- 修正 SIMT Pass 的作用范围：覆盖所有 `+xvortex` 设备函数（含 `__device__` helper），并通过 `-O0` 非内联 helper 用例验收。
+- 理解 `RegAllocGreedy` 与 Terminator 输出寄存器的真实冲突，掌握 `RISCVVortexSIMTBundlePass`（`finalizeBundle` + spill 挪动）的完整实现。
+- 修正 SIMT Pass 作用范围覆盖所有 `+xvortex` 设备函数，并用 `-O0` 非内联 helper 用例验证 IPDOM 跨函数栈深。
 
 ---
 

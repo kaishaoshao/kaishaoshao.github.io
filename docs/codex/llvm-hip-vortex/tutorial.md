@@ -1,6 +1,6 @@
 # 《LLVM 后端实战：在 RISC-V Target 上为 Vortex GPGPU 构建原生 HIP 栈》
 
-基于 **LLVM 23.1.4 的 `RISCV` 后端**（`riscv64-unknown-elf` + `-mcpu=vortex` + `+xvortex`），为 Vortex GPGPU 构建原生 HIP 编译器与运行时栈。全书按编译器子系统组织为 **四篇、9 章、28 节**，每章直接对齐本机 LLVM 23.1.4 与 Vortex 硬件源码。
+基于 **LLVM 23.1.4 的 `RISCV` 后端**（`riscv64-unknown-elf` + `-mcpu=vortex` + `+xvortex`），为 Vortex GPGPU 构建原生 HIP 编译器与运行时栈。全书按编译器子系统组织为 **四篇、10 章、32 节**，并配套覆盖全阶段的 [`examples/`](examples/) 代码库（头文件、`lit` 测试模板、`libhipvortex` 骨架、排错/Trace 脚本与 7 组算子压测套），每章直接对齐本机 LLVM 23.1.4 与 Vortex 硬件源码。
 
 <a id="public-cli"></a>
 
@@ -28,10 +28,11 @@ clang++ --offload-arch=vortex vecadd.hip -o vecadd
 
 ## 从哪里开始
 
-- **第一次接触 HIP / Vortex / LLVM 后端** 务必从 [第 0 章](chapters/00-hardware-and-boot/README.md) 读起，尤其是 [L00.1](chapters/00-hardware-and-boot/01-architecture-and-ladder.md)（HIP 与 Vortex 路线）和 [L00.4](chapters/00-hardware-and-boot/04-llvm-backend-primer.md)（LLVM 23 流水线、TableGen、Pass 与 `lit/FileCheck` 背景）。
+- **第一次接触 HIP / Vortex / LLVM 后端** 务必从 [第 0 章](chapters/00-hardware-and-boot/README.md) 读起，尤其是 [L00.1](chapters/00-hardware-and-boot/01-architecture-and-ladder.md)（HIP/Vortex 路线与全书文件改动总览）和 [L00.4](chapters/00-hardware-and-boot/04-llvm-backend-primer.md)（LLVM 23 流水线、TableGen、Pass 与 `lit/FileCheck` 背景）。
 - **先动手做前端与 RISCV Target 热身** 依次走完 [第 1 章](chapters/01-hip-frontend/README.md) → [第 2 章](chapters/02-riscv-target-and-mc/README.md) → [第 3 章](chapters/03-kernel-abi-and-image/README.md)，跑通 `examples/run_l01.py`、MC `lit` 与 `examples/l03/` 42/43 双镜像闭环。
-- **直奔最硬核的 SIMT 后端实现** 精读 [第 4 章](chapters/04-simt-ir-and-cfg/README.md)（Uniformity + `StructurizeCFG` + 共享 IPDOM 逆序）与 [第 5 章](chapters/05-simt-isel-and-mir/README.md)（`PseudoVXSplitBeq`、`token` RA、非内联 `__device__`、浮点 `select` Zicond 与 `VerifySIMTPass`）。
-- **接通共享内存、原子与一键编译** 完成 [第 6 章](chapters/06-memory-and-sync/README.md)（`addrspace(3)` LMEM + `vx_bar` + A 扩展）与 [第 7 章](chapters/07-driver-and-runtime/README.md)（Clang Driver + 原生 `libhipvortex`），最后用 [第 8 章](chapters/08-verification-and-porting/README.md) 的压测套件和 SDK 样例收口。
+- **直奔最硬核的 SIMT 后端实现** 精读 [第 4 章](chapters/04-simt-ir-and-cfg/README.md)（Uniformity + `StructurizeCFG` + 共享 IPDOM 逆序）与 [第 5 章](chapters/05-simt-isel-and-mir/README.md)（`PseudoVXSplitBeq`、`Post-RA` 捆绑 Pass、非内联 `__device__`、浮点 Zicond 与 `VerifySIMTPass`）。
+- **补全内存、Warp/数学库与一键编译** 完成 [第 6 章](chapters/06-memory-and-sync/README.md)（LMEM + `vx_bar` + A 扩展 + `VX_VOTE`/`VX_SHFL` + 裸机 `libm`）与 [第 7 章](chapters/07-driver-and-runtime/README.md)（Clang Driver + 原生 `libhipvortex`）。
+- **排错、剖析与全套验收** 遇到编译或模拟故障时翻开 [第 8 章](chapters/08-debugging-and-profiling/README.md)（IR/MIR 截断、SimX Trace 联动与 MPM 优化），最后用 [第 9 章](chapters/09-verification-and-porting/README.md) 的七组探针、CI 门禁和第三方移植收口。
 
 ## 全书目录
 
@@ -64,7 +65,7 @@ clang++ --offload-arch=vortex vecadd.hip -o vecadd
 - [L03.2 参数区 ABI、自动 Wrapper Pass（RISCVVortexKEntryPass）与参数描述符](chapters/03-kernel-abi-and-image/02-kentry-wrapper-and-abi.md)
 - [L03.3 链接布局、多 Kernel VXSYMTAB 打包与 SDK 启动验证](chapters/03-kernel-abi-and-image/03-link-vxbin-and-sdk.md)
 
-### 第三篇 SIMT 核心与内存同步
+### 第三篇 SIMT 核心、内存同步与 Warp/数学库
 
 ### [第 4 章 SIMT 编译器核心（上）：Uniformity 与 CFG 规整](chapters/04-simt-ir-and-cfg/README.md)（L04）
 
@@ -75,16 +76,17 @@ clang++ --offload-arch=vortex vecadd.hip -o vecadd
 ### [第 5 章 SIMT 编译器核心（下）：SelectionDAG、MIR 与机器分支治理](chapters/05-simt-isel-and-mir/README.md)（L05）
 
 - [L05.1 SelectionDAG 到 MIR：PseudoVXSplitBeq 原子绑定与 PC+4 铁律](chapters/05-simt-isel-and-mir/01-pseudo-split-branch.md)
-- [L05.2 token 寄存器活跃期、非内联 __device__ 调用与每线程栈帧](chapters/05-simt-isel-and-mir/02-token-ra-and-device-calls.md)
+- [L05.2 token 寄存器活跃期、Post-RA 捆绑、非内联 __device__ 调用与每线程栈帧](chapters/05-simt-isel-and-mir/02-token-ra-and-device-calls.md)
 - [L05.3 机器层新增分支治理：emitSelectPseudo、Zicond 与 VerifySIMTPass](chapters/05-simt-isel-and-mir/03-machine-branch-and-zicond.md)
 
-### [第 6 章 地址空间、LMEM 共享内存、屏障与原子](chapters/06-memory-and-sync/README.md)（L06）
+### [第 6 章 地址空间、LMEM 共享内存、屏障、原子、Warp 原语与数学库](chapters/06-memory-and-sync/README.md)（L06）
 
 - [L06.1 VortexAddrSpaceMap（addrspace(3)）与 RISCVVortexLowerSharedMemPass](chapters/06-memory-and-sync/01-shared-mem-and-addrspace.md)
 - [L06.2 块内屏障 vx_bar（0xCD0/0xCD2）的三层语义与防重排建模](chapters/06-memory-and-sync/02-barrier-and-memory-order.md)
 - [L06.3 A 扩展 atomicrmw 降级、内存序与 __device__ 全局符号](chapters/06-memory-and-sync/03-atomics-and-globals.md)
+- [L06.4 Warp 级原语（VX_VOTE / VX_SHFL）与设备数学库（libm / compiler-rt / TFU）](chapters/06-memory-and-sync/04-warp-primitives-and-math.md)
 
-### 第四篇 一体化编译、压测与交付
+### 第四篇 一体化编译、排错剖析与压测交付
 
 ### [第 7 章 Clang Offload Driver、Fatbin 嵌入与原生 libhipvortex Runtime](chapters/07-driver-and-runtime/README.md)（L07）
 
@@ -92,23 +94,29 @@ clang++ --offload-arch=vortex vecadd.hip -o vecadd
 - [L07.2 原生 libhipvortex Runtime 完整核心实现：内存表、Fatbin 与参数序列化](chapters/07-driver-and-runtime/02-native-hip-runtime-core.md)
 - [L07.3 队列、Stream/Event 依赖、保活契约与一键编译目标验收](chapters/07-driver-and-runtime/03-streams-events-and-lifetime.md)
 
-### [第 8 章 八级能力阶梯压测、全链路取证与移植交付](chapters/08-verification-and-porting/README.md)（L08）
+### [第 8 章 编译器排错、SimX Trace 联动与 Vortex 性能剖析](chapters/08-debugging-and-profiling/README.md)（L08）
 
-- [L08.1 八级能力阶梯压测套件：用真实算子抓编译器 Bug](chapters/08-verification-and-porting/01-operator-verification-suite.md)
-- [L08.2 全链路度量、取证与 O0/O2 回归](chapters/08-verification-and-porting/02-metrics-evidence-and-regression.md)
-- [L08.3 移植 Vortex SDK 真实 HIP 程序与交付支持矩阵](chapters/08-verification-and-porting/03-porting-sdk-and-release.md)
+- [L08.1 LLVM/Clang 编译器排错实战：print-changed、opt-bisect、MIR 截断与 llvm-reduce](chapters/08-debugging-and-profiling/01-llvm-ir-mir-debugging.md)
+- [L08.2 Vortex SimX Debug Trace 与反汇编联动排错：IPDOM 失衡、屏障死锁与栈溢出](chapters/08-debugging-and-profiling/02-simx-trace-and-disasm.md)
+- [L08.3 Vortex MPM 性能剖析与后端优化：IPC、分歧率、寄存器溢出与 LMEM 布局](chapters/08-debugging-and-profiling/03-perf-profiling-and-opt.md)
+
+### [第 9 章 全阶梯算子验证、CI 回归门禁与真实 HIP 应用移植](chapters/09-verification-and-porting/README.md)（L09）
+
+- [L09.1 全阶梯算子压测套件：七组编译器 Bug 探针源码与正负例验收](chapters/09-verification-and-porting/01-operator-verification-suite.md)
+- [L09.2 全链路度量、取证与 CI 自动化回归门禁](chapters/09-verification-and-porting/02-metrics-evidence-and-regression.md)
+- [L09.3 移植真实 HIP 应用（Gap 扫描 → 最小复现 → 数值对拍）与交付清单](chapters/09-verification-and-porting/03-porting-sdk-and-release.md)
 
 ## 序章 原生编译链会接通哪些层
 
 ```mermaid
 flowchart TD
     Source["vecadd.hip"] --> Driver["Clang 23 Driver (-mcpu=vortex / --offload-arch=vortex)"]
-    Driver --> Device["RV64 RISCV Target (+xvortex): KEntry + SIMT + LMEM"]
+    Driver --> Device["RV64 RISCV Target (+xvortex): KEntry + SIMT + LMEM + Warp"]
     Device --> Vxbin["link64.ld + vx_start.S + vxbin.py (VXSYMTAB)"]
     Vxbin --> Host["x86_64 Host (-fcuda-include-gpubinary -> .hip_fatbin)"]
     Driver --> Host
     Host --> App["独立 x86_64 可执行文件 (链接 libhipvortex)"]
-    App --> SimX["libhipvortex -> vortex2.h -> SimX"]
+    App --> SimX["libhipvortex -> vortex2.h -> SimX (Trace + MPM)"]
 ```
 
 ## 卡住时先检查哪个产物
@@ -121,14 +129,17 @@ flowchart TD
 | 汇编器不认 `vx_*` 或关 feature 仍能编 | `DecoderNamespace` 与 `HasVendorXVortex` | [L02.2](chapters/02-riscv-target-and-mc/02-mc-custom-isa.md) |
 | `kernels: []` 或参数偏移错 | `llvm.used`、`RISCVVortexKEntryPass` 与 `VXSYMTAB` | [L03.2](chapters/03-kernel-abi-and-image/02-kentry-wrapper-and-abi.md) |
 | 共享 IPDOM 嵌套崩溃或 `IPDOM stack is empty` | `DominatorTree` 深度逆序 `vx_join` | [L04.3](chapters/04-simt-ir-and-cfg/03-divergence-pass.md) |
-| `vx_split` 与 `beq` 间插了指令或 `$tok == $cond` | `@earlyclobber` 与 `PseudoVXSplitBeq` 展开 | [L05.1](chapters/05-simt-isel-and-mir/01-pseudo-split-branch.md) |
+| `vx_split` 与 `beq` 间插了指令或 `$tok == $cond` | `@earlyclobber` 与 `Post-RA` 捆绑 Pass | [L05.1](chapters/05-simt-isel-and-mir/01-pseudo-split-branch.md) / [L05.2](chapters/05-simt-isel-and-mir/02-token-ra-and-device-calls.md) |
 | `-O2` 浮点 `select` 产生裸分支或 `-O0` 与 `-O2` 不同 | `lowerSELECT` Zicond 路径与 `VerifySIMTPass` | [L05.3](chapters/05-simt-isel-and-mir/03-machine-branch-and-zicond.md) |
 | reduction 跨 warp 错或 O2 下读被提前 | `addrspace(3)` LMEM 与 `vx_bar (0xCD0/0xCD2)` | [L06.2](chapters/06-memory-and-sync/02-barrier-and-memory-order.md) |
+| `__any(2)` 错判、`memset`/`expf` 未定义或 `sqrtf` 走库调用 | `pred != 0`、`-disable-loop-idiom-all`、`-fno-math-errno` | [L06.4](chapters/06-memory-and-sync/04-warp-primitives-and-math.md) |
 | `clang++ -mcpu=vortex` 仍落入 `amdgcn` | `Driver.cpp` 三处插入点与 `VortexHIPToolChain` | [L07.1](chapters/07-driver-and-runtime/01-clang-driver-and-offload.md) |
+| `-O0` 对 `-O2` 错、Pass 崩溃或 SimX 超时卡死 | `-opt-bisect-limit`、MIR 截断与 `trace_correlate.py` | [L08.1](chapters/08-debugging-and-profiling/01-llvm-ir-mir-debugging.md) / [L08.2](chapters/08-debugging-and-profiling/02-simx-trace-and-disasm.md) |
+| 算子跑通但 IPC 低或分歧/stall 偏高 | `VORTEX_PROFILING=1` MPM 报告与 5 项优化 | [L08.3](chapters/08-debugging-and-profiling/03-perf-profiling-and-opt.md) |
 
 ## 附录
 
 - [构建准备](build.md)：LLVM 23 与 Vortex SDK/SimX 的构建、环境基线。
-- [主题首页](README.md)：九章一览与已核对的事实。
+- [主题首页](README.md)：十章一览与已核对的事实。
 
 [返回主题首页](README.md)

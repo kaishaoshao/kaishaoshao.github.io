@@ -62,8 +62,24 @@ Vortex 官方仓库（`/home/kaikai/vortex-word/vortex`）已有参考 HIP 示�
 | 3 | 边界与任意控制流 | stencil / 五控制流集 | `ValueUniformity`、`StructurizeCFG`、IPDOM `vx_split`/`vx_join`、`PseudoVXSplitBeq` | N=37 混合 lane 尾部哨兵不变，O0/O2 一致 |
 | 4 | 块内协作 | `reduction` | `addrspace(3)` → LMEM、`vx_bar` 三层语义 | 跨 warp 一致，O2 不重排 |
 | 5 | 数据复用 | `tiled SGEMM` | LMEM 容量计算、多轮双屏障、边缘 tile | 完整/边缘 tile 均在容差内正确 |
-| 6 | 竞争与依赖 | `histogram` / `scan` | A 扩展 `amoadd.w`、内存序、两级扫描 | 100 轮竞争守恒、非整块 scan 正确 |
-| 7 | 系统集成 | 多 kernel 流水线 + SDK 移植 | `--offload-arch=vortex` / `-mcpu=vortex` Driver、自动 wrapper、原生 `libhipvortex` | 空目录独立 `./vecadd` 打印 `PASS` 退出 0 |
+| 6 | 竞争、Warp 与数学库 | `histogram` / `scan` / `vote` / `shfl` | A 扩展 `amoadd.w`、内存序、`VX_VOTE`/`VX_SHFL`、裸机 `libm` | 100 轮竞争守恒、非整块 scan / vote / shfl 正确 |
+| 7 | 系统集成与调试剖析 | 多 kernel 流水线 + Trace/MPM + 移植 | Driver 路由、自动 wrapper、原生 `libhipvortex`、SimX trace 与 MPM 剖析 | 空目录独立 `./vecadd` 打印 `PASS` 退出 0 |
+
+### 全书源码改动总览（按子系统映射）
+
+为了避免“边改边迷路”，下面把整本教程（第 1～9 章）会触及的所有源码位置集中在一张总图里：
+
+| 章节 | 修改 / 新增的核心文件 | 解决的问题 |
+|---|---|---|
+| Ch01 | `examples/include/hip/hip_runtime.h`、`vortex_hip_device_runtime.h` | 双端头文件隔离、Sema / Fatbin / Device IR 观测 |
+| Ch02 | `RISCVFeatures.td`、`RISCVProcessors.td`、`RISCVInstrInfoXVortex.td`、`RISCVDisassembler.cpp`、`IntrinsicsRISCVXVortex.td`、`BuiltinsRISCV.td`、`clang/.../Targets/RISCV.cpp` | `-mcpu=vortex`、`+xvortex`、`vortex-hip-kernel`、MC 编解码与 ISel |
+| Ch03 | `RISCVVortexKEntryPass.cpp`、`RISCV.h`、`RISCVTargetMachine.cpp`、`CMakeLists.txt` | 自动 `__vx_kentry_*` 参数解包包装与 `.vortex_kargs` 描述符 |
+| Ch04 | `RISCVTargetTransformInfo.h/.cpp`、`RISCVVortexDivergencePass.cpp` | CTA CSR、`ValueUniformity`、`StructurizeCFG` 与 IR 级 `vx_split`/`vx_join` |
+| Ch05 | `RISCVInstrInfoXVortex.td`、`RISCVVortexSIMTBundlePass.cpp`、`RISCVExpandPseudoInsts.cpp`、`RISCVISelLowering.cpp`、`RISCVVortexVerifySIMTPass.cpp` | `PC+4` 绑定、`Post-RA` 捆绑、`Zicond` 防机器分支与发射前强校验 |
+| Ch06 | `RISCVVortexLowerSharedMemPass.cpp`、`RISCVInstrInfoXVortex.td`、`IntrinsicsRISCVXVortex.td` | `addrspace(3)` LMEM、`vx_bar`、A 扩展原子、Warp `vote`/`shfl` 与裸机 `libm` |
+| Ch07 | `clang/lib/Driver/Driver.cpp`、`ToolChains/HIPUtility.cpp`、`examples/l07/` (`libhipvortex`) | `--offload-arch=vortex` / `-mcpu=vortex` 单命令编译与原生运行时 |
+| Ch08 | `examples/l08/debug_pipeline.sh`、`trace_correlate.py` | LLVM IR/MIR 截断排错、SimX trace 反汇编联动、MPM 性能剖析与优化 |
+| Ch09 | `examples/l09/*.hip`、`run_suite.py` | 全阶梯 6 组算子探针回归、CI 门禁与真实 HIP 应用移植 |
 
 ## 四、“支持一条指令”的四层判据与统一矩阵口径
 

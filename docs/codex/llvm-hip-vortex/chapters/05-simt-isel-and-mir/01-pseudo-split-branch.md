@@ -137,6 +137,22 @@ bb.0.entry:
   beq      a2, zero, .Lelse # PC + 4 (4B，物理紧邻！)
 ```
 
+### 本节完整补丁清单与 MIR 单步验证命令
+
+| 序号 | 文件路径 | 修改要点 |
+|---|---|---|
+| 1 | `llvm/lib/Target/RISCV/RISCVInstrInfoXVortex.td` | 定义 `PseudoVXSplitBeq` / `PseudoVXSplitBne`（含 `@earlyclobber $tok`） |
+| 2 | `llvm/lib/Target/RISCV/RISCVVortexFuseSplitBranchPass.cpp` | 新建：Pre-RA 将 `VX_SPLIT` + `BEQ/BNE` 融合为伪指令 |
+| 3 | `llvm/lib/Target/RISCV/CMakeLists.txt`、`RISCV.h`、`RISCVTargetMachine.cpp` | 注册并在 `addPreRegAlloc()` 挂载融合 Pass |
+| 4 | `llvm/lib/Target/RISCV/RISCVExpandPseudoInsts.cpp` | 在 `expandMI` 中把伪指令原子展开为紧邻 `VX_SPLIT` + `BEQ/BNE` |
+
+用 `-run-pass` 单独验证展开前后 MIR（配套夹具见 [`examples/l05/split-bundle.mir`](../../examples/l05/split-bundle.mir)）：
+
+```bash
+llc -mtriple=riscv64 -mcpu=vortex -run-pass=riscv-expand-pseudo \
+  -verify-machineinstrs examples/l05/split-bundle.mir -o -
+```
+
 ## 常见反例
 
 | 反例 | 为什么致命 |

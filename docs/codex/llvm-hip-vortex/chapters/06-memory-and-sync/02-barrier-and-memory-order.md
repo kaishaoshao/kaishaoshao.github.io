@@ -75,9 +75,20 @@ define i32 @no_reorder_across_bar(ptr %lmem, i32 %val) "vortex-hip-kernel" {
 }
 ```
 
-## 四、Shared 可见性 vs Global 可见性
+## 四、Shared 可见性、Global 可见性与 `__threadfence*()` 映射
 
-在 SimX 上验证完 shared 互写互读后，把同一段测试缓冲换成 global memory 再测一次：如果硬件 `vx_bar` 仅同步 warp 执行流而 dcache 写缓冲仍需显式排空，则在 `__syncthreads()` 的 `vx_bar` 之前加一条标准 RISC-V `fence rw, rw`（IR `fence seq_cst`），确保块内对 shared 和 global 的写入都对屏障后的其他 warp 可见。
+| HIP 同步原语 | 推荐 LLVM IR 映射 | 最终 RV64 汇编 | 作用范围 |
+|---|---|---|---|
+| `__syncthreads()` | `fence seq_cst`（若测出 dcache 需排空）+ `vx_bar(0xCD0, 0xCD2)` | `(fence rw, rw); csrr; csrr; vx_bar` | 块内全部 warp 执行汇合 + 访存可见 |
+| `__threadfence_block()` | `fence acq_rel`（或 `fence rw, rw`） | `fence rw, rw` | 仅内存可见性，**不阻塞**其他 warp |
+| `__threadfence()` | `fence seq_cst` | `fence rw, rw` | 跨 core / 全局内存可见性（不阻塞执行） |
+
+在 SimX 上验证完 shared 互写互读后，把同一段测试缓冲换成 global memory 再测一次：如果硬件 `vx_bar` 仅同步 warp 执行流而 dcache 写缓冲仍需显式排空，则在 `__syncthreads()` 的 `vx_bar` 之前保留 `fence rw, rw`，确保块内对 shared 和 global 的写入都对屏障后的其他 warp 可见。配套回归模板见 [`examples/l06/barrier-order.ll`](../../examples/l06/barrier-order.ll)：
+
+```bash
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/CodeGen/RISCV/xvortex-barrier-order.ll
+```
 
 ## 常见反例
 

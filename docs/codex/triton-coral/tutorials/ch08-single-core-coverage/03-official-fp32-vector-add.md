@@ -4,6 +4,8 @@
 
 `S9-03` 的工作负载练习，G5 后可开展。沿用第 3 章的一维 block、mask 和逻辑 Grid，将上游 `python/tutorials/01-vector-add.py` 的原 kernel 降到 LLVM，再生成 RV32 ELF。这里用 **同一个 Coral 计算核的标量 FP32 流水线** 建立数值基线，第 6 章的 RVV 路径可复用相同输入和断言。
 
+> **架构位置说明**：本节直接在第 2 章的 `TritonCoralToLLVM.cpp` 上挂载定向匹配器 [Fp32VectorAdd.cpp](../../examples/ch08/Fp32VectorAdd.cpp)，属于**最小垂直切片**，目的是在不等待第 5 章完整 TTS/Linalg 和第 6 章 RVV 自动向量化合入主线前，先验证官方 FP32 源码、RV32F 裸机启动（`mstatus.FS` / `fcsr`）及精确原地语义。正式后端收敛后，FP32 逐元素算子应统一由第 5–6 章的通用结构化与向量化主线承接，不再保留单算子定向特判。
+
 | 修改文件 | 操作 |
 | --- | --- |
 | `third_party/coral/lib/TritonCoralToLLVM/Fp32VectorAdd.cpp` | 新建，复制[完整 C++ 源码](../../examples/ch08/Fp32VectorAdd.cpp)。按 SSA 分析有限的加法图，再生成带 guard 的 LLVM 循环。 |
@@ -44,10 +46,10 @@ __asm__ volatile("fence rw,rw" ::: "memory");
 接好 C++ 后从 Triton 根目录构建。脚本从正式 `triton.compile()` 取 LLVM IR，独立链接裸机 ELF 和 QEMU ELF。正式版再按 [2.5](../ch02-scalar-single-core/05-static-elf.md) 把启动、入口和链接资源交给 `make_elf()`。
 
 ```bash
-cd /home/kaikai/work/coral/triton-coral
+cd "${CORAL_WORKSPACE:-$HOME/work/coral}/triton-coral"
 ./scripts/build-coral.sh
 
-guide=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples
+guide="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}"
 .venv/bin/python -B "$guide/ch08/upstream_vector.py" --repo "$PWD" \
   --sdk ../coralnpu-compiler/out/llvm-zvt/install --out /tmp/coral-fp32
 ```

@@ -168,7 +168,7 @@ def validate_plan(folder=HERE.parent, *, workbook=False):
         abi = data["abi_contract"][str(version)]
         if (abi["bindings"], abi["scalars"]) != CAPACITY[version] or abi["size"] != FRAME_SIZE[version]:
             raise ValueError("ABI codec/document capacity differs")
-    for name in ("plan.md", "tutorial.md", "README.md", "目录.md"):
+    for name in ("plan.md", "tutorial.md", "README.md"):
         check_links(folder / name)
     for lesson in (folder / "tutorials").rglob("*.md"):
         check_links(lesson)

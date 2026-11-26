@@ -4,7 +4,7 @@
 - **功能目标**：建立可解释的单缓冲性能基线。
 - **支持语法**：`性能剖析与分项耗时模型`
 - **涉及方言**：耗时基线评估
-- **阶段标记**：`S9-01`（所属章节：第 11 章：多核分层与执行优化）
+- **任务标记**：`S9-01`（历史保留任务 ID，归属阶段 `S10`：第 11 章 多核分层与执行优化）
 - **实现注意**：模型周期和宿主耗时分开。预热策略、配置和输入应可复现。
 
 ## 2. 核心代码实现
@@ -26,7 +26,8 @@ static inline CoralCounterSample coral_counter_sample(void) {
 用已构建的控制固件与仿真器运行一个算子。在 Zvt/存储分支切换镜像时先确认固件与仿真器配置兼容。
 
 ```bash
-cd /home/compiler-1/work/coral/coralnpu
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+cd "$workspace/coralnpu"
 python3 experiments/multicore/tools/ncoral.py op list
 python3 experiments/multicore/tools/ncoral.py op run gemm --rows 7
 ```

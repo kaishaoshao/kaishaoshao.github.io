@@ -45,7 +45,7 @@ PASS: core0 copied -37
 上一节只跑一次拷贝。现在再加入两个加法特化、回绕、换镜像和坏 ABI。 [check_device.py](../../examples/ch02/check_device.py) 还会逐行对照保护字、参数帧和镜像哈希。
 
 ```bash
-.venv/bin/python /home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples/ch02/check.py report
+.venv/bin/python "${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}/ch02/check.py" report
 ```
 
 回归会分别用 O2 和 O0 生成 ELF 并执行。最后打印 `PASS ch02 report`，产物目录里的 `O2/summary.json` 和 `O0/summary.json` 各有五个用例。遇到错误时，先打开对应 `runs/` 下的 `readback.json`。

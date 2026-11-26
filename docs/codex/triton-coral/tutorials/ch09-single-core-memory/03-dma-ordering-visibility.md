@@ -78,7 +78,7 @@ uint32_t run_plan(const PlanTask *tasks, unsigned count, uint32_t entry,
 复查 [9.1 节](01-region-resource-model.md) 的 `storage --build --test`。旧 SRAM 路线可在相应仿真器与固件已构建时用以下入口跑队列、DMA 与 Zvt 回归。
 
 ```bash
-cd /home/compiler-1/work/coral/coralnpu
+cd "${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu"
 python3 experiments/multicore/tools/ncoral.py pipeline --zvt --test --jobs 2
 ```
 

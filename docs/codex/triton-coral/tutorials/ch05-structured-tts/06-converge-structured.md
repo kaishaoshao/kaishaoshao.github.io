@@ -137,8 +137,8 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 从教程仓库根目录执行。使用同一 Triton venv 和锁定 SDK，数值测试在 x86-64 Linux/WSL 运行。
 
 ```bash
-cd /home/kaikai/private/kaishaoshao.github.io
-workspace=/home/kaikai/work/coral
+cd "${CORAL_DOCS:-$PWD}"
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
 py="$workspace/triton-coral/.venv/bin/python"
 sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 examples="$PWD/docs/codex/triton-coral/examples"

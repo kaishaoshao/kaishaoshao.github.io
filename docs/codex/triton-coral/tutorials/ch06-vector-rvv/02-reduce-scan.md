@@ -56,7 +56,13 @@ static void scan(const uint32_t *x, uint32_t *y, uint32_t n) {
 }
 ```
 
-其中 `vl` 是当前真实取数长度。归约取 lane 0 作为下一个分段的初值，scan 则取最后一个有效 lane 作为 carry。下一节的 runner 用两个 VLEN 跑同一份 ELF。
+其中 `vl` 是当前真实取数长度。归约取 lane 0 作为下一个分段的初值，scan 则取最后一个有效 lane 作为 carry。需要说明三点参考原型边界：
+
+1. `collectives.c` 是直接用 Clang 交叉编译的独立 C/RVV 参考实现，用于核对不同 VLEN 下的指令与数值，并非由 `tt.reduce`/`tt.scan` 正式降级生成。
+2. 本例覆盖连续无空洞区间（调用前要求 `n >= 1` 的 argmax 输入非空）；带空洞的逐 lane 掩码归约须按 [6.1 节](01-vlen-vectorization.md) 在 Vector/RVV lowering 中保留 `v0` 掩码与 `other` 语义。
+3. `collectives.c` 中 `argmax` 的第二遍最左匹配为了直观写成了标量循环（`while (i < n && x[i] != maximum) ++i;`）；正式 RVV lowering 可进一步替换为 `vmseq.vx` 配合 `vfirst.m`。
+
+下一节的 runner 用两个 VLEN 跑同一份 ELF。
 
 ## 3. 验证
 

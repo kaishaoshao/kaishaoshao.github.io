@@ -10,7 +10,7 @@
 
 ## 2. 先定位完整代码与测试
 
-本章的 IR、lowering 与测试在 [examples/ch05](../../examples/ch05/) 中，可以按 [5.6 的完整命令](06-converge-structured.md#4-运行完整参考测试) 验证。先用 [check_native.py](../../examples/ch05/check_native.py) 核对移植源码与 TableGen；数值实验可以先独立运行。5.2 用真实 TTIR 验证矩形地址模式，5.6 用锁定 SDK 验证 TTS TableGen 和 C++ 源码。
+本章的 IR、lowering 与测试在 [examples/ch05/run.py](../../examples/ch05/run.py) 中，可以按 [5.6 的完整命令](06-converge-structured.md#4-运行完整参考测试) 验证。先用 [check_native.py](../../examples/ch05/check_native.py) 核对移植源码与 TableGen；数值实验可以先独立运行。5.2 用真实 TTIR 验证矩形地址模式，5.6 用锁定 SDK 验证 TTS TableGen 和 C++ 源码。
 
 ## 3. 固定并注册最小方言
 

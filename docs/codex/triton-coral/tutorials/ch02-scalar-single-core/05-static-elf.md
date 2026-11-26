@@ -6,7 +6,7 @@
 
 ## 2. 添加 `third_party/coral/backend/runtime/link.ld`
 
-沿用 Coral 核的局部地址。前 `256 B` DTCM 给 ABI 帧，`0x17000–0x18000` 留给栈。文本预取填充算入 ITCM 容量，填充值按字节顺序生成小端 RV32 NOP。保留 `.riscv.attributes`，便于检查目标 ISA。 [现有设备链接脚本](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/link.ld)
+沿用 Coral 核的局部地址。前 `256 B` DTCM 给 ABI 帧，`0x17000–0x18000` 留给栈。文本预取填充算入 ITCM 容量。RV32 `nop`（`addi x0, x0, 0`）的小端机器码为 `0x00000013`（字节序 `13 00 00 00`）；因 LLD/GNU ld 按大端字节序解释 `FILL(...)` 字面量，脚本中写作 `FILL(0x13000000)`。`ALIGN(256)` 仅对齐到 256 字节边界（已对齐时不追加；若具体 RTL 要求末条指令后强制留出 256B 安全垫，可在 `ALIGN(256)` 前加 `. += 256;`）。保留 `.riscv.attributes`，便于检查目标 ISA。 [现有设备链接脚本](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/link.ld)
 
 ```ld
 OUTPUT_ARCH(riscv)

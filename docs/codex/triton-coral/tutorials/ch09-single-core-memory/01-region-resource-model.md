@@ -50,8 +50,9 @@ class Span:
 使用固定 SDK 构建并运行现有模型。下列命令复跑该仓库的功能验证。
 
 ```bash
-cd /home/compiler-1/work/coral/coralnpu
-sdk=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/install
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+cd "$workspace/coralnpu"
+sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 export PATH="$sdk/bin:$PATH"
 python3 experiments/multicore/tools/ncoral.py storage --build --test \
   --clang "$sdk/bin/clang" --lld "$sdk/bin/ld.lld" --jobs 12

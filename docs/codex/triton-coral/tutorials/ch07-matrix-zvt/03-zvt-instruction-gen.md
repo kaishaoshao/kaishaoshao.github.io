@@ -36,11 +36,12 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
 ## 4. 测试与验证代码
 
 [本章的 run.py](../../examples/ch07/run.py) 从固定芯片提交提取已有微内核，在本次临时目录编译成 `coral_zvt_tile_entry`。新写的 [v3 矩阵 wrapper](../../examples/ch07/matmul.c) 通过这份叶函数生成真实 `matmul-zvt.elf`，同时验证链接、Zvt 操作码和静态栈预算。执行命令见 [7.4](04-single-core-matrix.md#3-运行参考代码与设备验收)。
-在 compiler-1 已有 Zvt 固件中查指令，并以现有仿真入口验证设备执行。
+在本地 `coralnpu` 仓库已有 Zvt 固件中查指令，并以现有仿真入口验证设备执行。
 
 ```bash
-cd /home/compiler-1/work/coral/coralnpu
-sdk=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/install
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+cd "$workspace/coralnpu"
+sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 "$sdk/bin/llvm-objdump" -d experiments/multicore/tools/die/logs/firmware/zvt.elf \
   | grep -E 'msetmtype|vtmms\.tvv|vtmv\.v\.t'
 python3 experiments/multicore/tools/ncoral.py pipeline --zvt --test --jobs 2

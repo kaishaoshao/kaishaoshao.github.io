@@ -308,7 +308,7 @@ void control_main(void) {
 ### 第一步：给这次拷贝生成镜像和参数帧
 
 ```bash
-PYTHONPATH=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples \
+PYTHONPATH="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}" \
   .venv/bin/python third_party/coral/tools/build_scalar_boot.py \
   S1.copy /tmp/coral-ch02 /tmp/coral-ch02/copy-run
 cat /tmp/coral-ch02/copy-run/jobs.json

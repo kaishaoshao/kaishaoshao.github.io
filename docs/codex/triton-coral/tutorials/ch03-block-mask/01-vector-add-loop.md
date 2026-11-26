@@ -53,7 +53,7 @@ static Value elementAddress(OpBuilder &builder, Location loc, Value base, Value 
 2. 三个 `tt.addptr` 的索引来自同一个 `splat(pid * BLOCK) + make_range(0, BLOCK)`。每个基址从对应 `tt.splat` 拿出标量指针。比较必须是同一个索引对运行时 `N` 做有符号小于。
 3. 在循环体用 `lane` 生成 `idx` 和谓词，在 `scf.if` 内依次调用 `elementAddress()`、生成两次 load、一次加法和一次 store。`scf.if` 构造方式见 [3.2](02-mask-guard.md#3-把-mask-变成构造器代码)。生成后从 store 反向清理已匹配且无用户的 TTIR 操作。标量的 `pid * BLOCK` 和隐藏参数仍由标量转换处理。
 
-以上 helper 负责生成循环和地址。匹配、清理及 pass 接入是本节练习，单独复制 helper 不会让 `triton.compile()` 接受 block kernel。
+以上 helper 负责生成循环和地址。匹配、清理及 pass 接入是本节练习，单独复制 helper 不会让 `triton.compile()` 接受 block kernel。若想先完整跑通一维 block 与 JIT 链路，可在第 4 章运行独立参考编译器 [examples/ch04/lower.py](../../examples/ch04/lower.py) 对照产物；正式后端会在第 5 章把一维与二维访存统一收敛到 TTS/Linalg 结构化主线。
 
 下面把 `BLOCK=16` 的 `vector_add` 手工翻译成中间 IR，保存为 `"$s2/vector-add.mlir"`。这是编译器要生成的参考形状，可独立验证 lowering 和链接。实际 pass 从 op 的数据流提取基址、mask 和算术，按支持范围匹配，避免依赖 kernel 名字或 TTIR 的打印文本。
 

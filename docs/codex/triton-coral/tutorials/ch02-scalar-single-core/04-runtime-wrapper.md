@@ -9,7 +9,7 @@
 从 Triton 仓库根目录执行。ABI 头文件采用 [1.2](../ch01-skeleton/02-abi-contract.md) 已核过的芯片端定义。把它放到 backend 下让后续 AOT 编译自包含。
 
 ```bash
-cd /home/kaikai/work/coral/triton-coral
+cd "${CORAL_WORKSPACE:-$HOME/work/coral}/triton-coral"
 mkdir -p third_party/coral/backend/runtime
 cp ../coralnpu/experiments/multicore/device/task_abi.h third_party/coral/backend/runtime/
 ```

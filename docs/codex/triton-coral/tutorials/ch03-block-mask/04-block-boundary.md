@@ -79,7 +79,7 @@ python3 /tmp/coral-ch03-alias.py
 在正式 C++ block 转换接好前，可以用同一组标准 Triton kernel 先验证 core0 AOT 的数值和 ABI。从教程仓库根目录执行下列命令，使用 [参考 compiler](../../examples/ch04/compiler.py) 读取真正的 TTIR、生成 RV32 ELF 并在 QEMU 回读。`--s2-aot` 运行的是 `triton.compile(ASTSource(...))` 路径。
 
 ```bash
-workspace=/home/kaikai/work/coral
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
 "$workspace/triton-coral/.venv/bin/python" -B docs/codex/triton-coral/examples/ch04/run.py \
   --sdk "$workspace/coralnpu-compiler/out/llvm-zvt/install" --out /tmp/coral-ch03-aot --s2-aot
 ```

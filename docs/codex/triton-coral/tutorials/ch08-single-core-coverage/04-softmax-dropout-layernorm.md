@@ -32,8 +32,8 @@ y[i] = random > p ? x[i] / (1.0f - p) : 0.0f;
 从教程仓库根目录执行。 [完整构建与测试代码](../../examples/ch08/check_workload_leaves.py)
 
 ```bash
-cd /home/kaikai/private/kaishaoshao.github.io
-sdk=/home/kaikai/work/coral/coralnpu-compiler/out/llvm-zvt/install
+cd "${CORAL_DOCS:-$PWD}"
+sdk="${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install"
 python3 -B docs/codex/triton-coral/examples/ch08/check_workload_leaves.py \
   --sdk "$sdk" --out /tmp/coral-workload-leaves
 ```

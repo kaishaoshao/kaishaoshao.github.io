@@ -10,13 +10,14 @@
 
 ## 第一次运行
 
-在 Linux 上进入文档仓库顶层。以下路径已在 `compiler-1` 核对，其他环境修改对应变量即可。
+在 Linux 上进入文档仓库顶层，按本机目录设置 `CORAL_WORKSPACE`（默认 `$HOME/work/coral`）与相关路径变量。
 
 ```bash
 export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
-export CORAL_REPO=/home/compiler-1/work/coral/triton-coral
+export CORAL_WORKSPACE="${CORAL_WORKSPACE:-$HOME/work/coral}"
+export CORAL_REPO="$CORAL_WORKSPACE/triton-coral"
 export CORAL_PYTHON="$CORAL_REPO/.venv/bin/python"
-export CORAL_LLVM_BUILD=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build
+export CORAL_LLVM_BUILD="$CORAL_WORKSPACE/coralnpu-compiler/out/llvm-zvt/build"
 export CORAL_TRITON_OPT="$CORAL_REPO/build/install/bin/triton-opt"
 export CORAL_FILECHECK="$CORAL_LLVM_BUILD/bin/FileCheck"
 export CORAL_TEST_OUT="$(mktemp -d /tmp/coral-tutorial-XXXXXX)"
@@ -681,7 +682,7 @@ S9 的 `atomic_add` 正例先测一个 program 的旧值和更新值。G9 还要
 
 #### 固定基线的源码位置
 
-核查日期为 2026-11-18。以下源码位置均相对 compiler-1 的 /home/compiler-1/work/coral 对应仓库，配合提交哈希定位。
+核查日期为 2026-11-18。以下源码位置均相对 `$CORAL_WORKSPACE` 下对应仓库，配合提交哈希定位。
 
 | 核查项 | 仓库 | 分支 | 提交 | 源码位置 | 结论与边界 |
 | --- | --- | --- | --- | --- | --- |

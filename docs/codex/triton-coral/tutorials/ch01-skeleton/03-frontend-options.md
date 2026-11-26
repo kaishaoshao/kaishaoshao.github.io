@@ -58,12 +58,12 @@ triton.compile(ASTSource(...), target=...)
 
 ## 4. 跑测试并读产物
 
-这一步只涉及 Python，使用已有的 `libtriton.so`。命令默认在 WSL 运行。在 compiler-1 跑时，先在同一 shell 设置 `CORAL_DOCS=/home/compiler-1/learn/kaishaoshao.github.io`。
+这一步只涉及 Python，使用已有的 `libtriton.so`。在文档仓库顶层目录执行（或先设置 `CORAL_DOCS` 指向文档仓库根目录、`CORAL_WORKSPACE` 指向代码工作区）。
 
 ```bash
 set -e
 workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
-docs="${CORAL_DOCS:-/home/kaikai/private/kaishaoshao.github.io}"
+docs="${CORAL_DOCS:-$PWD}"
 cd "$workspace/triton-coral"
 export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
 export PYTHONDONTWRITEBYTECODE=1 TRITON_STORE_BINARY_ONLY=0

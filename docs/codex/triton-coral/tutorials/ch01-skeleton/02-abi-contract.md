@@ -83,12 +83,12 @@ v2 使用固定长度数组，帧里没有 binding/scalar 计数字段。槽位�
 
 ## 4. 测试与验证代码
 
-从当前 WSL 运行下面这一段。若在 compiler-1 跑，在同一 shell 中先设 `CORAL_DOCS=/home/compiler-1/learn/kaishaoshao.github.io`，再执行下面的命令。
+在文档仓库顶层目录执行下面这一段（或先设置 `CORAL_DOCS` 指向文档仓库根目录、`CORAL_WORKSPACE` 指向代码工作区）。
 
 ```bash
 set -euo pipefail
 workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
-docs="${CORAL_DOCS:-/home/kaikai/private/kaishaoshao.github.io}"
+docs="${CORAL_DOCS:-$PWD}"
 sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 out=$(mktemp -d /tmp/coral-v2-frame-XXXXXX)
 cd "$workspace/coralnpu"

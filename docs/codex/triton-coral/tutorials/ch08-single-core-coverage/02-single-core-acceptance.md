@@ -86,8 +86,8 @@ Gluon 01–02 可作为未来显式 layout 的可移植入口，需先接 Gluon 
 从教程仓库根目录执行。脚本只加载原文件中的 kernel 和显式列出的 JIT helper；原始 kernel 的源码和行号保留。这样可以在 WSL 走编译前端，无需运行教程顶层的 Torch 分配、autotune 和 benchmark。
 
 ```bash
-cd /home/kaikai/private/kaishaoshao.github.io
-repo=/home/kaikai/work/coral/triton-coral
+cd "${CORAL_DOCS:-$PWD}"
+repo="${CORAL_WORKSPACE:-$HOME/work/coral}/triton-coral"
 py="$repo/.venv/bin/python"
 examples="$PWD/docs/codex/triton-coral/examples"
 "$py" -B "$examples/tutorial_gallery.py" --repo "$repo" \

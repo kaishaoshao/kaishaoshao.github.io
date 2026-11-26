@@ -47,13 +47,21 @@
     return mod
 ```
 
-`make_elf()` 用 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])` 生成当次入口。六个运行时 i32 默认需要 v3，显式 `abi_version=2` 的 AOT 要报 `NC_ABI_CAPACITY`。
+> **从第 3 章迁移注意**：[3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 曾在 `make_llir()` 写入 `metadata["v2_arg_kinds"]` 并调用 `emit_v2_entry()`。接入本节后，将签名采集前移到 `make_ttir()` 并统一改名为 `metadata["coral_arg_kinds"]`，同时在 `make_llir()` 中删除旧的 `v2_arg_kinds` 赋值、在 `make_elf()` 中改调 [4.2 节](02-buffer-lifecycle-v3-abi.md) 的 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])`，避免键名不一致触发 `KeyError`。
+
+六个运行时 i32 默认需要 v3，显式 `abi_version=2` 的 AOT 要报 `NC_ABI_CAPACITY`。
 
 这些默认字段也供锁定 Triton 的 `JITFunction._call_hook()` 读取。缺少 `num_ctas` 或 `extern_libs` 时，产物可能已经编译成功，缓存事件 hook 仍会因 `AttributeError` 中断。完整设置见 [参考编译器](../../examples/ch04/compiler.py)。
 
 ## 3. 在既有键上加入 Coral 代码身份
 
-保留 [2.5 的缓存身份](../ch02-scalar-single-core/05-static-elf.md) 和 `CoralOptions.hash()`。在 `CoralBackend.hash()` 中已有的 runtime 文件摘要之后加入以下代码。`Path(__file__).parent` 是 backend 目录。
+保留 [2.5 的缓存身份](../ch02-scalar-single-core/05-static-elf.md) 和 `CoralOptions.hash()`。先从仓库根目录将 LLVM 锁定文件同步到 backend 目录，避免运行时 `hash()` 报 `FileNotFoundError`：
+
+```bash
+cp cmake/llvm-info.json third_party/coral/backend/llvm-info.json
+```
+
+然后在 `CoralBackend.hash()` 中已有的 runtime 文件摘要之后加入以下代码。`Path(__file__).parent` 是 backend 目录。
 
 ```python
     backend_dir = Path(__file__).resolve().parent

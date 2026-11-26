@@ -1,0 +1,18 @@
+# 第 10 章：共享 SRAM 上的多核调度（coral_rt）（阶段 S6）
+
+在共享 SRAM 上将已验收的单核 kernel 扩展到 1/2/4 物理核，引入 `coral_rt` 控制方言、有界任务队列与核内参数隔离，验证多核保持 Triton program 语义。
+
+> **本章定位**：阶段号说明：保留 `S6` 阶段编号，置于单核全量语法（第 8 章）和单核 DMA（第 9 章）之后。本章基于固件队列与契约校验器展开，多核端到端执行依赖 G6 适配器。
+
+## 本章小节目录
+
+- [10.1 节：参数化核数及有效核掩码](01-core-mask.md) `[待工程落地]`：按 TargetSpec 参数化可用核数并校验 core_mask（1、3、15）。
+- [10.2 节：定义可验证的 coral_rt 启动与依赖计划](02-coral-rt-dialect.md) `[待工程落地]`：设计 `coral_rt.launch/wait/join` 控制计划与合法性 verifier。
+- [10.3 节：接通有界队列、核内隔离及回收](03-bounded-queue-isolation.md) `[待工程落地]`：对接控制核有界队列、generation token、核内参数隔离与 FIFO 回收。
+- [10.4 节：验证多核调度保持 Triton program 语义](04-multicore-semantics.md) `[待工程落地]`：对比 1/2/4 核与 core0 的三维 Grid 和矩阵结果，完成 G6 门禁验收。
+
+## 导航
+
+- 上一章：[第 9 章：单核多级存储与显式 DMA（coral_mem）](../ch09-single-core-memory/README.md)
+- 下一章：[第 11 章：多核分层与执行优化](../ch11-multicore-memory/README.md)
+- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)

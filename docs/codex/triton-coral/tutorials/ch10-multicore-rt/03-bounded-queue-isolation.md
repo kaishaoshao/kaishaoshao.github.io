@@ -24,10 +24,11 @@ typedef struct {
 每个任务最多两个前驱事件。描述符使用带 generation 的 token，旧 token 和仍被引用的事件有各自的错误返回。扫描就绪任务时检查 `cores_busy` 和 `dma_busy`，等待中的任务不会阻止可独立启动的后续任务，完成记录按 FIFO 回收。COPY 的资源掩码根据两端地址推导。前驱错误传播成 `NC_DEPENDENCY`。共享地址依赖由提交方声明。
 
 ## 4. 测试与验证代码
-在 compiler-1 独立跑同一份宿主队列测试。
+在本地 `coralnpu` 仓库独立运行宿主队列测试。
 
 ```bash
-cd /home/compiler-1/work/coral/coralnpu
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+cd "$workspace/coralnpu"
 d=experiments/multicore/die
 out=$(mktemp -d /tmp/coral-queue-XXXXXX)
 gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
@@ -37,4 +38,4 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
 "$out/queue-test"
 ```
 
-2026-11-20 复跑通过，覆盖依赖顺序、环形队列回绕、generation、资源互斥、重叠、失败传播、死锁和容量。四核队列与独立 DMA 的 RTL 用例见 [8.3 节](../ch09-single-core-memory/03-dma-ordering-visibility.md)。
+2026-11-20 复跑通过，覆盖依赖顺序、环形队列回绕、generation、资源互斥、重叠、失败传播、死锁和容量。四核队列与独立 DMA 的 RTL 用例见 [9.3 节](../ch09-single-core-memory/03-dma-ordering-visibility.md)。

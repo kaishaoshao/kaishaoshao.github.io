@@ -9,8 +9,8 @@
 从教程仓库根目录执行。要求当前 Triton venv、锁定的 LLVM SDK 和 `qemu-riscv32`。Ubuntu/WSL 可从 `qemu-user` 包获得该命令。已有 QEMU 路径时也可给脚本传 `--qemu /path/to/qemu-riscv32`。
 
 ```bash
-cd /home/kaikai/private/kaishaoshao.github.io
-workspace=/home/kaikai/work/coral
+cd "${CORAL_DOCS:-$PWD}"
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
 py="$workspace/triton-coral/.venv/bin/python"
 sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 examples="$PWD/docs/codex/triton-coral/examples"

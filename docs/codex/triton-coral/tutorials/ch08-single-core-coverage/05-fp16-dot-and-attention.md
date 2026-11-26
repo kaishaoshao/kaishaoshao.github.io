@@ -33,7 +33,7 @@ def coral_min_dot_size(lhs, rhs):
 仅修改 Python 后，从 Triton 根目录直接检查 Coral 前端，看到 `tt.dot`、FP16 输入和 FP32 累加以后再做 LLVM 降级。
 
 ```bash
-guide=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples
+guide="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}"
 TRITON_BACKENDS_IN_TREE=1 PYTHONPATH="$guide" .venv/bin/python -B - <<'PY'
 from dataclasses import replace
 from pathlib import Path

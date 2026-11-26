@@ -1,16 +1,37 @@
 # 11.1 节：验证多核分层执行与恢复
 
-`S7-05` 保留既有任务 ID，本课属于 `S10`。结合 [core0 多级存储](../ch09-single-core-memory/04-single-core-tiered.md) 与 [共享 SRAM 多核调度](../ch10-multicore-rt/04-multicore-semantics.md)，先验证四核分层正确性。
+## 1. 这节课做什么
+- **功能目标**：组合 [第 9 章 core0 多级存储](../ch09-single-core-memory/04-single-core-tiered.md) 与 [第 10 章共享 SRAM 多核调度](../ch10-multicore-rt/04-multicore-semantics.md)，先验证四核分层执行的数值正确性与 DMA 故障恢复。
+- **支持语法**：四核分层向量（`HBF → 3D DRAM → DTCM → 3D DRAM`）、四核分层矩阵与部分 DMA 故障注入恢复。
+- **任务标记**：`S7-05`（历史保留任务 ID，归属阶段 `S10`：第 11 章 多核分层与执行优化）。
+- **实现注意**：多核分层沿用单核 DMA 协议与多核隔离约定，明确每块 DTCM 副本的 `owner`、数据版本与唯一写入者；故障发生后必须先确认计算核与 DMA 通道完全停止，再回收资源并重新提交。
 
-- 用 `S7.tiers.mask15.jit` 核对 257 元素分层向量结果，对照 core0，检查每次搬运的 owner、版本与写回。
-- 用 `S8.dot.17x19x35.mask15.jit` 对照单核和共享 SRAM 的矩阵结果。按 M/N 唯一分派输出 tile，检查 padding 与逐核矩阵状态。
-- 用 `S10.dma-mid` 保留部分 DMA 失败、停止、旧句柄失效和重启的证据。先确认资源停止，再回收并重新提交。
+## 2. 组合验证要点与恢复契约
+
+本节对应的三个阶段用例定义在 [examples/stage_cases/s10_tiered.py](../../examples/stage_cases/s10_tiered.py)：
+
+| 用例 | 路径 / 核掩码 | 验证要点 |
+| --- | --- | --- |
+| `S7.tiers.mask15.jit` | `HBF → DRAM → DTCM → DRAM`，`core_mask=15` | 257 元素分层向量在四核执行（单缓冲基线），结果与 core0 单核分层完全一致，核对每次搬运的 `owner`、版本、尾块与保护字。 |
+| `S8.dot.17x19x35.mask15.jit` | `DRAM` 分层矩阵，`core_mask=15` | 复用单核 Zvt 矩阵 kernel，按 M/N 唯一分派输出 tile，核对尾块 padding、逐核 Zvt 指令状态及与单核结果一致性。 |
+| `S10.dma-mid` | `HBF → DRAM → DTCM → DRAM`，`after_bytes=16` | 在四核分层计划中注入部分 DMA 故障，返回 `NC_DMA_ERROR`；保留停止确认、旧句柄失效与新会话可重启恢复的证据。 |
+
+[trace_contract.py](../../examples/trace_contract.py) 同时约束：单通道 DMA 不得重入超订，同核上 DMA 与 kernel 不得重叠，所有传入核本地 DTCM 的输入均须有先行的生产者 DMA 事件。
+
+## 3. 测试与验证代码
+
+先在宿主上运行 DMA 依赖与失效句柄契约测试，并生成 S10 请求核对用例字段：
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S10 \
-  --case S7.tiers.mask15.jit --case S8.dot.17x19x35.mask15.jit \
-  --case S10.dma-mid \
-  --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/s10-correctness"
+"$CORAL_PYTHON" -B -m unittest discover -s "$CORAL_TUTORIAL"   -p test_suite.py -k "dma or replica" -v
+
+"$CORAL_PYTHON" -B "$CORAL_TUTORIAL/run_stage.py" --stage S10   --case S7.tiers.mask15.jit --case S8.dot.17x19x35.mask15.jit   --case S10.dma-mid --emit-only --output "$CORAL_TEST_OUT/s10-requests"
 ```
 
-通过后带着同一输入和目标设置进入 [11.2 性能基线](02-profiling-baseline.md)。
+接通四核分层设备适配器后，执行真实设备验收：
+
+```bash
+"$CORAL_PYTHON" -B "$CORAL_TUTORIAL/run_stage.py" --stage S10   --case S7.tiers.mask15.jit --case S8.dot.17x19x35.mask15.jit   --case S10.dma-mid --adapter "$CORAL_ADAPTER"   --output "$CORAL_TEST_OUT/s10-correctness"
+```
+
+通过后带着同一输入、配置和单缓冲结果进入 [11.2 性能基线](02-profiling-baseline.md)。

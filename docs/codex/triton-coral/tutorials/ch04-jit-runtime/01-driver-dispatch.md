@@ -13,14 +13,14 @@
 
 ## 2. 先运行完整参考源码
 
-[examples/ch04](../../examples/ch04/) 是从导入到执行都能运行的一套参考，按 [4.4 的命令](04-jit-acceptance.md#2-先跑可执行的参考测试) 直接启动。从参考看完整调用链，再按下文把逻辑移入正式 backend。
+[examples/ch04/run.py](../../examples/ch04/run.py) 是从导入到执行都能运行的一套独立参考原型，按 [4.4 的命令](04-jit-acceptance.md#2-先跑可执行的参考测试) 直接启动。注意其中 [lower.py](../../examples/ch04/lower.py) 是为了解耦 JIT 运行时调试而写的受限 Python `TTIR → C` 转译原型，仅用于参考验证；移入正式 backend 时，kernel 降级仍走第 2–3 章和第 5 章的 C++ MLIR 流水线，本节只迁入 driver、launcher、ABI 和缓存逻辑。
 
 | 文件 | 负责什么 |
 | --- | --- |
 | [driver.py](../../examples/ch04/driver.py) | 建立会话，验证真正的 ELF，按逻辑坐标生成每个 program 的 frame。 |
 | [runtime_abi.py](../../examples/ch04/runtime_abi.py) · [entry_codegen.py](../../examples/ch04/entry_codegen.py) | 地址与生命周期、宿主 slot、v2/v3 C wrapper 的参数还原。 |
 | [lower.py](../../examples/ch04/lower.py) · [compiler.py](../../examples/ch04/compiler.py) | 从真实 TTIR 的 SSA 逐 op 生成受限标量/一维 C，再经锁定 SDK 生成 LLVM IR 和 RV32 ELF。 |
-| [transport.py](../../examples/ch04/transport.py) · [device](../../examples/ch04/device/) | 复用同一份目标对象，以 QEMU/RV32 Linux 测 ABI 和数值。工程版在这里替换为 2.7/3.3 的硬件/RTL 传输。 |
+| [transport.py](../../examples/ch04/transport.py) · [device/task_abi.h](../../examples/ch04/device/task_abi.h) | 复用同一份目标对象，以 QEMU/RV32 Linux 测 ABI 和数值。工程版在这里替换为 2.7/3.3 的硬件/RTL 传输。 |
 | [run.py](../../examples/ch04/run.py) | 发起标准 JIT/AOT、捕获 frame 和 ELF 身份、逐步对照独立参考。 |
 
 ## 3. 在 driver.py 添加 loader 与 launcher

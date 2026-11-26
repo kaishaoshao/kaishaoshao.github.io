@@ -314,10 +314,10 @@ test "$(readlink -f "$link")" = "$PWD/third_party/coral/backend"
 
 LLVM 基础提交为 `6cce5bca3b901ec32e250fb43e88eb0fe511af93`。SDK 版本为 `24.0.0git`，启用 assertions，RTTI 关闭，目标包含 X86、RISCV、NVPTX、AMDGPU。锁文件为 Triton 仓库的 `cmake/llvm-info.json`，初次配置见同仓库的 `docs/coral-llvm.md`。
 
-compiler-1 使用已配置的脚本。只有首次构建或修改 native/CMake 后需要重编。
+若工作区已有预配置的构建脚本，可按如下方式执行（只有首次构建或修改 native/CMake 后需要重编）：
 
 ```bash
-bash /home/compiler-1/work/coral/build-triton-llvm24-python.sh
+bash "${CORAL_WORKSPACE:-$HOME/work/coral}/build-triton-llvm24-python.sh"
 ```
 
 在 WSL 可复用已配置的 `build/coral-llvm24`。在仓库根目录执行 `mkdir -p scripts`，把以下完整脚本保存为 Triton 仓库的 `scripts/build-coral.sh`。从仓库根目录运行，脚本会增量构建扩展，并把新出的 `libtriton.so` 安装到同一源码树的 Python 包。首次配置沿用前面的锁定 SDK。
@@ -386,7 +386,7 @@ print('4. 生成的二进制 payload:', compiled.asm['elf'][:40])
 
 历史用例沿用名字 `add_kernel`，函数体实际拷贝一个 `fp32` 元素。`BLOCK=64` 是未使用的编译时参数。这次测试使用显式 target 的 AOT 编译入口。
 
-在当前 Triton checkout 根目录运行。临时缓存确保本次执行真正经过编译阶段。compiler-1 用 `/home/compiler-1/work/coral/triton-coral` 作为根目录，WSL 用 `/home/kaikai/work/coral/triton-coral`。
+在当前 `triton-coral` checkout 根目录（`${CORAL_WORKSPACE:-$HOME/work/coral}/triton-coral`）运行。临时缓存确保本次执行真正经过编译阶段。
 
 ```bash
 set -e

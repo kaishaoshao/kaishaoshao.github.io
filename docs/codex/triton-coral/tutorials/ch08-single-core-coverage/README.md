@@ -1,0 +1,19 @@
+# 第 8 章：补齐单核语法与累计验收（阶段 S9）
+
+按单核覆盖表逐项补齐类型、算子与官方 Triton 教程工作负载（FP32 Vector Add、Softmax、Dropout、LayerNorm、FP16 Dot/Attention），收口 G9 单核门禁。
+
+> **本章定位**：阶段号说明：保留 `S9` 阶段编号作为进入多级存储和多核前的单核总验收门禁。8.3 提供直通 C++ Pass 最小垂直切片，8.1/8.4/8.5 提供独立 RV32/宿主叶函数参考验证。
+
+## 本章小节目录
+
+- [8.1 节：逐项补齐单核类型和算子](01-type-op-extension.md) `[待工程落地]`：覆盖浮点特殊值、gather/scatter、sort、scan、histogram、descriptor 与原子操作。
+- [8.2 节：完成单核语法与指令的累计验收](02-single-core-acceptance.md) `[待工程落地]`：盘点固定 Triton 版本 API 与官方 `python/tutorials`，逐项核销 G9 覆盖表。
+- [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md) `[待工程落地]`：以最小垂直切片跑通上游 FP32 `01-vector-add.py`，建立标量 FP32 基线。
+- [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md) `[待工程落地]`：构建可移植 FP32 设备数学、Philox 随机数与归一化叶函数参考。
+- [8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md) `[待工程落地]`：扩展前端 FP16 dot 选项并建立 FP16 软件基线与矩阵/Attention 扩展路线。
+
+## 导航
+
+- 上一章：[第 7 章：单核矩阵语义与 Zvt](../ch07-matrix-zvt/README.md)
+- 下一章：[第 9 章：单核多级存储与显式 DMA（coral_mem）](../ch09-single-core-memory/README.md)
+- 返回：[全书总目录](../../README.md) · [总览与设计](../../tutorial.md) · [分节索引](../README.md)

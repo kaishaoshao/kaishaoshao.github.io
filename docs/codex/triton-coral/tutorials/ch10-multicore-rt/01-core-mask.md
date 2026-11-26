@@ -26,4 +26,4 @@ void coral_start_mask(unsigned mask) {
 现有 `nc_submit()` 校验四核掩码、非空 grid 和选中核数能否覆盖在剩余的逻辑 program 区间。启动时以 `program_id + rank` 分配逻辑索引，以位序得到物理 `core_id`。Triton 端的拓扑能力声明与通用三维 grid 调度仍由本章完成。[队列校验](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.c) · [启动调用方](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queued_demo.c)
 
 ## 4. 测试与验证代码
-用 [7.3 节](03-bounded-queue-isolation.md) 的宿主队列测试复查非法 mask 与 program 范围，再结合设备侧 [23 项多核 RVV 运行记录](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/profiling_verification.md) 查看空分片和非均匀分片。Triton 端需再复跑 `S6.grid.*`。
+用 [10.3 节](03-bounded-queue-isolation.md) 的宿主队列测试复查非法 mask 与 program 范围，再结合设备侧 [23 项多核 RVV 运行记录](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/profiling_verification.md) 查看空分片和非均匀分片。Triton 端需再复跑 `S6.grid.*`。

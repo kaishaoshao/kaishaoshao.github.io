@@ -1,18 +1,19 @@
 # LLVM HIP/Vortex 文档维护约定
 
-适用范围：本目录及其子目录。遵守上级约定；本文件补充本主题的固定文件和验收范围。
+适用范围：本目录及其子目录。
 
-- 文档主线为 RISCV Target 内的 `-mcpu=vortex` CPU/subtarget、`xvortex` 扩展、SIMT/kernel ABI、Clang HIP 与独立 runtime。初版 RV64，以 SimX 验收。公开入口以 tutorial.md 的最终使用方式为准，由 Clang 接收普通 .hip 与 -mcpu=vortex，生成可直接运行的 host 程序。
-- 同主题文档原地更新。tutorial.md 是全书目录，chapters/ 内按学习主题保存章首页和小课，同一工程阶段可分成多章。README.md、architecture.md、plan.md、tasks.md、build.md、compiler-sim-contract.md 作为固定资料页。Git 保存版本历史。
-- 这些 Markdown 文件是本主题维护入口，不要求创建 Triton Coral 主题使用的 JSON/Excel 文件。
-- 保持架构、阶段、任务依赖与验收一致；已有任务 ID、用户进度和证据不得因重新生成而重置。调整已有任务范围时说明需要复核什么。
-- 用户希望学习实现，文档更新不自动授权实现编译器/runtime。示意命令和拟新增接口要标明尚未实现，计划不能写成测试通过。
-- 教学主线覆盖六个工程里程碑 L01～L06：HIP 前端 → Vortex 编译入口 → store42 执行 → 带边界 vecadd → 普通 HIP 流程 → 已有程序移植。L02 开始修改后端，L03 就有执行结果；shared/原子/stream/event 等按程序需求补齐，不作为首个移植的全部前置。每阶段拆成小实验，不将完整 CPU/MC 工程组变成第一课前置。保留 T00～T10/66 项、状态和证据；旧课程号按 plan.md 第 0.4 节映射，不把旧 L06 观察记录写成新 L06 移植通过。
+- 文档主线：LLVM 23 的 RISCV Target 内做 `vortex` CPU/subtarget 与 `xvortex` 扩展，接 SIMT/kernel ABI、Clang HIP Offload Driver 与独立 runtime，初版 RV64，以 SimX 验收。公开 CLI 设计为底层支持 `--offload-arch=vortex`，同时支持 `-mcpu=vortex` 作为单源 HIP 快捷入口（见 `tutorial.md` 的“最终使用方式”）；**这两条命令当前均失败**，文档必须写成目标而非现状。
+- 目录只保留四类东西：`tutorial.md`（目录）、`README.md`（首页与已核对事实）、`build.md`（环境与构建）、`chapters/`（正文），外加 `examples/`（静态校验与可复现夹具）。不再设 `plan.md`/`tasks.md`/`design.md`/`architecture.md` 之类的旁支页面；设计决策写进对应章节，证据写进 README 的事实表。
+- **编号只有一个体系：章号 = 目录号 = 阶段号（L00～L08）**。每个目录恰好一个 `README.md` 作章首页；小节一个文件，前缀 `NN-` 与章内序号一致；小课编号 `Lxx.y` 的 `xx` 必须等于章号，`y` 章内从 1 连续。
+- 小节 H1 必须逐字等于全书目录条目；页脚为“上一节 / 本章目录 / 下一节”且指向真实邻居（最后一章章首页为“上一章 / 全书目录”）；`examples/check_docs.py` 会强制这些约束，并同时拦截退役文档引用、重复小节标题与越界 `Lxx.y` 引用。
+- **一章一类能力，不是一个例子。** 章首页写清：本章立意、解决什么、不解决什么、输入与产物、通过条件。禁止把一章写成“某个算子跑通了”。
+- 能力阶梯八级固定：产物可加载 → 单线程写内存 → 一维 map → 边界控制流 → 块内协作 → 数据复用 → 竞争与依赖 → 系统集成。任何“完成了”的声称要指出第几级、证据是什么。
+- **“支持一条指令”必须按四层结算**：设备能执行、SDK 有包装、汇编器认识、编译器能生成。`.insn` 能发编码不算任何一层。覆盖矩阵使用统一状态：`支持`（四层全通）/ `部分`（注明缺哪层）/ `未做`（范围内待实现），明确划出范围外的条目另标 `不支持`（不写“基本支持”）。
+- 每节要有原理、取舍与反例，不写成步骤清单或任务卡；涉及编译器实现的章节要写清 LLVM/Clang 修改文件、Pass 插入点与 IR/MIR 变换契约；验收项写成可判定的条件而不是“检查一下”。
 - 区分参考 LLVM 20/chipStar 路径、新 LLVM 23 生成的设备代码、复用的设备库；区分 CPU 识别、MC/IR、镜像合法与 SimX 执行正确。
 - 记录 host/device 目标隔离、mcpu/march/feature/ABI、实际硬件配置、O0/O2 与结果依据；不以 SimX 时间推断真实硬件性能。
-- 日期使用 Asia/Shanghai；历史环境验证记录保留原日期，不能因文档更新改写成当天重新验证。
-- 仅提交本主题及必要目录索引的修改，检查相对链接、任务 ID 唯一性、阶段依赖和 git diff；不夹带其他主题的工作或生成博客资源。
-- 各章首页写清目标、准备工作、通过条件和供后续使用的产物。完整 HIP 目标程序在第 9 章的端到端小课。按全书目录标注章号并保留既有 Lxx.y 实验编号，写清输入、源码入口、操作、通过标准和实现注意点，维护上、下节链接。L03.0 是独立 ELF 的起步练习，L03.1～L03.5 继续 SDK 传参与启动。L01 的命令随小课维护，T00 工程基线在 build.md，记录模板在 tasks.md，plan.md 汇总实现范围与证据。
-- examples/l01 的 HIP 夹具与 run_l01.py 仅验证前端观察，不实现 backend/runtime、不执行 GPU；结果存放于 WSL artifacts。check_docs.py 检查文档/任务/输入一致性；不提交生成日志/IR/report.json，也不新增重复的课程状态数据。
-- 能力依赖以 tasks.md 的依赖表为准，不要求先完成所有 SIMT 才写 runtime，也不把 shared 全部完成作为原子/异步实验前置。保留既有任务 ID/状态，范围澄清注明受影响任务。
-- 不把“缺少 Vortex native 入口契约”写成“IR 没有任何属性”；store42 不要求 SIMT 指令，通用 uniform-work-group-size 不能唯一标识 kernel。CPU 默认能力与实际配置匹配，明示参考 rv64imafd 含 A、默认 SimX A/C 关闭的差异。
+- 日期用 Asia/Shanghai；历史环境验证保留原日期，不能改写成当天重新验证。
+- 用户希望学习实现，文档更新不自动授权实现编译器/runtime。示意命令与拟新增接口要标明尚未实现，计划不能写成测试通过。
+- 明示参考 `common.mk` 的 `rv64imafd` 含 A、而默认 `VX_config.toml` 关闭 A/C；不要把“demo 跑通”写成“A 已验证”。
+- `examples/l01` 的夹具与 `run_l01.py` 仅验证前端观察；`examples/l03` 的夹具用于第 3 章的独立 ELF 与 SDK 启动复现；`check_docs.py` 仅做静态文档与语法检查，不执行编译器构建或 GPU。
+- 单一事实源：环境与版本归 `build.md`，能力阶梯归第 0 章，ISA 覆盖归第 2 章（`L02.3`），证据归 `README.md` 的“已核对的事实”，源码级实现设计与教学归 `chapters/`。

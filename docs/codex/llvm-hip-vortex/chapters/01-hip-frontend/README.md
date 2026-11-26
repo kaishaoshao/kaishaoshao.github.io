@@ -1,57 +1,49 @@
-# 第 1 章 读懂 HIP 前端
+# 第 1 章 Clang HIP 双端前端与 Host/Device IR 解剖
 
-从同一份 HIP 源码观察属性、语义和设备 IR，找出设备入口还需传递的信息。先在 WSL 准备三节共用的工具和输入。[准备实验](#准备实验)
+> 本章立意：**单源异构编译的秘密全在“同一份源码编译两遍”的契约里**。Clang 复用 CUDA/HIP 共享前端（`SemaCUDA` + `CGCUDANV`）把一份 `.hip` 拆成完全不同的两个世界：host 侧把 `__global__` 改写成启动桩（stub）并自动通过 `-fcuda-include-gpubinary` 嵌入设备镜像；device 侧把 `__global__` 编译成目标机函数体。看懂这两侧各自生成了什么精确符号、以及设备 IR 丢掉了什么信息，第 2～7 章的后端与 runtime 才能无缝对接。
 
-Clang 在同一个 HIP 输入上分别分析 host 与 device 上下文。底层 device 调用会用 `-fcuda-is-device`，host 侧保留启动表达式和参数。这里单独观察两侧结果，第 9 章再把两侧的编译任务和产物接进公共命令。
+## 这一章解决什么问题
+
+| 问题 | 直接对照的 Clang 源码 | 本章交付的理解 |
+|---|---|---|
+| `__global__`/`__device__` 如何进入 AST 并拦截跨世界非法调用？ | `clang/lib/Sema/SemaCUDA.cpp` | 区分预处理宏、AST 属性与双向 Sema 诊断 |
+| Host 侧的 `<<<>>>` 和设备镜像嵌入到底靠什么 C ABI？ | `clang/lib/CodeGen/CGCUDANV.cpp` | 吃透 `-fcuda-include-gpubinary`、`.hip_fatbin`、`FatbinWrapper`、`__hipRegisterFatBinary` 与 `hipLaunchKernel` |
+| Device 侧生成的 RV64 IR 里有什么、缺什么？双端头文件怎么写？ | `clang/lib/CodeGen/Targets/RISCV.cpp` | 明确设备 IR 缺少逻辑 kernel 标记，以及 `#ifdef __HIP_DEVICE_COMPILE__` 的写法边界 |
+
+## 这一章不解决什么
+
+不修改 LLVM/Clang 源码（改码从第 2 章开始），不生成可执行设备镜像，不运行 SimX。所有实验都可以直接用已构建的 Clang 23.1.4（或参考 Clang）跑通。
+
+## 输入与产物
+
+| 进入本章时 | 离开本章时 |
+|---|---|
+| 一个可运行的 `clang++`（推荐 LLVM 23.1.4） | 跑通 `examples/run_l01.py` 七项前端观察 |
+| 第 0 章建立的分层取证思维 | 读懂 `CGCUDANV.cpp` 自动生成的全套 host 注册与 launch IR 契约 |
+| — | 拿到 `device.ll` 并明确第 2 章要补的 `vortex-hip-kernel` 契约 |
 
 ## 本章目录
 
-- [L01.1 宏展开与属性 AST](01-attributes.md)
-- [L01.2 调用侧限制与启动表达式](02-sema-launch.md)
-- [L01.3 设备 IR 与后续接口](03-device-ir.md)
+- [L01.1 双端编译模型、宏属性 AST 与 Sema 双向诊断](01-dual-frontend-and-sema.md)
+- [L01.2 Host 侧 CGCUDANV 解剖：Fatbin 结构体与 <<<>>> 启动 Stub](02-host-fatbin-and-stub.md)
+- [L01.3 Device 侧 IR、双端头文件与信息缺口](03-device-ir-and-headers.md)
 
 ## 准备实验
 
-在 **WSL Ubuntu-22.04 的 Bash** 中执行。文档仓库路径按本机位置设置；其他机器修改 VORTEX_DOCS_ROOT 即可。
-
 ```bash
 export VORTEX_WORD_ROOT=/home/kaikai/vortex-word
-export VORTEX_DOCS_ROOT=/mnt/c/Users/20327/Documents/ChatGPT/learn/kaishaoshao.github.io/docs/codex/llvm-hip-vortex
+export VORTEX_DOCS_ROOT=/home/kaikai/private/kaishaoshao.github.io/docs/codex/llvm-hip-vortex
 export HIP_TUTORIAL_CLANG="$VORTEX_WORD_ROOT/build/llvm/bin/clang++"
 "$HIP_TUTORIAL_CLANG" --version
-mkdir -p "$VORTEX_WORD_ROOT/artifacts/tutorial/l01"
-export L01_OUT="$(mktemp -d "$VORTEX_WORD_ROOT/artifacts/tutorial/l01/manual-XXXXXX")"
-cp "$VORTEX_DOCS_ROOT/examples/l01/"*.hip "$L01_OUT/"
-printf '本次输出：%s\n' "$L01_OUT"
 ```
 
-当前优先使用你构建的 LLVM 23。需要参考对照时，将 HIP_TUTORIAL_CLANG 显式改为 `/home/kaikai/vortex-word/tools/llvm-vortex/bin/clang++`，并使用新的输出目录，分别记录版本。不要因目录名含 llvm 就假定它是新编译器。
-
-可以先运行汇总检查，再回到三节小课逐条理解命令。
-
-```bash
-python3 "$VORTEX_DOCS_ROOT/examples/run_l01.py" \
-  --clang "$HIP_TUTORIAL_CLANG" \
-  --output-root "$VORTEX_WORD_ROOT/artifacts/tutorial/l01"
-```
-
-检查脚本保存输入副本、SHA-256、完整命令、stdout/stderr、IR 和 report.json；每次创建独立目录。它检查七项前端观察（包括版本），两个反例应由编译器拒绝；只有诊断内容也匹配才算该反例通过。脚本通过不证明任何设备执行能力。
+固定输入夹具在 [`examples/l01/`](../../examples/l01/)（4 个 `.hip` 文件），一键观察脚本在 [`examples/run_l01.py`](../../examples/run_l01.py)。
 
 ## 完成这一章
 
-| 检查 | 应观察到什么 | 尚未证明什么 |
-|---|---|---|
-| 预处理、属性 AST | 宏展开、CUDAGlobalAttr/CUDADeviceAttr | Vortex kernel ABI |
-| 两种非法调用 | 对应函数的调用侧诊断 | 完整 HIP/C++ 语义覆盖 |
-| 启动 AST | CUDAKernelCallExpr、配置函数 | host runtime 已实现 |
-| 设备 IR | RISC-V triple/DataLayout、函数和 store | 正式 driver、镜像与 SimX 执行 |
-
-保存本次输出，并使用 [证据模板](../../tasks.md#evidence-template) 写下你的解释。run_l01.py 的 PASS 是观察检查通过；整个课程交付还包含阅读与回答，不能自动完成 T00/T07/T08 整组。
-
-2026-11-19 记录中，新 Clang 23.1.4 与参考 Clang 20.1.8 的七项前端观察均通过。[历史证据](../../plan.md#03-已核对的教学实验与证据边界)
-
-交付本次 AST、诊断与 `device.ll` 的记录。第 2 章用这组 kernel/helper 输入建立逻辑 kernel 标记的正反例。
+- **通过条件** 跑通 `run_l01.py` 全部 7 项检查；能逐字段写出 Clang `CGCUDANV.cpp` 产出的 `FatbinWrapper` 与 `hipLaunchKernel` 签名；能解释为什么 `-fcuda-include-gpubinary` 可以直接把 `.vxbin` 嵌进 host `.o` 而无需手写链接器黑魔法；能指出设备 IR 缺少的是逻辑 kernel 标记而非 GPU 指令。
+- **交付产物** `attributes.ast.txt`、双向非法调用诊断、host/device 两份 `.ll` 摘录。
 
 ---
 
-[全书目录](../../tutorial.md) · [下一章](../02-vortex-codegen/README.md)
+[上一章](../00-hardware-and-boot/README.md) · [全书目录](../../tutorial.md) · [下一章](../02-riscv-target-and-mc/README.md)

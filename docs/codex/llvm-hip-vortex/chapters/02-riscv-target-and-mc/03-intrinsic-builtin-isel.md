@@ -1,0 +1,125 @@
+# L02.3 从 Intrinsic、Clang Builtin 到 SelectionDAG 指令选择
+
+MC 层通了只代表“汇编器认识这条指令”（四层里的第 3 层）。这一节完整演示**第 4 层（编译器自动生成）**的标准流水线——从 `IntrinsicsRISCVXVortex.td` → Clang `BuiltinsRISCV.td` → `TargetBuiltins/RISCV.cpp` → SelectionDAG `Pat` → `llvm-lit` 回归，并给出全书唯一的 **ISA 覆盖矩阵** 与 **标准扩展开关流程**。
+
+## 一、四层流水线实战样板：端到端接通 `vx_vote_all`（拟实现）
+
+为什么选 `vx_vote_all`？它已在 SimX `decode.cpp`（第 1 层）和 `vx_intrinsics.h`（第 2 层）中就绪，且 [L02.2](02-mc-custom-isa.md) 已给出其 MC 定义（第 3 层），正好用来走通第 4 层：
+
+### 1. 定义 LLVM IR Intrinsic
+
+新建 `llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td`，并在 `llvm/include/llvm/IR/IntrinsicsRISCV.td` 末尾 `include "llvm/IR/IntrinsicsRISCVXVortex.td"`：
+
+```tablegen
+// llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td
+let TargetPrefix = "riscv" in {
+  // RV64 下 GPR 合法类型是 i64 (XLenVT)，因此用 llvm_anyint_ty 并在 RV64 绑定 i64
+  // 必须带 IntrConvergent：结果依赖当前活跃 lane 集合，严禁跨分支外提
+  def int_riscv_vortex_vote_all
+      : Intrinsic<[llvm_anyint_ty], [LLVMMatchType<0>],
+                  [IntrNoMem, IntrConvergent]>;
+}
+```
+
+### 2. SelectionDAG 指令选择模式
+
+在 `llvm/lib/Target/RISCV/RISCVInstrInfoXVortex.td` 追加：
+
+```tablegen
+let Predicates = [HasVendorXVortex, IsRV64] in {
+  def : Pat<(i64 (int_riscv_vortex_vote_all GPR:$rs1)),
+            (VX_VOTE_ALL GPR:$rs1)>;
+}
+```
+
+**RV64 类型合法化陷阱**：如果在 Intrinsic 里把参数/返回写死为 `llvm_i32_ty`，SelectionDAG 在 RV64 上会把 `i32` 提升（Promote）为 `i64`，导致 `Pat<(i32 (int_... GPR:$rs1)), ...>` 直接无法编译或无法匹配！用 `i64`（匹配 `XLenVT`）即可一步零开销选中 `VX_VOTE_ALL`。
+
+### 3. Clang 内建声明与 CodeGen 发射
+
+修改 `clang/include/clang/Basic/BuiltinsRISCV.td`（**不加 `Const` 属性**，防止前端把 `vote` 当成可跨分支折叠的纯函数）：
+
+```tablegen
+let Attributes = [NoThrow] in {
+  def vortex_vote_all : RISCVBuiltin<"uint64_t(uint64_t)", "xvortex,64bit">;
+}
+```
+
+修改 `clang/lib/CodeGen/TargetBuiltins/RISCV.cpp`，在 `CodeGenFunction::EmitRISCVBuiltinExpr` 的 `switch (BuiltinID)` 中追加：
+
+```cpp
+case RISCV::BI__builtin_riscv_vortex_vote_all: {
+  llvm::Function *F =
+      CGM.getIntrinsic(llvm::Intrinsic::riscv_vortex_vote_all, {ResultType});
+  return Builder.CreateCall(F, Ops);
+}
+```
+
+### 4. `lit / FileCheck` 回归（`llvm/test/CodeGen/RISCV/xvortex-vote.ll`）
+
+```llvm
+; RUN: llc -mtriple=riscv64 -mcpu=vortex -verify-machineinstrs < %s | FileCheck %s
+
+declare i64 @llvm.riscv.vortex.vote.all.i64(i64)
+
+define i64 @test_vote_all(i64 %pred) {
+; CHECK-LABEL: test_vote_all:
+; CHECK:       vx_vote_all a0, a0
+; CHECK-NEXT:  ret
+  %r = call i64 @llvm.riscv.vortex.vote.all.i64(i64 %pred)
+  ret i64 %r
+}
+```
+
+后续第 4 章的 CTA CSR（`CSRRS`）、第 5 章的 `vx_split`/`vx_join`、第 6 章的 `vx_bar`，**100% 复用这同一套 4 步模板**。
+
+## 二、全书 ISA 覆盖矩阵（单一事实源，按当前实测结算）
+
+### 清单一：标准 RV64 扩展
+
+| 扩展 | 作用 | 默认配置（`VX_config.toml`） | 当前状态 |
+|---|---|---|---|
+| I / M / F / D | 整数、乘除、单双精度浮点 | 开（`lp64d` 要求 D） | **支持**（LLVM 上游 + L03 实测） |
+| Zicsr / Zifencei | CSR 读写与指令同步 | 开 | **支持**（第 4/6 章用于 CTA CSR） |
+| Zicond | 条件置零 `czero.*` | 开（`VX_CFG_EXT_ZICOND_ENABLE=true`） | **支持**（第 5 章防 select 展开分支） |
+| **A** | 原子（`amoadd.w` 等） | **默认关**（注：参考 `common.mk` 含 A） | **部分**（LLVM 可生成，需独立 A-enabled SimX 构建，见 [L06.3](../06-memory-and-sync/03-atomics-and-globals.md)） |
+| **C** | 16 位压缩编码 | **默认关** | **未做**（编码型扩展，开启需同步核对 2B 对齐与 `vx_start.S` `.option norvc` 窗口） |
+| Zacas / Zfhmin | 原子 CAS / FP16 转换 | 默认关 | **未做** |
+| V (RVV) / RV32 | 向量扩展 / 32 位模式 | 范围外 | **不支持**（编译期拒绝） |
+
+### 清单二：Vortex 自定义指令（`CUSTOM0 = 0x0b`）
+
+| funct7 | funct3 | 指令 | 计划落点 | 当前四层状态（实测现状） |
+|---|---|---|---|---|
+| `0` | `0` | `vx_tmc` | [L02.2](02-mc-custom-isa.md) | **部分**：设备/SDK/MC 已验，缺第 4 层（编译器生成）；执行由参考 startup 触发 |
+| `0` | `1` | `vx_wspawn` | — | **未做**（KMU 架构下不靠 kernel 调） |
+| `0` | `2` | `vx_split` / `vx_split_n` | [L04.3](../04-simt-ir-and-cfg/03-divergence-pass.md) / [L05.1](../05-simt-isel-and-mir/01-pseudo-split-branch.md) | **未做**（设备与 SDK 已有，MC 与 Pass 待实现） |
+| `0` | `3` | `vx_join` | 同上 | **未做** |
+| `0` | `4` | `vx_bar` | [L06.2](../06-memory-and-sync/02-barrier-and-memory-order.md) | **未做** |
+| `0` | `5` | `vx_pred` / `vx_pred_n` | — | **未做** |
+| `0` | `6` | `vx_bar.arrive/wait` | — | **未做** |
+| `0` | `7` | `vx_wsync` | — | **未做**（当前由 `vx_start.S` 触发） |
+| `1` | `0..3` | `vx_vote_{all,any,uni,ballot}` | 本节样板 | **未做**（设备与 SDK 已有，待合入代码） |
+| `1` | `4..7` | `vx_shfl_{up,down,bfly,idx}` | — | **未做** |
+| — | — | TCU / DXA / 纹理光追 | 范围外/默认关 | **未做 / 不支持** |
+
+## 三、开启默认关闭标准扩展（如 A/C）的三端对齐流程
+
+打开标准扩展必须让三处严格一致：**编译器 `-march` → 对象 `llvm-readelf -A` → 独立构建的 SimX `VX_config.toml`**（同时用 `llvm-readelf -A old_lib.a` 检查复用的参考静态库是否混带旧扩展声明）。默认策略保持**默认保守、显式开启**，避免放宽默认 ISA 后污染既有基线结论。
+
+## 常见反例
+
+| 反例 | 为什么危险 |
+|---|---|
+| `llvm-mc` 认识 `vx_tmc` 就把覆盖矩阵标成“支持” | 缺第 4 层，必须诚实标为“部分” |
+| 用 `.insn` 发出指令编码就宣称支持 | 四层一层都没过，且绕过 feature 门控 |
+| 在 `BuiltinsRISCV.td` 给 `vortex_vote_all` 错加 `Const` | O2 下跨分支 CSE，导致读到错误活跃掩码 |
+| 复用参考 `common.mk`（含 A）跑通 demo 就推断默认 SimX 已开 A | 两者配置不同，必须对照 `VX_config.toml` |
+
+## 这一节的产出
+
+- `vx_vote_all` 的完整四层代码模板与 `lit` 测试。
+- 全书统一的 ISA 覆盖矩阵（精确区分支持/部分/未做/不支持）。
+
+---
+
+[上一节 · L02.2](02-mc-custom-isa.md) · [本章目录](README.md) · [下一节 · L03.1](../03-kernel-abi-and-image/01-standalone-elf.md)

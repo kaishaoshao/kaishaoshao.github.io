@@ -2,6 +2,10 @@
 #define __device__ __attribute__((device))
 #define __host__ __attribute__((host))
 
+int plain_host(int v) {
+  return v + 1;
+}
+
 __device__ int twice(int v) {
   return v * 2;
 }

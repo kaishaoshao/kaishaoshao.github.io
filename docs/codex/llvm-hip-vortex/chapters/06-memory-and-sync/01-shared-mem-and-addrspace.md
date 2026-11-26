@@ -1,0 +1,216 @@
+# L06.1 VortexAddrSpaceMap（addrspace(3)）与 RISCVVortexLowerSharedMemPass
+
+上游 LLVM `RISCV` 后端默认只有单一地址空间 `addrspace(0)`。当 HIP 代码写出：
+
+```cpp
+__shared__ float tile_a[16];     // 静态共享内存（64 字节）
+extern __shared__ float dyn[];   // 动态共享内存（launch 时指定字节数）
+```
+
+Clang 需要把 `__shared__` 标进独立的 LLVM `addrspace(3)`，再由后端 Pass 把它降级成每个 CTA 独享的硬件 LMEM 地址（[L00.2](../00-hardware-and-boot/02-isa-csr-and-ipdom.md) 已查明由 `VX_CSR_CTA_LMEM_ADDR = 0xCDF` 提供），最后转回 `addrspace(0)` 交给标准 RV64 `flw`/`fsw`/`lw`/`sw` 指令选择。
+
+## 一、步骤 1：Clang `VortexAddrSpaceMap`（`clang/lib/Basic/Targets/RISCV.cpp`）
+
+参考 `clang/lib/Basic/Targets/SPIR.h` 的 `adjust()` 写法，在 `RISCVTargetInfo::adjust(...)` 中仅当 `Opts.CUDAIsDevice && hasFeature("xvortex")` 时切入 Vortex 地址空间映射表（拟实现）：
+
+```cpp
+// clang/lib/Basic/Targets/RISCV.cpp
+static constexpr unsigned VortexAddrSpaceMap[] = {
+    0, // Default (generic / flat 64-bit pointer)
+    1, // opencl_global
+    3, // opencl_local
+    4, // opencl_constant
+    5, // opencl_private
+    0, // opencl_generic
+    1, // opencl_global_device
+    1, // opencl_global_host
+    1, // cuda_device
+    4, // cuda_constant
+    3, // cuda_shared  <-- HIP __shared__ 落入 LLVM addrspace(3)
+    1, // sycl_global
+    1, // sycl_global_device
+    1, // sycl_global_host
+    3, // sycl_local
+    5, // sycl_private
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+};
+
+// 在 RISCVTargetInfo::adjust(DiagnosticsEngine &Diags, LangOptions &Opts, const TargetInfo *Aux) 中：
+if (Opts.CUDAIsDevice && hasFeature("xvortex"))
+  AddrSpaceMap = &VortexAddrSpaceMap;
+```
+
+同时在 `RISCVTargetTransformInfo.cpp` 中重写 `isValidAddrSpaceCast(unsigned FromAS, unsigned ToAS)` 返回 `true`（Vortex 的 LMEM 与 Global 共享同一 64 位统一编址空间，只是物理基址不同，`addrspacecast ptr addrspace(3) to ptr` 在硬件上是零开销 no-op！）。
+
+## 二、步骤 2：变换前后 IR 逐行解剖
+
+**变换前（Clang 发射）**：
+
+```llvm
+@_ZZ5kfuncPfE6tile_a = internal addrspace(3) global [16 x float] undef, align 4
+@dyn = external addrspace(3) global [0 x float], align 16
+
+define void @__vx_kentry_kfunc(ptr %arg) "vortex-hip-kernel" {
+entry:
+  %p0 = getelementptr inbounds [16 x float], ptr addrspace(3) @_ZZ5kfuncPfE6tile_a, i64 0, i64 %t
+  store float 1.0, ptr addrspace(3) %p0, align 4
+  %p1 = getelementptr inbounds float, ptr addrspace(3) @dyn, i64 %t
+  %v  = load float, ptr addrspace(3) %p1, align 4
+  ret void
+}
+```
+
+**变换后（`RISCVVortexLowerSharedMemPass` 输出）**：
+
+```llvm
+define void @__vx_kentry_kfunc(ptr %arg) "vortex-hip-kernel" "vortex-static-lmem-bytes"="64" {
+entry:
+  %lmem.base = call i64 @llvm.riscv.vortex.cta.lmem.addr()    ; -> csrr rd, 0xCDF
+  %tile.ptr  = inttoptr i64 %lmem.base to ptr                 ; offset = 0
+  %dyn.addr  = add i64 %lmem.base, 64                         ; 静态区后按 16B 对齐 -> offset = 64
+  %dyn.ptr   = inttoptr i64 %dyn.addr to ptr
+
+  %p0 = getelementptr inbounds [16 x float], ptr %tile.ptr, i64 0, i64 %t
+  store float 1.0, ptr %p0, align 4
+  %p1 = getelementptr inbounds float, ptr %dyn.ptr, i64 %t
+  %v  = load float, ptr %p1, align 4
+  ret void
+}
+```
+
+**看清架构之美**：静态区 + 动态区全按 `DataLayout` 对齐规则拼在同一块 `0xCDF` 基址上，且所有 `addrspace(3)` 指针在进入 SelectionDAG 前被彻底归零成普通 `ptr (addrspace 0)`——上游 RISC-V 的所有访存指令选择（`lw/sw/flw/fsw`、基址+偏移寻址合并 `RISCVMergeBaseOffsetOptPass`）**一字不改直接复用**！
+
+## 三、步骤 3：`RISCVVortexLowerSharedMemPass.cpp` 完整实现（拟实现）
+
+新建 `llvm/lib/Target/RISCV/RISCVVortexLowerSharedMemPass.cpp`（IR ModulePass，挂在 `RISCVVortexKEntryPass` 之后、ISel 之前，确保在函数内联之后把每个 kernel 用到的 `addrspace(3)` 全局变量统一排布）：
+
+```cpp
+// llvm/lib/Target/RISCV/RISCVVortexLowerSharedMemPass.cpp
+#include "RISCV.h"
+#include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/IntrinsicsRISCV.h"
+#include "llvm/IR/Module.h"
+#include "llvm/Pass.h"
+#include "llvm/Support/Alignment.h"
+
+using namespace llvm;
+
+namespace {
+// 递归收集函数 F 内（含 ConstantExpr / GEP / addrspacecast）对某 GlobalVariable 的所有使用
+static void rewriteAS3ValueToFlat(Value *OldV, Value *NewFlatPtr, Function &F) {
+  SmallVector<Use *, 16> Uses;
+  for (Use &U : OldV->uses()) {
+    if (auto *I = dyn_cast<Instruction>(U.getUser())) {
+      if (I->getFunction() == &F)
+        Uses.push_back(&U);
+    }
+  }
+  for (Use *U : Uses) {
+    Instruction *UserI = cast<Instruction>(U->getUser());
+    if (auto *ASC = dyn_cast<AddrSpaceCastInst>(UserI)) {
+      // addrspacecast ptr addrspace(3) -> ptr 直接替换为 NewFlatPtr！
+      ASC->replaceAllUsesWith(NewFlatPtr);
+      ASC->eraseFromParent();
+    } else {
+      // 将 GEP / load / store 的操作数地址空间同步改写为 flat ptr（实际实现需重建同类型 GEP）
+      IRBuilder<> B(UserI);
+      Value *CastBack = B.CreateAddrSpaceCast(NewFlatPtr, OldV->getType());
+      U->set(CastBack);
+    }
+  }
+}
+
+class RISCVVortexLowerSharedMem : public ModulePass {
+public:
+  static char ID;
+  RISCVVortexLowerSharedMem() : ModulePass(ID) {}
+
+  bool runOnModule(Module &M) override {
+    const DataLayout &DL = M.getDataLayout();
+    bool Changed = false;
+    SmallVector<GlobalVariable *, 8> AS3Globals;
+    for (GlobalVariable &GV : M.globals())
+      if (GV.getAddressSpace() == 3)
+        AS3Globals.push_back(&GV);
+    if (AS3Globals.empty())
+      return false;
+
+    Function *LmemFn = Intrinsic::getOrInsertDeclaration(
+        &M, Intrinsic::riscv_vortex_cta_lmem_addr);
+
+    for (Function &F : M) {
+      if (F.isDeclaration() || !F.hasFnAttribute("vortex-hip-kernel"))
+        continue;
+
+      SmallVector<GlobalVariable *, 8> StaticVars;
+      SmallVector<GlobalVariable *, 4> DynVars;
+      for (GlobalVariable *GV : AS3Globals) {
+        bool Used = llvm::any_of(GV->users(), [&](User *U) {
+          auto *I = dyn_cast<Instruction>(U);
+          return I && I->getFunction() == &F;
+        });
+        if (!Used)
+          continue;
+        if (GV->hasExternalLinkage() && !GV->hasInitializer())
+          DynVars.push_back(GV);
+        else
+          StaticVars.push_back(GV);
+      }
+      if (StaticVars.empty() && DynVars.empty())
+        continue;
+
+      IRBuilder<> B(&*F.getEntryBlock().getFirstInsertionPt());
+      Value *BaseAddr = B.CreateCall(LmemFn, {}, "lmem.base");
+      Type *FlatPtrTy = PointerType::get(M.getContext(), 0);
+
+      uint64_t Offset = 0;
+      for (GlobalVariable *GV : StaticVars) {
+        uint64_t Align = GV->getAlign().valueOrOne().value();
+        Offset = alignTo(Offset, Align);
+        Value *Addr = Offset ? B.CreateAdd(BaseAddr, B.getInt64(Offset)) : BaseAddr;
+        Value *Ptr = B.CreateIntToPtr(Addr, FlatPtrTy, GV->getName() + ".lmem");
+        rewriteAS3ValueToFlat(GV, Ptr, F);
+        Offset += DL.getTypeAllocSize(GV->getValueType());
+      }
+
+      // 所有 extern __shared__ 别名共享静态区末尾（按 16B 对齐）的同一动态起点
+      uint64_t DynOffset = alignTo(Offset, 16);
+      if (!DynVars.empty()) {
+        Value *DynAddr = DynOffset ? B.CreateAdd(BaseAddr, B.getInt64(DynOffset)) : BaseAddr;
+        Value *DynPtr = B.CreateIntToPtr(DynAddr, FlatPtrTy, "dyn.lmem");
+        for (GlobalVariable *GV : DynVars)
+          rewriteAS3ValueToFlat(GV, DynPtr, F);
+      }
+
+      F.addFnAttr("vortex-static-lmem-bytes", std::to_string(DynOffset));
+      Changed = true;
+    }
+
+    // 清理已无用户的 addrspace(3) 全局声明，避免 ELF 发射器遇到非法地址空间符号报错
+    for (GlobalVariable *GV : AS3Globals)
+      if (GV->use_empty())
+        GV->eraseFromParent();
+
+    return Changed;
+  }
+};
+} // namespace
+```
+
+**容量越界硬防护**：静态 LMEM 字节数 `vortex-static-lmem-bytes` 写入元数据后，第 7 章 `libhipvortex` 在 `hipLaunchKernel(..., sharedMemBytes, ...)` 时校验 `static_lmem + sharedMemBytes <= device_lmem_size`，超限立刻返回 `hipErrorInvalidValue` 而非静默越界踩内存。
+
+## 常见反例
+
+| 反例 | 为什么致命 |
+|---|---|
+| 忘记删除已替换完的 `addrspace(3)` 全局变量 | ELF `AsmPrinter` 把它们当普通 `.bss` 发射，导致跨 block 共享同一份全局 RAM（完全丧失块间隔离！） |
+| 不处理 `ConstantExpr` 形式的 `getelementptr`（常量表达式套壳） | Clang `-O0` 常生成 `store float 1.0, ptr addrspace(3) getelementptr (...)`，若只遍历 `Instruction` 用户会漏替换（Pass 入口应先做 `ConstantExpr` 展开为普通 `Instruction`） |
+| 忽略 `extern __shared__` 的 16B 对齐 | 用户声明 `extern __shared__ float4 buf[]` 时产生非对齐访存 |
+
+## 这一节的产出
+
+- `VortexAddrSpaceMap`、`RISCVVortexLowerSharedMemPass.cpp` 与静态/动态 LMEM 偏移布局契约。
+
+---
+
+[上一节 · L05.3](../05-simt-isel-and-mir/03-machine-branch-and-zicond.md) · [本章目录](README.md) · [下一节 · L06.2](02-barrier-and-memory-order.md)

@@ -1,11 +1,11 @@
 # 构建准备：LLVM 编译器与 Vortex SimX
 
-更新日期为 2026-11-23（Asia/Shanghai）。本页汇总 LLVM、Vortex SDK/SimX 的构建和 T00 工程基线。
+更新日期为 2026-11-26（Asia/Shanghai，历史验证保留原日期）。本页汇总 LLVM、Vortex SDK/SimX 的构建与环境基线。
 
 | 你要构建什么 | 工作目录/脚本 | 输出 | 使用时点 |
 |---|---|---|---|
-| 新 LLVM 23 编译器 | llvm-project/build.sh | build/llvm、install/llvm | L02 首次源码改动前；后续增量编译 |
-| 参考 Vortex SDK/SimX | vortex/build.sh | vortex/build64、build64/install | L03 执行前；修改 SDK/配置后重建 |
+| 新 LLVM 23 编译器 | `llvm-project/build.sh` | `build/llvm`、`install/llvm` | L02 首次源码改动前；后续增量编译 |
+| 参考 Vortex SDK/SimX | `vortex/build.sh` | `vortex/build64`、`build64/install` | L03 执行前；修改 SDK/配置后重建 |
 
 两个脚本已经存在于本机的各自源码树，不是本 Markdown 仓库内可自动下载的文件。新 LLVM 的构建与 Vortex/HIP 扩展完成分别验收。
 
@@ -15,7 +15,7 @@
 
 源码目录：`/home/kaikai/vortex-word/llvm-project`。
 
-学习路线已改为 [从 store42 到已有 HIP 程序的全书目录](tutorial.md)。L01 的三个前端实验可以先用已安装参考 Clang 做观察，不必等待完整 LLVM 构建；L02 修改源码前需构建 LLVM 23，并重跑前面的观察实验。参考编译器和新编译器的证据分开记录。
+完整章节顺序见 [全书目录](tutorial.md)。L01 的前端观察可以先用已安装参考 Clang 跑通，不必等待完整 LLVM 构建；L02 修改源码前需构建 LLVM 23，并重跑前面的观察实验。参考编译器和新编译器的证据分开记录。
 
 本地分支 `dev/vortex` 基于 LLVM 官方 tag `llvmorg-23.1.4`，基线提交为 `7a941dfb2877a0b8cf30323fefa85ad019e0b0f5`。`origin` 保留为 `git@github.com:Learn-Compiler/llvm-project.git`；`upstream` 是官方 `https://github.com/llvm/llvm-project.git`。2026-11-19 源码已包含用户提交 `c447d813c43ffd97e973c7e582175a60286c1b50`（构建脚本与 L01 实验），不要重置到基线。
 
@@ -101,7 +101,7 @@ cd /home/kaikai/vortex-word/vortex
 
 该脚本已有一次 demo PASSED 的历史执行记录；本次文档复核没有重跑它，也不将它计为新 HIP 后端执行。它复用现有参考工具链：设备库当前用 RV64 GNU 工具链，demo 的设备应用由参考 Clang 编译。精确组件来源见实际命令，不统称为“全由 LLVM 23 构建”。
 
-A/C 的启用状态来自所选 SDK/SimX 配置；参考 Makefile 含 A 的历史参数不能作为模拟器已开启 A 的依据，见 [配置差异](architecture.md#isa-config)。
+A/C 的启用状态来自所选 SDK/SimX 配置；参考 Makefile 含 A 的历史参数不能作为模拟器已开启 A 的依据，见 [配置差异](chapters/02-riscv-target-and-mc/03-intrinsic-builtin-isel.md)。
 
 ## 3. 验收范围与实际编译选项
 
@@ -111,18 +111,18 @@ LLVM 工具的 Release 构建类型与被测 kernel 的 -O 级别是两件事。
 
 该验证脚本还会复用参考版本的 LLD、打包器与设备静态库。即使 build.sh 构建出了新 LLD，也不能据此宣称验收已使用它。host 为 WSL x86_64 Linux，device 为 RV64 baremetal；分别记录工具路径、头文件/sysroot 与链接库，避免意外引入宿主库。
 
-完整构建、参考 SDK 的执行和自动 HIP 启动各有对应的验收记录。设备编译链检查脚本可用于 T04/T05 接入排查。遇到失败时保留第一条诊断和实际编译/链接工具的路径。[实现契约](architecture.md#implementation-contracts) · [验收矩阵](plan.md#implementation-review)
+完整构建、参考 SDK 的执行和自动 HIP 启动各有对应的验收记录。设备编译链检查脚本可用于设备编译链接入排查。遇到失败时保留第一条诊断和实际编译/链接工具的路径。[ISA 覆盖矩阵](chapters/02-riscv-target-and-mc/03-intrinsic-builtin-isel.md) · [全书目录](tutorial.md)
 
 
 ### 一键编译所需的安装内容
 
-第 9 章交付时，安装目录需要包含支持 Vortex HIP 的 Clang、HIP 头文件、RV64 启动对象与设备库、设备链接及打包工具、x86_64 原生 HIP runtime 和 SDK/SimX 后端。编译器按安装布局查找编译依赖，host 程序运行时按系统或工具链约定找到动态库。验收同时检查默认安装和独立运行目录。[最终验收](chapters/05-hip-runtime/06-hip-end-to-end.md)
+第 7 章交付时，安装目录需要包含支持 Vortex HIP 的 Clang（`--offload-arch=vortex` 与 `-mcpu=vortex` 路由）、HIP 双端头文件、RV64 启动对象与设备库、设备链接及打包工具、x86_64 原生 `libhipvortex` runtime 和 SDK/SimX 后端。编译器按安装布局查找编译依赖，host 程序运行时按 rpath 找到动态库。验收同时检查默认安装和独立空目录运行。[最终验收](chapters/07-driver-and-runtime/03-streams-events-and-lifetime.md)
 
 <a id="engineering-baseline"></a>
 
-## 4. T00 工程基线
+## 4. 环境基线
 
-在第 2 章修改编译器或第 4～5 章执行设备程序前，做相应的环境核对。第 1 章前端观察可以先用已有 Clang 跑起来。便于排查的证据依次覆盖版本、完整构建、标准 RV64、参考执行和 native ABI。[第 1 章](chapters/01-hip-frontend/README.md) · [T00 验收任务](tasks.md#阶段-t00构建与-abi-基线) · [记录模板](tasks.md#evidence-template)
+在第 2 章修改编译器或第 3 章执行设备程序前，做相应的环境核对。第 1 章前端观察可以先用已有 Clang 跑起来。便于排查的证据依次覆盖版本、完整构建、标准 RV64、参考执行和 native ABI。[第 1 章](chapters/01-hip-frontend/README.md) · [能力阶梯与环境基线](chapters/00-hardware-and-boot/01-architecture-and-ladder.md)
 
 ### 固定版本与配置
 
@@ -160,7 +160,7 @@ build/llvm/bin/clang --target=riscv64-unknown-elf \
   artifacts/tutorial/t00/add.c -o artifacts/tutorial/t00/add.ll
 ```
 
-验收：生成 RISC-V 汇编及 IR，能解释参数/返回值和 IR 的 target triple/DataLayout。这里没有链接 libc、没有启动代码，也没有 Vortex 指令；它仅验证标准 RISC-V 编译路径。此处显式不声明 A/C；这与 SDK 参考 Makefile 的含 A 参数有区别，见 [配置说明](architecture.md#isa-config)。不要把这个 `.s` 或 `.o` 直接交给 SimX 当完整 kernel。
+验收：生成 RISC-V 汇编及 IR，能解释参数/返回值和 IR 的 target triple/DataLayout。这里没有链接 libc、没有启动代码，也没有 Vortex 指令；它仅验证标准 RISC-V 编译路径。此处显式不声明 A/C；这与 SDK 参考 Makefile 的含 A 参数有区别，见 [配置说明](chapters/02-riscv-target-and-mc/03-intrinsic-builtin-isel.md)。不要把这个 `.s` 或 `.o` 直接交给 SimX 当完整 kernel。
 
 ### 复跑参考工具链的执行基线
 
@@ -208,4 +208,4 @@ bash scripts/run-smoke.sh 2>&1 | tee artifacts/tutorial/t00/reference-smoke.log
 - 参考五项 smoke 有逐项命令与结果。遇到失败时从所用工具、配置和依赖排查。
 - 证据中写明参数布局、启动入口和 kernel 入口、七个源码问题的回答，以及各工具和库的实际来源。
 
-完成相应的 T00 小任务后，按阶段推进编译器和 runtime。历史环境验证保留原日期。[工程计划](plan.md#tutorial-route)
+完成环境基线核对后，按阶段推进编译器和 runtime。历史环境验证保留原日期。[全书目录](tutorial.md)

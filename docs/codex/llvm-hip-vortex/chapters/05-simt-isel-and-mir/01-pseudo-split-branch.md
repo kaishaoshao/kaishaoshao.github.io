@@ -8,7 +8,10 @@
 br i1 %cmp, label %then, label %else
 ```
 
-如果直接把这段 IR 扔给上游标量 RISC-V 后端，**几乎必炸**！这一节先拆解 SelectionDAG 与 MIR 会在哪三处把这段代码拆坏，再给出工业级解法：**`PseudoVXSplitBeq` 伪指令融合 + Post-RA 原子展开**。
+如果直接把这段 IR 扔给上游标量 RISC-V 后端，**几乎必炸**！这一节先拆解 SelectionDAG 与 MIR 会在哪三处把这段代码拆坏，再通过教学原型 **`PseudoVXSplitBeq`** 讲清 `@earlyclobber` 与 Post-RA 原子展开约束。
+
+> **全章唯一生产路线约定（避免 L05.1 与 L05.2 双轨混淆）**：
+> 本节的 `PseudoVXSplitBeq`（`isTerminator = 1`）用于直观演示 Pre-RA 融合与 `@earlyclobber` 约束；但下一节 [L05.2](02-token-ra-and-device-calls.md) 会指出 Terminator 输出虚拟寄存器在 `%tok` 溢出时会触发 `MachineVerifier` 冲突。**实际落入 `llvm-project` 时，统一采用 L05.2 的生产主线**：保持 `VX_SPLIT` 为普通非 Terminator 指令自由通过 RA，在 `addPreSched2()` 挂载 `RISCVVortexSIMTBundlePass` 挪动 spill 并用 `finalizeBundle` 锁死 `[VX_SPLIT, BEQ/BNE]`，最后在 `addPreEmitPass2()` 由 `RISCVVortexVerifySIMTPass` 终检 `PC + 4` 与 `$rd != $rs1`！
 
 ## 一、不绑定的三大致命翻车现场
 

@@ -27,10 +27,10 @@ __global__ void tiled_sgemm(const float* A, const float* B, float* C, int M,
   float acc = 0.0f;
 
   for (int k0 = 0; k0 < K; k0 += T) {
-    As[threadIdx.y][threadIdx.x] =
-        (row < M && (k0 + threadIdx.x) < K) ? A[row * K + k0 + threadIdx.x] : 0.0f;
-    Bs[threadIdx.y][threadIdx.x] =
-        ((k0 + threadIdx.y) < K && col < N) ? B[(k0 + threadIdx.y) * N + col] : 0.0f;
+    int tx = static_cast<int>(threadIdx.x);
+    int ty = static_cast<int>(threadIdx.y);
+    As[ty][tx] = (row < M && (k0 + tx) < K) ? A[row * K + k0 + tx] : 0.0f;
+    Bs[ty][tx] = ((k0 + ty) < K && col < N) ? B[(k0 + ty) * N + col] : 0.0f;
     __syncthreads(); // Barrier 1: tile loaded
 #pragma unroll
     for (int k = 0; k < T; ++k)

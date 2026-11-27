@@ -41,46 +41,26 @@ rg 'target |define |store i32 42|attributes #' device.ll
 
 ## 三、双端头文件 `<hip/hip_runtime.h>` 与设备数学库设计
 
-真实 HIP 程序写的是 `#include <hip/hip_runtime.h>`，而这份头文件会被 Clang 解析**两次**。双端隔离靠 Clang 自动定义的内置宏 `__HIP_DEVICE_COMPILE__`：
+真实 HIP 程序写的是 `#include <hip/hip_runtime.h>`，而这份头文件会被 Clang 解析**两次**。这里藏着一个**极其关键且实测验证过的 Clang HIP 规则**：
+- **在 Host 侧编译（`--cuda-host-only`）时，Clang 依然会对 `__global__` 和 `__device__` 函数体做完整的 C++ 语法和语义类型检查！**
+- 因此，`threadIdx`/`blockIdx`/`blockDim`/`gridDim`、`warpSize`、`__syncthreads()`、`atomicAdd()`、`__ballot()` 等**声明必须同时在 Host 和 Device 两次解析中可见**；**只有底层 RV64 内建函数调用体（`__builtin_riscv_vortex_*`）才用 `#ifdef __HIP_DEVICE_COMPILE__` 隔离**！
+- **禁止使用 MSVC 的 `__declspec(property(...))`**：在裸机 `riscv64-unknown-elf` 上 Clang 默认不开 `-fdeclspec`，应直接用标准 C++17 零开销子对象代理（`struct __tid_x { __device__ operator uint32_t() const; } x;`），不依赖任何微软扩展。
 
 ```cpp
-// hip-vortex-runtime/include/hip/hip_runtime.h（架构骨架）
-#pragma once
-#include <cstddef>
-#include <cstdint>
-
-#define __global__ __attribute__((global))
-#define __device__ __attribute__((device))
-#define __host__   __attribute__((host))
-#define __shared__ __attribute__((shared))
-
-struct dim3 {
-  uint32_t x, y, z;
-  __host__ __device__ constexpr dim3(uint32_t x = 1, uint32_t y = 1, uint32_t z = 1)
-      : x(x), y(y), z(z) {}
+// examples/include/hip/hip_runtime.h & vortex_hip_device_runtime.h（已通过 Clang 23 双端 -Werror 实测）
+#if defined(__HIP__) || defined(__CUDA__)
+namespace __vx_detail {
+struct __tid_x {
+  __device__ __attribute__((always_inline)) operator uint32_t() const {
+    return static_cast<uint32_t>(__builtin_riscv_vortex_cta_tid_x());
+  }
 };
-
-#ifdef __HIP_DEVICE_COMPILE__
-// ================= 设备侧（riscv64-unknown-elf, -mcpu=vortex） =================
-// 1. CTA 坐标映射到第 4 章的 Clang builtin -> CSRRS (0xCD3..0xCDE)
-struct __vx_dim_proxy_tid {
-  __device__ uint32_t get_x() const { return __builtin_riscv_vortex_cta_tid_x(); }
-  // ... y, z 同理；通过属性访问器或 inline struct 暴露 threadIdx.x/y/z
-};
-// 2. 块内同步映射到第 6 章的 vx_bar (0xCD0, 0xCD2)
-__device__ inline void __syncthreads() {
-  __builtin_riscv_vortex_barrier(__builtin_riscv_vortex_cta_id(),
-                                 __builtin_riscv_vortex_cta_size());
+struct __tid_proxy { __tid_x x; /* y, z 同理 */ };
 }
-// 3. 原子操作映射到 LLVM atomicrmw（A 扩展）
-__device__ inline int atomicAdd(int* addr, int val) {
-  return __atomic_fetch_add(addr, val, __ATOMIC_RELAXED);
-}
-#else
-// ================= 宿主侧（x86_64-unknown-linux-gnu） =================
-// 暴露 hipError_t、hipMalloc/hipMemcpy/hipFree、hipStream/Event、
-// 以及供 CGCUDANV.cpp 调用的 __hipPushCallConfiguration / hipLaunchKernel 声明
+inline constexpr __vx_detail::__tid_proxy threadIdx{};
 #endif
+// 同时暴露 hipError_t、hipMalloc/hipMemcpy/hipFree、hipStream/Event、
+// 以及供 CGCUDANV.cpp 调用的 hipConfigureCall / __hipPushCallConfiguration / hipLaunchKernel
 ```
 
 **设备侧数学库（`sinf`/`sqrtf`/`fabsf`）与 `compiler-rt` 边界**（完整实现详见 [L06.4](../06-memory-and-sync/04-warp-primitives-and-math.md)）：

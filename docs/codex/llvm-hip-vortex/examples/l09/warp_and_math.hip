@@ -36,9 +36,9 @@ __global__ void warp_and_math_probe(const float* in, float* math_out,
   if ((threadIdx.x % warpSize) == 0)
     shfl_out[i / warpSize] = v;
 
-  // 3) Device math: hardware fsqrt.s + baremetal libm expf
+  // 3) Device math: hardware fsqrt.s + SIMT libm expf (via __device__ wrappers in header)
   float x = in[i];
-  math_out[i] = std::sqrt(x + 1.0f) + std::exp(-0.25f * x);
+  math_out[i] = vx_sqrtf(x + 1.0f) + vx_expf(-0.25f * x);
 }
 
 int main() {

@@ -99,7 +99,17 @@ public:
       for (const MachineInstr &MI : MBB) {
         if (MI.isDebugInstr() || MI.isMetaInstruction())
           continue;
-        // 铁律 1：VX_SPLIT / VX_SPLIT_N 的下一条真实机器指令必须是条件分支（PC + 4）
+        // 铁律 1：VX_SPLIT / VX_SPLIT_N 自身禁止 rd == rs1（否则 token 覆写条件寄存器！）
+        if (MI.getOpcode() == RISCV::VX_SPLIT ||
+            MI.getOpcode() == RISCV::VX_SPLIT_N) {
+          if (MI.getOperand(0).getReg() == MI.getOperand(1).getReg()) {
+            MF.getFunction().getContext().emitError(
+                "Vortex SIMT violation: vx_split rd aliases rs1 (cond clobbered) in " +
+                MF.getName());
+            return false;
+          }
+        }
+        // 铁律 2：VX_SPLIT / VX_SPLIT_N 的下一条真实机器指令必须是条件分支（PC + 4）
         if (Prev && (Prev->getOpcode() == RISCV::VX_SPLIT ||
                      Prev->getOpcode() == RISCV::VX_SPLIT_N)) {
           if (!MI.isConditionalBranch()) {
@@ -111,7 +121,7 @@ public:
         }
         Prev = &MI;
       }
-      // 铁律 2：块尾绝不能以裸 VX_SPLIT 结束（缺紧邻条件分支）
+      // 铁律 3：块尾绝不能以裸 VX_SPLIT 结束（缺紧邻条件分支）
       if (Prev && (Prev->getOpcode() == RISCV::VX_SPLIT ||
                    Prev->getOpcode() == RISCV::VX_SPLIT_N)) {
         MF.getFunction().getContext().emitError(

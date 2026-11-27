@@ -126,6 +126,13 @@ public:
     LLVMContext &Ctx = M.getContext();
     Type *PtrTy = PointerType::get(Ctx, 0);
     SmallVector<GlobalValue *, 8> UsedGlobals;
+    struct KernelRecord {
+      std::string Name;
+      uint32_t TotalArgBytes;
+      uint32_t StaticLmemBytes;
+      SmallVector<KernelArgDesc, 8> Fields;
+    };
+    SmallVector<KernelRecord, 8> AllRecords;
 
     for (Function *Kernel : Kernels) {
       std::string OrigName = Kernel->getName().str();
@@ -207,8 +214,38 @@ public:
 
       Wrapper->addFnAttr("vortex-arg-blob-size", std::to_string(TotalSize));
       UsedGlobals.push_back(Wrapper);
-      // TODO(L07): 将 (OrigName, TotalSize, Descs) 序列化进只读全局段 .vortex_kargs 供 host 解析
+      // 记录本 kernel 的二进制元数据条目（将在循环结束后一次性写入 .vortex_kargs 段）
+      uint32_t StaticLmem = 0;
+      if (auto Attr = Kernel->getFnAttribute("vortex-static-lmem-bytes"); Attr.isValid())
+        Attr.getValueAsString().getAsInteger(10, StaticLmem);
+      AllRecords.push_back({OrigName, (uint32_t)TotalSize, StaticLmem, std::move(Descs)});
     }
+
+    // 序列化为共享容器格式 VXKARGS（完整二进制布局见 examples/include/vortex_fatbin_format.h）
+    SmallVector<uint8_t, 256> Blob;
+    auto appendU32 = [&](uint32_t V) {
+      for (int i = 0; i < 4; ++i) Blob.push_back(uint8_t((V >> (8 * i)) & 0xFF));
+    };
+    const char Magic[8] = {'V', 'X', 'K', 'A', 'R', 'G', 'S', '\0'};
+    Blob.append(Magic, Magic + 8);
+    appendU32(1);                               // version = 1
+    appendU32((uint32_t)AllRecords.size());     // num_kernels
+    for (const auto &Rec : AllRecords) {
+      appendU32((uint32_t)Rec.Name.size());
+      appendU32(Rec.TotalArgBytes);
+      appendU32(Rec.StaticLmemBytes);           // L06.1 填入静态 __shared__ 总字节数
+      appendU32((uint32_t)Rec.Fields.size());
+      Blob.append(Rec.Name.begin(), Rec.Name.end());
+      for (const auto &F : Rec.Fields) {
+        appendU32(F.Offset); appendU32(F.Size); appendU32(F.Align); appendU32(F.Kind);
+      }
+    }
+    auto *KArgsInit = ConstantDataArray::get(Ctx, Blob);
+    auto *KArgsGV = new GlobalVariable(M, KArgsInit->getType(), /*isConstant=*/true,
+                                       GlobalValue::ExternalLinkage, KArgsInit,
+                                       "__vortex_kargs_table");
+    KArgsGV->setSection(".vortex_kargs");
+    UsedGlobals.push_back(KArgsGV);
 
     appendToUsed(M, UsedGlobals);
     return true;

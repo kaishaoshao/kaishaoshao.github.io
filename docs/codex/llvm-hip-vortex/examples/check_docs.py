@@ -198,6 +198,7 @@ def main():
     expected_companion = [
         "examples/include/hip/hip_runtime.h",
         "examples/include/vortex_hip_device_runtime.h",
+        "examples/include/vortex_fatbin_format.h",
         "examples/l02/xvortex-mc.s",
         "examples/l02/xvortex-intrinsics.ll",
         "examples/l04/divergence-diamond.ll",
@@ -213,10 +214,12 @@ def main():
         "examples/l06/build_simt_libm.sh",
         "examples/l07/CMakeLists.txt",
         "examples/l07/hip_vortex.cpp",
+        "examples/l07/test_runtime_unit.cpp",
         "examples/l07/vecadd_e2e.hip",
         "examples/l08/debug_pipeline.sh",
         "examples/l08/trace_correlate.py",
         "examples/l09/run_suite.py",
+        "examples/verify_frontends.py",
     ]
     for rel in expected_companion:
         require((ROOT / rel).is_file(), f"missing companion example file: {rel}")

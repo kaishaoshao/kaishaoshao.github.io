@@ -197,7 +197,11 @@ public:
 } // namespace
 ```
 
-**容量越界硬防护**：静态 LMEM 字节数 `vortex-static-lmem-bytes` 写入元数据后，第 7 章 `libhipvortex` 在 `hipLaunchKernel(..., sharedMemBytes, ...)` 时校验 `static_lmem + sharedMemBytes <= device_lmem_size`，超限立刻返回 `hipErrorInvalidValue` 而非静默越界踩内存。
+**容量越界硬防护与硬件 LMEM 槽位联动**：
+1. **Pass 顺序**：在 `RISCVPassConfig::addIRPasses()` 中让 `RISCVVortexLowerSharedMemPass` 跑在 `RISCVVortexKEntryPass` **之前**（或在 `KEntryPass` 之后同步回写），这样 `vortex-static-lmem-bytes` 属性直接被 [L03.2](../03-kernel-abi-and-image/02-kentry-wrapper-and-abi.md) 序列化进 `.vortex_kargs` 的 `VxKArgsKernelHeader::static_lmem_bytes`（共享格式见 [`examples/include/vortex_fatbin_format.h`](../../examples/include/vortex_fatbin_format.h)）；
+2. **运行时总容量分配与校验**：第 7 章 `libhipvortex` 在 `hipLaunchKernel(..., sharedMemBytes, ...)` 时读取 `rk.static_lmem_bytes`，计算总需求 `total_lmem = rk.static_lmem_bytes + sharedMemBytes`：
+   - 若 `total_lmem > prop.sharedMemPerBlock` 立刻返回 `hipErrorInvalidValue`；
+   - 否则把 `total_lmem` 传入 Vortex CTA 派发配置（确保硬件 `CtaDispatcher` 为每个并发 CTA 分配互不重叠的 `total_lmem` 槽位，避免多 CTA 同核并发时动态 `__shared__` 互相踩踏）。
 
 ## 常见反例
 

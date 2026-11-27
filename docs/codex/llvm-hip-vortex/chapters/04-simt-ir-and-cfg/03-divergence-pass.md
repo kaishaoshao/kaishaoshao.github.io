@@ -55,6 +55,8 @@ def : Pat<(int_riscv_vortex_tmc GPR:$mask), (VX_TMC GPR:$mask)>;
 ```cpp
 // llvm/lib/Target/RISCV/RISCVVortexDivergencePass.cpp
 #include "RISCV.h"
+#include "RISCVSubtarget.h"
+#include "RISCVTargetMachine.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
@@ -120,9 +122,11 @@ static void lowerDivergentLoopLatch(Loop *L, BranchInst *BI, BasicBlock *Header,
 }
 
 class RISCVVortexDivergencePass : public FunctionPass {
+  const RISCVTargetMachine *TM = nullptr;
 public:
   static char ID;
-  RISCVVortexDivergencePass() : FunctionPass(ID) {}
+  explicit RISCVVortexDivergencePass(const RISCVTargetMachine *TM = nullptr)
+      : FunctionPass(ID), TM(TM) {}
 
   void getAnalysisUsage(AnalysisUsage &AU) const override {
     AU.addRequired<UniformityInfoWrapperPass>();
@@ -133,9 +137,11 @@ public:
 
   bool runOnFunction(Function &F) override {
     // 语义转换：严禁被 optnone / -O0 跳过！
-    // 注意：此处先演示按 vortex-hip-kernel 门控；在 L05.2 引入非内联 __device__ helper 后，
-    // 将统一放宽为“目标 Subtarget 开启 hasVendorXVortex() 的全部非声明设备函数”。
-    if (F.isDeclaration() || !F.hasFnAttribute("vortex-hip-kernel"))
+    // 统一按 Subtarget::hasVendorXVortex() 门控，同时覆盖 __global__ 核函数与
+    // -O0 非内联 __device__ helper（详见 L05.2），不再仅限于 vortex-hip-kernel！
+    if (F.isDeclaration())
+      return false;
+    if (TM && !TM->getSubtarget<RISCVSubtarget>(F).hasVendorXVortex())
       return false;
 
     const auto &UI  = getAnalysis<UniformityInfoWrapperPass>().getUniformityInfo();
@@ -235,8 +241,8 @@ public:
 } // namespace
 
 char RISCVVortexDivergencePass::ID = 0;
-FunctionPass *llvm::createRISCVVortexDivergencePass() {
-  return new RISCVVortexDivergencePass();
+FunctionPass *llvm::createRISCVVortexDivergencePass(const RISCVTargetMachine *TM) {
+  return new RISCVVortexDivergencePass(TM);
 }
 ```
 
@@ -259,16 +265,17 @@ INITIALIZE_PASS_END(RISCVVortexDivergencePass, "riscv-vortex-divergence",
 
 三处文件注册清单：
 1. `llvm/lib/Target/RISCV/CMakeLists.txt`：加入 `RISCVVortexDivergencePass.cpp`；
-2. `llvm/lib/Target/RISCV/RISCV.h`：声明 `createRISCVVortexDivergencePass()` 与 `initializeRISCVVortexDivergencePass(PassRegistry &)`；
+2. `llvm/lib/Target/RISCV/RISCV.h`：声明 `createRISCVVortexDivergencePass(const RISCVTargetMachine *TM = nullptr)` 与 `initializeRISCVVortexDivergencePass(PassRegistry &)`；
 3. `llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`：在 `LLVMInitializeRISCVTarget` 调用 `initializeRISCVVortexDivergencePass(*PR);`，并在 `RISCVPassConfig::addIRPasses()` 按严格顺序挂载：
 
 ```cpp
 // 放在 if (getOptLevel() != CodeGenOptLevel::None) 之外，确保 -O0 也执行！
-addPass(createRISCVVortexKEntryPass());
+addPass(createRISCVVortexLowerSharedMemPass()); // 先算 static_lmem_bytes 属性
+addPass(createRISCVVortexKEntryPass());         // 打包 __vx_kentry_* 与 .vortex_kargs
 addPass(createUnifyFunctionExitNodesPass());
-addPass(createLoopSimplifyPass()); // 保证每个循环都有唯一 LoopPreheader 存放 orig_tmask
+addPass(createLoopSimplifyPass());              // 保证每个循环都有唯一 LoopPreheader
 addPass(createStructurizeCFGPass(/*SkipUniformRegions=*/true));
-addPass(createRISCVVortexDivergencePass());
+addPass(createRISCVVortexDivergencePass(&getRISCVTargetMachine()));
 ```
 
 ## 四、验证共享 IPDOM 逆序与循环掩码的 `lit` 测试

@@ -48,10 +48,14 @@ struct dim3 {
       : x(vx), y(vy), z(vz) {}
 };
 
-#ifdef __HIP_DEVICE_COMPILE__
-#include "vortex_hip_device_runtime.h"
-#else
+#if defined(__HIP__) || defined(__CUDA__)
+// In HIP single-source compilation, Clang parses __global__/__device__ bodies during
+// BOTH host and device passes! Device API declarations must be visible in both passes;
+// only target-specific RV64 builtin bodies are guarded by __HIP_DEVICE_COMPILE__.
+#include "../vortex_hip_device_runtime.h"
+#endif
 
+// Host runtime API declarations (also visible during device parse so host main() parses cleanly)
 typedef enum hipError_t {
   hipSuccess = 0,
   hipErrorInvalidValue = 1,
@@ -123,6 +127,9 @@ hipError_t hipEventQuery(hipEvent_t event);
 hipError_t hipEventElapsedTime(float* ms, hipEvent_t start, hipEvent_t stop);
 
 // Hidden launch ABI symbols emitted by Clang CGCUDANV.cpp for <<<grid, block>>>
+// Declare both legacy hipConfigureCall (-cc1 default) and new-launch-api __hipPushCallConfiguration.
+hipError_t hipConfigureCall(dim3 gridDim, dim3 blockDim, size_t sharedMem = 0,
+                            hipStream_t stream = nullptr);
 unsigned __hipPushCallConfiguration(dim3 gridDim, dim3 blockDim,
                                     size_t sharedMem = 0,
                                     hipStream_t stream = nullptr);
@@ -138,5 +145,3 @@ hipError_t hipLaunchKernel_spt(const void* function_address, dim3 numBlocks,
 #ifdef __cplusplus
 } // extern "C"
 #endif
-
-#endif // __HIP_DEVICE_COMPILE__

@@ -235,7 +235,10 @@ int hipLaunchKernel_spt(const void*, dim3, dim3, void**, size_t, void*) {
 ## 这一节的产出
 
 - `libhipvortex` 核心头文件与注册/序列化/内存映射 C++ 源码，以及 5 项独立单元测试清单。
-- 配套独立可构建的 CMake 工程骨架已落地本仓库：[`examples/l07/CMakeLists.txt`](../../examples/l07/CMakeLists.txt)、[`examples/l07/hip_vortex.cpp`](../../examples/l07/hip_vortex.cpp) 与公共头文件 [`examples/include/hip/hip_runtime.h`](../../examples/include/hip/hip_runtime.h)。
+- 配套完整可编译、可运行单元测试的工程代码已落地本仓库：
+  - 共享 `VXFATBIN` + `VXKARGS` 容器格式：[`examples/include/vortex_fatbin_format.h`](../../examples/include/vortex_fatbin_format.h)
+  - 完整 25 接口 `libhipvortex` 实现：[`examples/l07/hip_vortex.cpp`](../../examples/l07/hip_vortex.cpp) 与 [`examples/l07/CMakeLists.txt`](../../examples/l07/CMakeLists.txt)
+  - 独立宿主单元测试（实测覆盖内存往返、偏移、越界/溢出拒绝、`VXFATBIN`/`VXKARGS` 解析、`static_lmem_bytes` 超限拒绝、Stream/Event 与 `hipLaunchKernel_spt` 拒绝）：[`examples/l07/test_runtime_unit.cpp`](../../examples/l07/test_runtime_unit.cpp)
 
 ---
 

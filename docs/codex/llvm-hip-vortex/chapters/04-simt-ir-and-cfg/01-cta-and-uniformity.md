@@ -96,7 +96,10 @@ ValueUniformity RISCVTTIImpl::getValueUniformity(const Value *V) const {
     case Intrinsic::riscv_vortex_cta_tid_y:
     case Intrinsic::riscv_vortex_cta_tid_z:
     case Intrinsic::riscv_vortex_thread_id:
-    case Intrinsic::riscv_vortex_active_threads:
+    case Intrinsic::riscv_vortex_shfl_up:
+    case Intrinsic::riscv_vortex_shfl_down:
+    case Intrinsic::riscv_vortex_shfl_bfly:
+    case Intrinsic::riscv_vortex_shfl_idx:
       return ValueUniformity::NeverUniform;
     case Intrinsic::riscv_vortex_cta_bid_x:
     case Intrinsic::riscv_vortex_cta_bid_y:
@@ -107,11 +110,15 @@ ValueUniformity RISCVTTIImpl::getValueUniformity(const Value *V) const {
     case Intrinsic::riscv_vortex_cta_gdim_x:
     case Intrinsic::riscv_vortex_cta_gdim_y:
     case Intrinsic::riscv_vortex_cta_gdim_z:
+    case Intrinsic::riscv_vortex_cta_id:
+    case Intrinsic::riscv_vortex_cta_size:
+    case Intrinsic::riscv_vortex_cta_lmem_addr:
+    case Intrinsic::riscv_vortex_active_threads:
     case Intrinsic::riscv_vortex_vote_all:
     case Intrinsic::riscv_vortex_vote_any:
     case Intrinsic::riscv_vortex_vote_uni:
     case Intrinsic::riscv_vortex_vote_ballot:
-      return ValueUniformity::AlwaysUniform; // warp 级归约结果对本 warp 所有活跃 lane 相同！
+      return ValueUniformity::AlwaysUniform; // 同 CTA/warp 内所有活跃 lane 恒等！
     default:
       break;
     }

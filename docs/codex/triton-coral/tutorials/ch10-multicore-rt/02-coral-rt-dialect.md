@@ -15,6 +15,76 @@
 
 TableGen 的输入、输出命名和各个开关见 [check_dialects.py](../../examples/ch10/check_dialects.py)。采用项目 CMake 时沿用 [第 5.1 节](../ch05-structured-tts/01-tts-subset.md) 的 `mlir_tablegen` 和生成目标依赖模式。把两个 dialect 注册进控制侧 pass 的 registry。若要直接用 `triton-opt` 测试，也要将注册和库链接加到该工具。
 
+### 1) TableGen 定义：`include/Dialect/CoralRT/CoralRT.td`（附逐行注释）
+
+```tablegen
+#ifndef CORAL_RT_TD
+#define CORAL_RT_TD
+include "mlir/IR/OpBase.td"
+include "mlir/IR/AttrTypeBase.td"
+
+// 声明 coral_rt 控制面方言；useDefaultTypePrinterParser = 1 自动生成 !coral_rt.event 的解析/打印。
+def CoralRT_Dialect : Dialect {
+  let name = "coral_rt";
+  let cppNamespace = "::mlir::coral::rt";
+  let useDefaultTypePrinterParser = 1;
+}
+
+// 自定义事件类型 !coral_rt.event：在 SSA 图中把 DMA 搬运与核启动串联成无环依赖图。
+def CoralRT_Event : TypeDef<CoralRT_Dialect, "Event"> {
+  let mnemonic = "event";
+  let assemblyFormat = "";
+}
+
+class CoralRT_Op<string mnemonic, list<Trait> traits = []>
+    : Op<CoralRT_Dialect, mnemonic, traits>;
+
+// coral_rt.launch：描述一次多核 kernel 派发。
+// - AttrSizedOperandSegments：因为同时存在两个可变长操作数段（args 和 dependencies），
+//   必须加此 Trait，由 operandSegmentSizes 属性区分参数和前驱事件的分界。
+def CoralRT_LaunchOp : CoralRT_Op<"launch", [AttrSizedOperandSegments]> {
+  let arguments = (ins FlatSymbolRefAttr:$kernel, DenseI32ArrayAttr:$grid,
+                       I32Attr:$core_mask, Variadic<I32>:$args,
+                       Variadic<CoralRT_Event>:$dependencies);
+  let results = (outs CoralRT_Event:$done);
+  let hasVerifier = 1;
+}
+
+def CoralRT_WaitOp : CoralRT_Op<"wait"> {
+  let arguments = (ins CoralRT_Event:$event);
+}
+
+def CoralRT_JoinOp : CoralRT_Op<"join"> {
+  let arguments = (ins CoralRT_Event:$left, CoralRT_Event:$right);
+  let results = (outs CoralRT_Event:$done);
+  let hasVerifier = 1;
+}
+#endif
+```
+
+### 2) 接入 `third_party/coral/` CMake 与 `triton_coral.cc`
+
+在 `include/Dialect/CoralRT/CMakeLists.txt` 生成 6 个 `.inc` 文件（相比 `Coral.td` 多了 `Types.{h,cpp}.inc` 以支持自定义类型 `!coral_rt.event`）：
+
+```cmake
+set(LLVM_TARGET_DEFINITIONS CoralRT.td)
+mlir_tablegen(CoralRTDialect.h.inc   -gen-dialect-decls  -dialect=coral_rt)
+mlir_tablegen(CoralRTDialect.cpp.inc -gen-dialect-defs   -dialect=coral_rt)
+mlir_tablegen(CoralRTTypes.h.inc     -gen-typedef-decls  -typedefs-dialect=coral_rt)
+mlir_tablegen(CoralRTTypes.cpp.inc   -gen-typedef-defs   -typedefs-dialect=coral_rt)
+mlir_tablegen(CoralRTOps.h.inc       -gen-op-decls       -op-include-regex=coral_rt\..*)
+mlir_tablegen(CoralRTOps.cpp.inc     -gen-op-defs        -op-include-regex=coral_rt\..*)
+add_public_tablegen_target(TritonCoralRTDialectIncGen)
+```
+
+在 `triton_coral.cc` 的 `load_coral_dialects()`（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md#step-3-接入-third_partycoral-构建链与-load_dialects)）中追加注册，使 Triton Python 前端和 `triton-opt` 都能直接解析三个 Coral 专属方言：
+
+```cpp
+context.loadDialect<mlir::coral::CoralDialect,
+                    mlir::coral::rt::CoralRTDialect,
+                    mlir::coral::mem::CoralMemDialect>();
+```
+
 ```cpp
 registry.insert<mlir::coral::rt::CoralRTDialect,
                 mlir::coral::mem::CoralMemDialect>();

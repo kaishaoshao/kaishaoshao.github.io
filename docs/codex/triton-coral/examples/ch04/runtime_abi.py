@@ -51,11 +51,15 @@ def allocate_i32(session, values):
     raise MemoryError("NC_DEVICE_CAPACITY")
 
 
+_PTR_KINDS = {"*i1", "*i8", "*i16", "*i32", "*i64", "*f32", "*fp32"}
+_SCALAR_KINDS = {"i1", "i8", "i16", "i32", "f32", "fp32"}
+
+
 def select_abi(kinds, requested=0):
-    if any(kind not in ("*i32", "i32") for kind in kinds):
+    if any(kind not in _PTR_KINDS and kind not in _SCALAR_KINDS for kind in kinds):
         raise ValueError("NC_UNSUPPORTED_ARG")
-    np = kinds.count("*i32")
-    ns = kinds.count("i32")
+    np = sum(1 for kind in kinds if kind in _PTR_KINDS)
+    ns = sum(1 for kind in kinds if kind in _SCALAR_KINDS)
     version = requested or (2 if np <= 3 and ns <= 4 else 3)
     if version not in CAPACITY:
         raise ValueError("NC_ABI_VERSION")

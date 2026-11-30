@@ -6,7 +6,19 @@
 
 ## 2. 接入前端与后端 verifier
 
-把 [dot_contract.py](../../examples/ch07/dot_contract.py) 的两个函数放到 `backend/compiler.py` 的模块级作用域。前端回调给出目标下界，转换时再用形状检查限制首版叶函数支持的组合。
+先在 `third_party/coral/backend/compiler.py` 的 `CoralOptions`（保留第 2–5 章已有字段）中一次性补齐 Triton `tl.dot` 前端会读取的目标能力字段（[8.5 节](../ch08-single-core-coverage/05-fp16-dot-and-attention.md) 扩展 FP16 时直接沿用，无需再改 `CoralOptions`）：
+
+```python
+  # [7.1 新增] Triton tl.dot 前端契约字段（锁定 IEEE 精度，禁用隐式低精度/FP8）
+  backend_name: str = "coral"
+  default_dot_input_precision: str = "ieee"
+  allowed_dot_input_precisions: tuple[str, ...] = ("ieee",)
+  max_num_imprecise_acc_default: int = 0
+  supported_fp8_dtypes: tuple[str, ...] = ()
+  deprecated_fp8_dot_operand_dtypes: tuple[str, ...] = ()
+```
+
+再把下面与 [dot_contract.py](../../examples/ch07/dot_contract.py) 对应的回调放到 `backend/compiler.py` 的模块级作用域（统一命名为 `coral_min_dot_size`；8.5 节只需在此函数里追加 `tl.float16` 分支）：
 
 ```python
 import triton.language as tl
@@ -15,10 +27,10 @@ MIN_DOT = (16, 16, 32)
 HW_STEP = (16, 16, 4)
 
 
-def min_dot_size(lhs, rhs):
-    if lhs.scalar != tl.int8 or rhs.scalar != tl.int8:
-        raise ValueError("NC_UNSUPPORTED_DTYPE")
-    return MIN_DOT
+def coral_min_dot_size(lhs, rhs):
+    if lhs.scalar == tl.int8 and rhs.scalar == tl.int8:
+        return MIN_DOT
+    raise ValueError("NC_UNSUPPORTED_DTYPE")
 
 
 def verify_tile(m, n, k):
@@ -26,10 +38,11 @@ def verify_tile(m, n, k):
         raise ValueError("NC_UNSUPPORTED_SHAPE")
 ```
 
-在 `get_codegen_implementation()` 保留已有字典，加入同名回调。
+在 `CoralBackend.get_codegen_implementation()` 中登记回调：
 
 ```python
-implementation["min_dot_size"] = min_dot_size
+  def get_codegen_implementation(self, options):
+    return {"min_dot_size": coral_min_dot_size}
 ```
 
 当前首批逻辑 tile 固定为 `16×16×32`。在 matrix conversion 再调用等价的 `verify_tile()`，检查实际形状、操作数 signed INT8、累加器 INT32。硬件 Zvt 每个叶函数处理 `16×16×4`，因此逻辑 K=32 会发生多个 K 子块的累加。运行时 M/N/K 的最后一块允许不整除。

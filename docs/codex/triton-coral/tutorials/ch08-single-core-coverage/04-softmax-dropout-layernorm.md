@@ -12,7 +12,7 @@
 
 ## 2. 把叶函数接到转换组件
 
-将完整的 [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c) 放到后端 `runtime/`，按 [2.5 的静态链接步骤](../ch02-scalar-single-core/05-static-elf.md) 编译设备对象。在现有转换组件分析实际 TTIR 的布局、有效区和 alias，给匹配路径声明设备函数并生成 LLVM 调用。第 5 章的 MemRef 内部描述符提供行偏移和 stride，传给叶函数的 `cols` 是逻辑有效列数。
+将完整的 [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c) 放到 `third_party/coral/backend/runtime/`，并在 [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 预留的 `compiler.py` `_RUNTIME_EXTRA_SRCS` 中加入 `"PortableWorkloadLeaves.c"`（自动随 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 的 `make_elf()` 静态链接并纳入缓存哈希）。在现有转换组件分析实际 TTIR 的布局、有效区和 alias，给匹配路径声明设备函数并生成 LLVM 调用。第 5 章的 MemRef 内部描述符提供行偏移和 stride，传给叶函数的 `cols` 是逻辑有效列数。
 
 `coral_softmax_row_f32` 使用减去最大值后的非正指数近似，首版接受有限输入。Y 可暂存分子，要求输出与输入相离或精确原地。任意带洞的 mask 要保留逐 lane 谓词。有限输入、非有限输入和指数下溢分别验收。
 
@@ -51,3 +51,5 @@ python3 -B docs/codex/triton-coral/examples/ch08/check_workload_leaves.py \
 ```
 
 预期 `PASS 26 portable leaf checks`。本节包含 6 个 Softmax、4 个 Philox/Dropout、4 个 LayerNorm 检查，其余检查由 8.5 使用。RV32 对象无未解析符号，反汇编包含 `mulhu`、`fdiv.s`、`fsqrt.s`。数值在宿主上用同一 C 源码与独立参考核对，真实源 kernel 另跑 [官方测试](02-single-core-acceptance.md#运行新增的官方源码测试)。正式 backend 还要把实际 TTIR 的调用、ELF 与设备读回对应起来。
+
+下一节补齐 FP16 点积与官方矩阵工作负载：[8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md)。

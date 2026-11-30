@@ -38,6 +38,56 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
 }
 ```
 
+## 3.5 接入 Coral 后端：`start.S`、`compiler.py` 与 `StandardPipeline` 升级
+
+为了把 RVV 向量指令真正无缝接到第 2–5 章已经建好的后端工程里，需要同步做三处最小增量升级（后续第 7、8 章的矩阵与数学叶函数都直接复用这里的钩子）：
+
+### 1) 升级 `third_party/coral/backend/runtime/start.S`（开启 `mstatus.VS`）
+
+[2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 的 `start.S` 只开启了浮点单元状态 `mstatus.FS`（bit[14:13] = `0x6000`）。在裸机上执行任何 RVV 指令（如 `vsetvli` / `vle32.v`）之前，**必须同步开启向量扩展状态 `mstatus.VS`（bit[10:9] = `0x0600`）**，否则硬件会直接触发非法指令异常：
+
+```asm
+  /* [6.1 升级 2.5] 同时开启 mstatus.FS (0x6000) 与 mstatus.VS (0x0600)，
+   * 对应 bit[14:13]=11 与 bit[10:9]=11。第 7 章开启 Zvt 时再补充矩阵状态位。 */
+  li t0, 0x6600
+  csrs mstatus, t0
+  fscsr zero
+```
+
+### 2) 升级 `third_party/coral/backend/compiler.py`（RVV 编译参数与叶函数静态链接钩子）
+
+1. 将 2.5 的 `_CORAL_FLAGS` 升级为启用 RVV 整数/单精度向量子集（`zve32x` + `zvl128b`）：
+   ```python
+   # [6.1 升级 2.5] 追加 _zve32x_zvl128b；若需同时保留纯标量配置，可按 CoralOptions 切换。
+   _CORAL_FLAGS = ("-march=rv32imf_zicsr_zve32x_zvl128b", "-mabi=ilp32", "-mno-relax")
+   ```
+2. 在 `compiler.py` 顶部增加 `_RUNTIME_EXTRA_SRCS: tuple[str, ...] = ()`，并在 `hash()` 与 `make_elf()` 中统一编译、静态链接其中列出的设备端 C 叶函数（第 6 章挂 `collectives.c`，第 7 章挂 `matmul.c` / `zvt.c`，第 8 章挂 `PortableWorkloadLeaves.c` / `HalfMatmul.c`）：
+   ```python
+   # [6.1 新增] 第 6–8 章按需追加的设备端静态叶函数（位于 backend/runtime/ 下）。
+   _RUNTIME_EXTRA_SRCS: tuple[str, ...] = (
+       # "collectives.c",  # 6.2 节放入 runtime/ 后取消注释
+   )
+
+   # 在 make_elf() 编译完 start.o / entry.o / kernel.o 之后追加：
+   extra_objs = []
+   for src_name in _RUNTIME_EXTRA_SRCS:
+     obj = work / f"{Path(src_name).stem}.o"
+     run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
+         "-I", str(_RUNTIME), "-c", str(_RUNTIME / src_name), "-o", str(obj))
+     extra_objs.append(str(obj))
+
+   # 传给 ld.lld 时把 *extra_objs 附在 kernel.o 之后即可（同时把 _RUNTIME_EXTRA_SRCS 纳入 hash()）。
+   ```
+
+### 3) 在 5.6 的 `addCoralStandardLLVM()` 中挂载 Vector → LLVM
+
+在 [5.6 节 `StandardPipeline.cpp`](../ch05-structured-tts/06-converge-structured.md) 的 `addCoralStandardLLVM()` 中，当引入向量化转换后，只需在 `createConvertSCFToControlFlowPass()` 之后、`createFinalizeMemRefToLLVMConversionPass()` 之前追加 `createConvertVectorToLLVMPass()`（并链接 `MLIRVectorToLLVM`）：
+
+```cpp
+  // [6.1 新增] 把 vector.maskedload / maskedstore / reduction 降成 LLVM 向量与 masked intrinsic。
+  pm.addPass(mlir::createConvertVectorToLLVMPass());
+```
+
 ## 4. 核对 lowering 与设备证据
 
 [collectives.c](../../examples/ch06/collectives.c) 给出了实际 RV32 RVV 分段实现。用 [6.3 的脚本](03-rvv-instructions.md#2-编译运行并检查指令) 在两种 VLEN 下比较结果。第 6.1 节的 MLIR 例子仍用于观察任意 mask 怎样变成 LLVM masked intrinsic。

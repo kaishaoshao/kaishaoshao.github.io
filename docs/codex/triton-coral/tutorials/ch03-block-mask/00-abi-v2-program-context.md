@@ -2,180 +2,447 @@
 
 ## 1. 这节课做什么
 
-`S2-00` 将 [2.4 的固定二指针入口](../ch02-scalar-single-core/04-runtime-wrapper.md) 扩展到 `block_add(X, Y, N, DELTA, BLOCK)`。先把运行时的 `X/Y/N` 按顺序传给设备函数，再多传一个指向 v2 帧的内部参数，供 `tl.program_id` 和 `tl.num_programs` lowering 使用。三指针 `vector_add` 和单输出指针的网格样例使用同一个生成器。
+在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中，我们已经建立了 `backend/entry_codegen.py`（带 `with_context` 开关）和 `metadata["coral_arg_kinds"]`。但第 2 章生成的标量 kernel 还无法读取逻辑坐标 `tl.program_id(axis)` 与 `tl.num_programs(axis)`。
 
-| 改动位置 | 这一课的交付 |
+本节直接基于 2.4/2.5 的代码做两步轻量增量升级（**不改字段名、不推翻 `entry_codegen.py`、完整保留 2.4 的全部标量类型支持**）：
+
+| 改动位置 | 相对 2.4/2.5 的增量变动 |
 | --- | --- |
-| `third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 放宽 `FuncLowering` 的双指针限制。转换 public void 函数后追加 context 参数，按轴从帧读取逻辑坐标。 |
-| `third_party/coral/backend/compiler.py` | 在 `make_llir()` 记录转换前的运行时参数类型与顺序，在 `make_elf()` 生成对应入口。 |
-| `third_party/coral/backend/runtime/` | 复用 `start.S`、`task_abi.h` 和 `link.ld`。本节在隔离目录验证生成的 C 入口。控制核的连续启动见 [3.3](03-sequential-multi-program.md)。 |
+| `third_party/coral/backend/compiler.py` | `make_elf()` 统一调用 2.5 已写好的 `emit_entry(name, kinds, version=2, with_context=True)`，不再走 2.5 的静态两指针分支（因为现在每个公开 kernel 末尾都会多一个隐藏 context 指针）。 |
+| `third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 在 2.4 完整版上新增 `#include "mlir/Interfaces/FunctionInterfaces.h"`、`appendAbiContextArgument()` 与 `ContextFieldLowering`，接通 `tt.get_program_id`（偏移 word 2）与 `tt.get_num_programs`（偏移 word 5）。 |
 
-开始本章前，先确认 2.2 的标量 store、2.4 的入口包装和 2.5 的静态 ELF 已经通过各自的测试。建议先用一个标量 kernel 打通坐标读取，再加 3.1 的 tensor block。下文分别检查真实 Triton 编译、独立生成的 ABI 入口和参考 IR。
+> **对第 2 章 LLVM IR 签名的预期影响（重要）**：
+> 从本节起，`appendAbiContextArgument()` 会给每个公开 void `tt.func` 的参数列表末尾追加一个隐藏的 ABI 帧指针（`!llvm.ptr`）。因此 `scalar_copy(X, Y)` / `scalar_add(X, Y)` 生成的 LLVM IR 签名会从 `(ptr %0, ptr %1)` 变为 `(ptr %0, ptr %1, ptr %2)`。
+> - `2-1.sh` ~ `2-4.sh`（检查 IR/汇编与 `fsqrt.s`）和 `build_elf.py` 全部继续正常通过；
+> - 因为 `make_elf()` 同步改为了 `with_context=True`，ELF 入口会自动把 `args` 传进最后一个参数，与新签名严格对齐。
 
-## 2. 生成和 LLVM 签名一致的入口
+## 2. 在 `backend/compiler.py` 打开 `with_context=True`
 
-`constexpr` 在生成 TTIR 时已特化。取实际 `tt.func` 的参数类型，或在 AOT 驱动构造 `ASTSource` 时按 kernel 的形参索引保留参数类型，去掉 `constexpr`，并与 TTIR 的函数签名核对。参数类型序列要和 kernel 符号一起传给 `make_elf()`。实际绑定按序消费两套槽位，不能先调用所有指针，再调用所有标量。
-
-在 `backend/compiler.py` 的 `make_llir()` 中，把下面几行放在 `pm.run()` 之前。`get_function_signature()` 是当前 Triton Python 绑定提供的接口。可用它替换 ch02 中用于取入口名的文本正则。指针地址空间仍由 C++ 转换检查。
-
-```python
-    name = src.get_entry_func_name()
-    if not name:
-      raise ValueError("no public Coral kernel in TTIR")
-    # 此时模块仍是 TTIR，签名中只保留运行时参数。
-    metadata["name"] = name
-    metadata["v2_arg_kinds"] = src.get_function_signature(src.get_function(name))
-```
-
-在 `make_elf()` 的临时目录中，将 2.5 编译的固定 `entry.c` 换成生成文件。保留原有 SDK 和链接脚本，入口已经直接引用实际符号，可以移除 `--defsym=coral_kernel=...`。将生成器放在 `compiler.py`。如果移除旧的固定 `entry.c`，也在 `_RUNTIME_FILES` 中移除该条目。保留对 `start.S`、`task_abi.h` 和 `link.ld` 的缓存依赖。
+因为 2.5 已经写好了 `backend/entry_codegen.py` 并在 `make_ttir()` 记录了 `metadata["coral_arg_kinds"]`，本节在 `backend/compiler.py` 中只需要改 `make_elf()` 的第 3、4 步（约 10 行）：
 
 ```python
-      entry_c = work / "entry.c"
-      entry_c.write_text(emit_v2_entry(name, metadata["v2_arg_kinds"]), encoding="utf-8")
+      # [3.0 升级] 统一改由 entry_codegen.py 生成带末尾 `const NcKernelArgs *args` 的入口，
+      # 与 C++ Pass 中 appendAbiContextArgument() 追加的隐藏 context 参数严格对齐。
+      entry_src = work / "entry.c"
+      entry_src.write_text(
+          emit_entry(name, kinds, version=2, with_context=True),
+          encoding="utf-8",
+      )
       run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
-          "-I", str(_RUNTIME), "-c", str(entry_c), "-o", str(entry))
+          "-I", str(_RUNTIME), "-c", str(entry_src), "-o", str(entry_o))
+
+      # 入口源码已经直接调用目标函数名 {name}，不再需要 --defsym=coral_kernel=...。
+      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+          "-T", str(_RUNTIME / "link.ld"),
+          str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
 ```
 
-先按 [第一次运行](../../README.md#第一次运行) 设置环境。在同一个 shell 准备后续三节复用的目录。
+> 顺便可在 `_RUNTIME_FILES` 中保留或去掉静态 `entry.c`（保留也无害，仍可用于对照阅读）。`entry_codegen.py` 本身无需修改——2.5 已经同时兼容 MLIR `get_function_signature()` 返回的 `'*f32'` / `'f32'` 与 Triton 拼写 `'*fp32'` / `'fp32'`，并预留了 `with_context=True`。
 
-```bash
-export TRITON_BACKENDS_IN_TREE=1 TRITON_DEFAULT_BACKEND=coral
-s2="$CORAL_TEST_OUT/ch03"
-mkdir -p "$s2"
-```
+## 3. 完整合并版 `TritonCoralToLLVM.cpp`（2.1–2.4 + 3.0，已通过 LLVM 24 编译验证）
 
-把下面的 Python 源码存为 `"$s2/v2_entry.py"`。接到正式后端时，可以在 `make_elf()` 的临时目录写生成的 `entry.c`，沿用 2.5 的编译与静态链接命令。
+> **两个实测避坑设计**：
+> 1. **为什么用 `FunctionOpInterface` 而不是 `op->getParentRegion()->getParentOp()`？** 如果用户在 `if` 或 `for` 循环体内调用 `tl.program_id(0)`，直接父 Op 是 `scf.if` / `scf.for` 而不是函数；`op->template getParentOfType<FunctionOpInterface>()` 可以穿透任意层嵌套控制流，且同时兼容尚未转换的 `tt.func` 和已经转换的 `llvm.func`！
+> 2. **为什么用 `getTypeConverter()->materializeTargetConversion(...)`？** `UnrealizedConversionCastOp` 是可变结果 Op，在 LLVM 24 中不能调用单结果版 `rewriter.createOrFold<UnrealizedConversionCastOp>`（会报编译错误）；通过 `materializeTargetConversion` 构造的类型桥接既能过编译，又会被 `applyFullConversion` 自动消解。
 
-```python
-import re
-
-
-def emit_v2_entry(symbol, kinds):
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
-        raise ValueError("invalid Coral kernel symbol")
-    types = []
-    operands = []
-    binding = scalar = 0
-    # 按函数形参顺序组装实参，设备帧的两类槽位分别计数。
-    for kind in kinds:
-        if kind == "*i32" and binding < 3:
-            types.append("int32_t *")
-            operands.append(f"(int32_t *)(uintptr_t)args->bindings[{binding}]")
-            binding += 1
-        elif kind == "i32" and scalar < 4:
-            types.append("uint32_t")
-            operands.append(f"args->scalars[{scalar}]")
-            scalar += 1
-        else:
-            raise ValueError("unsupported v2 argument type or too many slots")
-    # 隐藏参数指向整份 ABI 帧，坐标直接从其中读取。
-    types.append("const NcKernelArgs *")
-    operands.append("args")
-
-    return f'''#include <stddef.h>
-#include <stdint.h>
-#include "task_abi.h"
-
-_Static_assert(sizeof(uintptr_t) == 4, "expected RV32");
-_Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame");
-_Static_assert(offsetof(NcKernelArgs, program_id) == 8, "unexpected program_id");
-_Static_assert(offsetof(NcKernelArgs, grid) == 20, "unexpected grid");
-
-extern void {symbol}({", ".join(types)});
-
-void kernel_entry(const NcKernelArgs *args) {{
-  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
-    return;
-  {symbol}({", ".join(operands)});
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
-}}
-'''
-```
-
-`uint32_t` 形参把 v2 槽中的 32 位原样送进 LLVM `i32`；比较按 TTIR 的谓词决定有符号或无符号。`args` 是设备本地帧指针，由 `_start` 传给 `kernel_entry()`，不占 `bindings[]` 或 `scalars[]`。对于 `vector_add`，调用顺序是 `X, Y, Z, N, args`。若形参是 `X, i32, Y`，生成器会按 `bindings[0], scalars[0], bindings[1]` 交错传参。编译缓存要随 ABI、入口生成逻辑和影响代码的特化信息变化。
-
-## 3. 在 pass 中接逻辑坐标
-
-在 `FuncLowering::matchAndRewrite()` 中，替换 2.4 的固定二指针检查，沿用 2.2 的 `isGlobalI32Pointer()`。原有的 public、非外部定义和 void 返回检查继续保留。
+下面给出 **3.0 完成时的完整 `lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp`**（完整保留 2.1–2.4 全部标量代码，新增部分已用 `[3.0 新增]` 标出）：
 
 ```cpp
-    unsigned bindings = 0;
-    unsigned scalars = 0;
-    for (Type input : op.getFunctionType().getInputs()) {
-      if (isGlobalI32Pointer(input))
-        ++bindings;
-      else if (input.isInteger(32))
-        ++scalars;
-      else
-        return rewriter.notifyMatchFailure(op, "expected v2 *i32 or i32 argument");
-    }
-    if (bindings > 3 || scalars > 4)
-      return rewriter.notifyMatchFailure(op, "v2 argument slots exceeded");
-```
+#include "TritonCoralToLLVM/TritonCoralToLLVM.h"
 
-调用 2.1 的 `convertFuncOpToLLVMFuncOp()` 后、擦除原函数前，追加隐藏的 LLVM 指针参数。`insertArgument()` 同步修改函数类型和入口块，后续坐标 pattern 可读取入口块的最后一个参数。
+#include "mlir/Conversion/ArithToLLVM/ArithToLLVM.h"             // [沿用 2.3]
+#include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h" // [沿用 2.4]
+#include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVM.h"        // [沿用 2.1]
+#include "mlir/Conversion/LLVMCommon/ConversionTarget.h"         // [沿用 2.1]
+#include "mlir/Conversion/LLVMCommon/LoweringOptions.h"          // [沿用 2.1]
+#include "mlir/Conversion/LLVMCommon/TypeConverter.h"            // [沿用 2.1]
+#include "mlir/Conversion/MathToLLVM/MathToLLVM.h"               // [沿用 2.4]
+#include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"   // [沿用 2.4]
+#include "mlir/Conversion/UBToLLVM/UBToLLVM.h"                   // [沿用 2.4]
+#include "mlir/Dialect/Arith/IR/Arith.h"                         // [沿用 2.3]
+#include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"             // [沿用 2.4]
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"                     // [沿用 2.1]
+#include "mlir/Dialect/Math/IR/Math.h"                           // [沿用 2.4]
+#include "mlir/Dialect/SCF/IR/SCF.h"                             // [沿用 2.4]
+#include "mlir/Dialect/UB/IR/UBOps.h"                            // [沿用 2.4]
+#include "mlir/IR/BuiltinOps.h"                                  // [沿用 2.1]
+#include "mlir/Interfaces/FunctionInterfaces.h"                  // [3.0 新增] FunctionOpInterface
+#include "triton/Dialect/Triton/IR/Dialect.h"                    // [沿用 2.1]
+#include "llvm/IR/DataLayout.h"                                  // [沿用 2.1]
 
-```cpp
-    // 追加在最后，保留生成的 C wrapper 所用的参数顺序。
-    auto contextType = LLVM::LLVMPointerType::get(rewriter.getContext());
-    if (failed(function->insertArgument(function->getNumArguments(),
-                                        contextType, DictionaryAttr{}, op.getLoc())))
+#include <optional>
+#include <utility>
+
+namespace mlir::triton::coral {
+#define GEN_PASS_DEF_CONVERTTRITONCORALTOLLVM
+#include "TritonCoralToLLVM/Passes.h.inc"
+
+namespace tt = mlir::triton;
+
+namespace {
+
+// [沿用 2.1] RV32 ILP32 目标三元组与数据布局（注意大写 -S128）。
+constexpr llvm::StringLiteral coralTriple = "riscv32-unknown-unknown-elf";
+constexpr llvm::StringLiteral coralDataLayout = "e-m:e-p:32:32-i64:64-n32-S128";
+
+// [沿用 2.4] 标量值类型与全局标量指针检查。
+bool isSupportedScalarType(Type type) {
+  if (auto intTy = dyn_cast<IntegerType>(type)) {
+    unsigned width = intTy.getWidth();
+    return width == 1 || width == 8 || width == 16 || width == 32 || width == 64;
+  }
+  return type.isF32();
+}
+
+bool isGlobalScalarPointer(Type type) {
+  auto pointer = dyn_cast<tt::PointerType>(type);
+  return pointer &&
+         pointer.getAddressSpace() == tt::PtrAddrSpace::Global &&
+         isSupportedScalarType(pointer.getPointeeType());
+}
+
+// [沿用 2.1] Pattern 1：tt.func -> llvm.func。
+struct FuncLowering : OpConversionPattern<tt::FuncOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::FuncOp op, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!op.isPublic() || op.isExternal() || !op.getResultTypes().empty())
+      return rewriter.notifyMatchFailure(op, "expected a public void kernel");
+
+    const auto &converter = *getTypeConverter<LLVMTypeConverter>();
+    auto function = convertFuncOpToLLVMFuncOp(op, rewriter, converter);
+    if (failed(function))
       return failure();
-```
 
-把 `tt.get_program_id axis` 映射到 `program_id[axis]`，把 `tt.get_num_programs axis` 映射到 `grid[axis]`。在同一个匿名命名空间中，紧接 `FuncLowering` 后加入以下 pattern。`GetProgramIdOp` 使用 `firstWord=2`，`GetNumProgramsOp` 使用 `firstWord=5`。先转换父函数以提供隐藏参数，找不到已转换父函数时报告匹配失败。
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
 
-```cpp
+// [沿用 2.1] Pattern 2：tt.return -> llvm.return。
+struct ReturnLowering : OpConversionPattern<tt::ReturnOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::ReturnOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!adaptor.getOperands().empty())
+      return rewriter.notifyMatchFailure(op, "expected a void return");
+
+    rewriter.replaceOpWithNewOp<LLVM::ReturnOp>(op, ValueRange{});
+    return success();
+  }
+};
+
+// [沿用 2.4] Pattern 3：标量指针偏移 tt.addptr -> llvm.getelementptr。
+struct AddPtrLowering : OpConversionPattern<tt::AddPtrOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::AddPtrOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptrType = dyn_cast<tt::PointerType>(op.getPtr().getType());
+    if (!isGlobalScalarPointer(ptrType))
+      return rewriter.notifyMatchFailure(op, "expected a global scalar pointer");
+    if (!isa<IntegerType>(op.getOffset().getType()))
+      return rewriter.notifyMatchFailure(op, "expected a scalar integer offset");
+
+    Type elemType = getTypeConverter()->convertType(ptrType.getPointeeType());
+    if (!elemType)
+      return failure();
+
+    rewriter.replaceOpWithNewOp<LLVM::GEPOp>(
+        op, adaptor.getPtr().getType(), elemType,
+        adaptor.getPtr(), ValueRange{adaptor.getOffset()});
+    return success();
+  }
+};
+
+// [沿用 2.4] Pattern 4：标量 LoadLowering（支持多类型与 scf.if mask/other 保护）。
+struct LoadLowering : OpConversionPattern<tt::LoadOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::LoadOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isGlobalScalarPointer(op.getPtr().getType()))
+      return rewriter.notifyMatchFailure(op, "expected a global scalar pointer");
+    if (op.getCachePolicy() || op.getIsVolatile())
+      return rewriter.notifyMatchFailure(op, "unsupported Coral scalar load options");
+
+    Type resultType = getTypeConverter()->convertType(op.getResult().getType());
+    if (!resultType)
+      return failure();
+
+    if (!op.getMask()) {
+      rewriter.replaceOpWithNewOp<LLVM::LoadOp>(
+          op, resultType, adaptor.getPtr(), /*alignment=*/1);
+      return success();
+    }
+
+    Location loc = op.getLoc();
+    Value mask = adaptor.getMask();
+    Value fallback = adaptor.getOther();
+
+    auto ifOp = scf::IfOp::create(
+        rewriter, loc, TypeRange{resultType}, mask, /*withElseRegion=*/true);
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&ifOp.getThenRegion().front());
+      Value loaded = LLVM::LoadOp::create(
+          rewriter, loc, resultType, adaptor.getPtr(), /*alignment=*/1);
+      scf::YieldOp::create(rewriter, loc, ValueRange{loaded});
+    }
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(&ifOp.getElseRegion().front());
+      if (!fallback)
+        fallback = LLVM::ZeroOp::create(rewriter, loc, resultType);
+      scf::YieldOp::create(rewriter, loc, ValueRange{fallback});
+    }
+
+    rewriter.replaceOp(op, ifOp.getResults());
+    return success();
+  }
+};
+
+// [沿用 2.4] Pattern 5：标量 StoreLowering（支持多类型与 scf.if mask 保护）。
+struct StoreLowering : OpConversionPattern<tt::StoreOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::StoreOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!isGlobalScalarPointer(op.getPtr().getType()))
+      return rewriter.notifyMatchFailure(op, "expected a global scalar pointer");
+    if (op.getCachePolicy() || op.getIgnoreCta())
+      return rewriter.notifyMatchFailure(op, "unsupported Coral scalar store options");
+
+    if (!op.getMask()) {
+      rewriter.replaceOpWithNewOp<LLVM::StoreOp>(
+          op, adaptor.getValue(), adaptor.getPtr(), /*alignment=*/1);
+      return success();
+    }
+
+    Location loc = op.getLoc();
+    auto ifOp = scf::IfOp::create(
+        rewriter, loc, adaptor.getMask(), /*withElseRegion=*/false);
+    {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPoint(ifOp.getThenRegion().front().getTerminator());
+      LLVM::StoreOp::create(
+          rewriter, loc, adaptor.getValue(), adaptor.getPtr(), /*alignment=*/1);
+    }
+
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+// [沿用 2.4] 标量 arith / math 范围预检。
+bool hasOnlySupportedScalarTypes(Operation *op) {
+  auto isLegalType = [](Type t) {
+    return isSupportedScalarType(t) || isGlobalScalarPointer(t) || t.isIndex();
+  };
+  return llvm::all_of(op->getOperandTypes(), isLegalType) &&
+         llvm::all_of(op->getResultTypes(), isLegalType);
+}
+
+LogicalResult verifyScalarArithmeticAndMath(ModuleOp module) {
+  WalkResult walk = module.walk([](Operation *op) {
+    StringRef dialect = op->getName().getDialectNamespace();
+
+    if (dialect == arith::ArithDialect::getDialectNamespace()) {
+      if (!hasOnlySupportedScalarTypes(op)) {
+        op->emitOpError("Coral scalar pass only supports i1/i8/i16/i32/i64/f32 scalar arith ops");
+        return WalkResult::interrupt();
+      }
+      if (auto add = dyn_cast<arith::AddIOp>(op)) {
+        if (add.getOverflowFlags() != arith::IntegerOverflowFlags::none) {
+          op->emitOpError("Coral scalar addi requires wrap-around (no nsw/nuw flags)");
+          return WalkResult::interrupt();
+        }
+      }
+      return WalkResult::advance();
+    }
+
+    if (dialect == math::MathDialect::getDialectNamespace()) {
+      if (!hasOnlySupportedScalarTypes(op)) {
+        op->emitOpError("Coral scalar math only supports scalar types");
+        return WalkResult::interrupt();
+      }
+      bool isHardwareDirect = isa<math::AbsIOp, math::AbsFOp, math::SqrtOp,
+                                  math::CopySignOp, math::FmaOp>(op);
+      if (!isHardwareDirect) {
+        op->emitOpError("transcendental math op requires device math library (see Chapter 8)");
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    }
+
+    return WalkResult::advance();
+  });
+  return walk.wasInterrupted() ? failure() : success();
+}
+
+// [3.0 新增] 前置步骤：在执行 Dialect Conversion 之前，为每个公开 void kernel 的末尾追加
+// 一个隐藏的 ABI context 参数（类型先写 !tt.ptr<i32>，后续 LLVMTypeConverter 会自动转成 !llvm.ptr）。
+// 好处：
+//   1. 与 entry_codegen.py（with_context=True）传入的最后一个参数 `const NcKernelArgs *args` 严格对齐；
+//   2. 彻底避免 ContextFieldLowering 与 FuncLowering 之间的遍历顺序竞态。
+LogicalResult appendAbiContextArgument(ModuleOp module) {
+  MLIRContext *ctx = module.getContext();
+  auto ctxPtrTy = tt::PointerType::get(IntegerType::get(ctx, 32), tt::PtrAddrSpace::Global);
+  for (tt::FuncOp func : module.getOps<tt::FuncOp>()) {
+    if (!func.isPublic() || func.isExternal() || !func.getResultTypes().empty())
+      continue;
+    if (failed(func.insertArgument(func.getNumArguments(), ctxPtrTy,
+                                   DictionaryAttr{}, func.getLoc())))
+      return failure();
+  }
+  return success();
+}
+
+// [3.0 新增] Pattern 6：把 tt.get_program_id (firstWord=2) 和 tt.get_num_programs (firstWord=5)
+// 映射为从隐藏 ABI context 指针按 32 位字偏移读取的 llvm.load。
+//
+// 偏移对照（见 1.2 节 NcKernelArgs 结构体）：
+//   word 0 (byte  0): abi
+//   word 1 (byte  4): size
+//   word 2..4 (byte  8..16): program_id[0..2]  --> firstWord = 2
+//   word 5..7 (byte 20..28): grid[0..2]        --> firstWord = 5
 template <typename Op, int firstWord>
 struct ContextFieldLowering : OpConversionPattern<Op> {
   using OpConversionPattern<Op>::OpConversionPattern;
   using typename OpConversionPattern<Op>::OpAdaptor;
 
-  LogicalResult matchAndRewrite(Op op, OpAdaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    auto function = op->template getParentOfType<LLVM::LLVMFuncOp>();
-    if (!function || function.getNumArguments() == 0)
-      return rewriter.notifyMatchFailure(op, "expected an LLVM function with ABI context");
+  LogicalResult
+  matchAndRewrite(Op op, OpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    // 使用 FunctionOpInterface 向上查找外层函数：
+    // 1) 即使 tl.program_id() 写在 if/for 循环内部也能正确找到函数；
+    // 2) 同时兼容尚未转换的 tt.func 和已转换的 llvm.func。
+    auto func = op->template getParentOfType<FunctionOpInterface>();
+    if (!func || func.getFunctionBody().empty())
+      return rewriter.notifyMatchFailure(op, "expected op inside a function");
 
-    const auto axis = static_cast<int>(op.getAxis());
+    Block &entryBlock = func.getFunctionBody().front();
+    if (entryBlock.getNumArguments() == 0)
+      return rewriter.notifyMatchFailure(op, "missing ABI context argument");
+    Value context = entryBlock.getArguments().back();
+
+    // 校验坐标轴：Triton 逻辑 Grid 仅包含 x(0), y(1), z(2)。
+    const int axis = static_cast<int>(op.getAxis());
     if (axis < 0 || axis > 2)
-      return rewriter.notifyMatchFailure(op, "expected a program axis from x to z");
-    Value context = function.getArgument(function.getNumArguments() - 1);
-    auto ptr = dyn_cast<LLVM::LLVMPointerType>(context.getType());
-    if (!ptr)
-      return rewriter.notifyMatchFailure(op, "expected an ABI context pointer");
+      return rewriter.notifyMatchFailure(op, "expected axis in [0, 2]");
 
-    // 帧按 i32 字索引，GEP 会将该索引乘以 4。
     auto i32 = rewriter.getI32Type();
-    auto addr = LLVM::GEPOp::create(rewriter, op.getLoc(), ptr, i32, context,
-                                   ArrayRef<LLVM::GEPArg>{firstWord + axis});
-    rewriter.replaceOp(op, LLVM::LoadOp::create(rewriter, op.getLoc(), i32,
-                                               addr.getResult(), /*alignment=*/4));
+    auto llvmPtrTy = LLVM::LLVMPointerType::get(rewriter.getContext());
+
+    // 若外层 tt.func 尚未被 FuncLowering 改写，context 仍是 !tt.ptr<i32>；
+    // 通过标准 TypeConverter::materializeTargetConversion 桥接为 !llvm.ptr，
+    // Dialect Conversion 结束时会自动消解掉临时类型转换。
+    if (!isa<LLVM::LLVMPointerType>(context.getType())) {
+      context = this->getTypeConverter()->materializeTargetConversion(
+          rewriter, op.getLoc(), llvmPtrTy, context);
+      if (!context)
+        return failure();
+    }
+
+    // 生成 llvm.getelementptr %ctx[firstWord + axis]（按 i32 步长自动乘 4 字节），
+    // 再按 4 字节对齐读取对应的 uint32_t 字段（NcKernelArgs 保证 4 字节对齐）。
+    auto addr = LLVM::GEPOp::create(rewriter, op.getLoc(), llvmPtrTy, i32, context,
+                                    ArrayRef<LLVM::GEPArg>{firstWord + axis});
+    rewriter.replaceOpWithNewOp<LLVM::LoadOp>(op, i32, addr.getResult(), /*alignment=*/4);
     return success();
   }
 };
-```
 
-在 `runOnOperation()` 的 `patterns.add` 后追加注册。
+struct ConvertTritonCoralToLLVM
+    : impl::ConvertTritonCoralToLLVMBase<ConvertTritonCoralToLLVM> {
+  void runOnOperation() override {
+    MLIRContext &context = getContext();
+    ModuleOp module = getOperation();
 
-```cpp
+    // 1. [沿用 2.4] 标量范围预检。
+    if (failed(verifyScalarArithmeticAndMath(module))) {
+      signalPassFailure();
+      return;
+    }
+
+    // 2. [3.0 新增] 为所有公开 kernel 追加隐藏 ABI context 指针参数。
+    if (failed(appendAbiContextArgument(module))) {
+      signalPassFailure();
+      return;
+    }
+
+    // 3. [沿用 2.4] RV32 DataLayout + 32-bit index + 标量指针转换。
+    LowerToLLVMOptions options(&context);
+    options.dataLayout = llvm::DataLayout(coralDataLayout);
+    options.overrideIndexBitwidth(32);
+    LLVMTypeConverter converter(&context, options);
+
+    converter.addConversion([](tt::PointerType type) -> std::optional<Type> {
+      if (!isGlobalScalarPointer(type))
+        return std::nullopt;
+      return LLVM::LLVMPointerType::get(type.getContext());
+    });
+
+    LLVMConversionTarget target(context);
+    target.addLegalOp<ModuleOp>();
+    target.addIllegalDialect<tt::TritonDialect,
+                             arith::ArithDialect,
+                             math::MathDialect,
+                             scf::SCFDialect,
+                             cf::ControlFlowDialect,
+                             ub::UBDialect>();
+
+    RewritePatternSet patterns(&context);
+    patterns.add<FuncLowering, ReturnLowering,
+                 AddPtrLowering, LoadLowering, StoreLowering>(converter, &context);
+    // [3.0 新增] 注册逻辑坐标与 Grid 尺寸降级规则。
     patterns.add<ContextFieldLowering<tt::GetProgramIdOp, 2>,
                  ContextFieldLowering<tt::GetNumProgramsOp, 5>>(converter, &context);
+    arith::populateArithToLLVMConversionPatterns(converter, patterns);
+    populateMathToLLVMConversionPatterns(converter, patterns);
+    populateSCFToControlFlowConversionPatterns(patterns);
+    cf::populateControlFlowToLLVMConversionPatterns(converter, patterns);
+    ub::populateUBToLLVMConversionPatterns(converter, patterns);
+
+    if (failed(applyFullConversion(module, target, std::move(patterns)))) {
+      signalPassFailure();
+      return;
+    }
+
+    // [沿用 2.1] 写回 RV32 target triple 与 data layout。
+    StringAttr triple = StringAttr::get(&context, coralTriple);
+    StringAttr layout = StringAttr::get(&context, coralDataLayout);
+    module->setAttr(LLVM::LLVMDialect::getTargetTripleAttrName(), triple);
+    module->setAttr(LLVM::LLVMDialect::getDataLayoutAttrName(), layout);
+  }
+};
+
+} // namespace
+
+} // namespace mlir::triton::coral
 ```
 
-下例是 `tl.program_id(0)` 的预期 IR，`2` 是字偏移，乘 4 后对应第 8 字节。`tl.num_programs(0)` 的字偏移为 `5`。 [v2 字段表](../ch01-skeleton/02-abi-contract.md#3-顺着一次启动读代码)
+## 4. 用真实 Triton Kernel 验证坐标降级与 ELF 生成
 
-```mlir
-%pid_ptr = llvm.getelementptr %ctx[2] : (!llvm.ptr) -> !llvm.ptr, i32
-%pid = llvm.load %pid_ptr {alignment = 4 : i64} : !llvm.ptr -> i32
+```bash
+./scripts/build-coral.sh
 ```
 
-## 4. 先用真实 Triton kernel 验证坐标降级
-
-把下面存成 `"$s2/pid_only.py"`。它使用 ch02 已实现的标量 store。加完本课的 C++ 与 Python 修改后，在 Triton 根目录增量编译，然后运行这段程序。
+把下面存为 `third_party/coral/unittest/L03/pid_only.py` 并运行：
 
 ```python
+import os
+from pathlib import Path
+
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+
 import triton
 import triton.language as tl
 from triton.backends.compiler import GPUTarget
@@ -184,58 +451,25 @@ from triton.compiler import ASTSource
 
 @triton.jit
 def pid_only(Y):
-    tl.store(Y, tl.program_id(0))
+    # 读取逻辑 program_id(0)（偏移 8 字节）和 num_programs(0)（偏移 20 字节）并写入 Y。
+    tl.store(Y, tl.program_id(0) + tl.num_programs(0) * 100)
 
 
-# 设备函数实际接收 Y 与编译器追加的 ABI context。
 source = ASTSource(pid_only, {"Y": "*i32"})
 compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
-print(compiled.asm["llir"])
+llir = compiled.asm["llir"]
+print(llir)
 assert compiled.asm["elf"].startswith(b"\x7fELF")
+
+out_dir = Path("/tmp/coral-ch03")
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "pid_only.ll").write_text(llir, encoding="utf-8")
+(out_dir / "pid_only.elf").write_bytes(compiled.asm["elf"])
+print("PASS: pid_only compiled to RV32 ELF with ABI v2 context")
 ```
-
-沿用 [1.1 的增量脚本](../ch01-skeleton/01-toolchain-discovery.md) 构建并更新 venv 导入的扩展。其他安装可用 `CORAL_BUILD_DIR` 指定已有 CMake build 目录。本例应在同一个 `pid_only` 函数内看到从 context 的第 2 个字偏移读取坐标，再向 `Y` 执行 `store i32`。
-
-```sh
-cd "$CORAL_REPO"
-export CORAL_LLVM_ROOT="$CORAL_REPO/../coralnpu-compiler/out/llvm-zvt/install"
-./scripts/build-coral.sh
-TRITON_ALWAYS_COMPILE=1 "$CORAL_PYTHON" "$s2/pid_only.py"
-```
-
-## 5. 检查帧、符号与源码 TTIR
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" \
-  --stage S2 --case S2.abi-grid-tail --case S2.vector-add --output "$s2/front"
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" \
-  --stage S2 --case S2.abi-grid-tail --emit-only --output "$s2/request"
-
-chip="$CORAL_REPO/../coralnpu"
-PYTHONPATH="$s2:$CORAL_TUTORIAL" "$CORAL_PYTHON" - "$s2" <<'PY'
-import struct
-import sys
-from pathlib import Path
-
-from abi import pack_frame
-from v2_entry import emit_v2_entry
-
-out = Path(sys.argv[1])
-(out / "vector-entry.c").write_text(emit_v2_entry("vector_add", ["*i32"] * 3 + ["i32"]))
-(out / "other-entry.c").write_text(emit_v2_entry("masked_other", ["*i32", "*i32", "i32"]))
-for pid in (0, 1):
-    # 只改变逻辑 pid；同一个 core0 复用 binding、N 和完成地址。
-    frame = pack_frame(2, [0x20000000, 0x20000404], [17],
-                       program_id=[pid, 0, 0], grid=[2, 1, 1], core_id=0, done=0x20000c00)
-    assert struct.unpack("<17I", frame) == (
-        2, 68, pid, 0, 0, 2, 1, 1, 0, 0x20000000, 0x20000404, 0, 17, 0, 0, 0, 0x20000c00)
-    (out / f"tail-frame-{pid}.bin").write_bytes(frame)
-PY
-
-"$CORAL_LLVM_BUILD/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
-  -mno-relax -ffreestanding -O2 -I"$chip/experiments/multicore/device" \
-  -c "$s2/vector-entry.c" -o "$s2/vector-entry.o"
-"$CORAL_LLVM_BUILD/bin/llvm-objdump" -dr "$s2/vector-entry.o"
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/pid_only.py
 ```
 
-查看 `S2.abi-grid-tail.0.ttir`，确认 `N` 在函数签名中，`BLOCK=16` 和 `DELTA=1` 是常量。两个帧仅改变 x 轴逻辑坐标，物理核都是 core0。ch02 的 kernel 若也加了隐藏参数，仍用该生成器给它加上 context 实参，避免按旧签名调用。反汇编中应看到从帧偏移 `36/40/44` 载入三个 binding，偏移 `48` 载入 `N`，再调用 `vector_add`。这一步验证 TTIR、ABI 帧字节和 RV32 入口对象。继续 [3.1 block lowering](01-vector-add-loop.md) 后再接成完整 ELF。
+检查 `llir` 中应看到函数签名 `define void @pid_only(ptr %0, ptr %1)`，以及从 `%1` 按 word 2 和 word 5 取值的 `getelementptr i32, ptr %1, i32 2` / `i32 5` 和 `load i32, ..., align 4`。下一节开始实现真正可编译的一维 Block 与 Mask 降级：[3.1 将规则 block 降低成有界循环](01-vector-add-loop.md)。

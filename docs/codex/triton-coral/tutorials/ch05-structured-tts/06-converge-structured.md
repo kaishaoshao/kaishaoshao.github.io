@@ -6,13 +6,20 @@
 
 ## 2. 用 stage 保存中间形态
 
-在 `third_party/coral/backend/compiler.py` 中，将 `add_stages()` 改为下面的顺序。方法返回经过验证的 module 或最终产物，Triton 会按阶段名保存快照。调试时用 [第 0 章](../ch00-triton-ir/README.md) 的 dump 选项。
+为了在过渡期**完全不破坏第 2–4 章已经跑通的标量/一维 Block 测试**，先在 `CoralOptions` 增加一个显式开关 `use_structured_pipeline: bool = False`（默认继续走第 2–4 章的 `ConvertTritonCoralToLLVM` 3 阶段路径；开启 `use_structured_pipeline=True` 时走第 5 章的 5 阶段结构化主线，待 G4 全部旧用例在结构化主线上回归通过后再切为默认 `True`）。
+
+在 `third_party/coral/backend/compiler.py` 中升级 `add_stages()` 与 `make_llir()`：
 
 ```python
+  # 在 CoralOptions 中新增过渡期开关（第 4 章已有字段全部保留）：
+  #   use_structured_pipeline: bool = False
+
   def add_stages(self, stages, options, language):
     stages["ttir"] = lambda mod, meta: self.make_ttir(mod, meta, options)
-    stages["structured"] = lambda mod, meta: self.make_structured(mod)
-    stages["bufferized"] = lambda mod, meta: self.make_bufferized(mod)
+    if options.use_structured_pipeline:
+      # [5.6 新增] 5 阶段结构化主线：ttir -> structured -> bufferized -> llir -> elf
+      stages["structured"] = lambda mod, meta: self.make_structured(mod)
+      stages["bufferized"] = lambda mod, meta: self.make_bufferized(mod)
     stages["llir"] = lambda mod, meta: self.make_llir(mod, meta, options)
     stages["elf"] = lambda ll, meta: self.make_elf(ll, meta, options)
 
@@ -20,7 +27,8 @@
   def make_structured(src):
     pm = ir.pass_manager(src.context)
     pm.enable_debug()
-    # 将 5.1–5.4 的本地转换注册为 pass。退出此 pass 时消除 TTS 占位。
+    # 封装 5.1–5.4 的结构化组件（StructuredBuilders / ResolveStructuredState /
+    # StaticTransposeLowering，以及第 7 章追加的 DotToLinalg），退出时消除 TTS 占位。
     coral.passes.add_to_structured(pm)
     pm.run(src, "coral_make_structured")
     return src
@@ -32,9 +40,25 @@
     coral.passes.add_bufferize(pm)
     pm.run(src, "coral_make_bufferized")
     return src
+
+  @staticmethod
+  def make_llir(src, metadata, options):
+    pm = ir.pass_manager(src.context)
+    pm.enable_debug()
+    if options.use_structured_pipeline:
+      # [5.6 新增] 结构化路径：输入已是 bufferized IR，先挂 RV32 target 再跑标准 LLVM 降级。
+      coral.set_structured_target(src)
+      coral.passes.add_standard_llvm(pm)
+      pm.run(src, "coral_make_structured_llir")
+    else:
+      # [沿用 2.1–4.3] 标量 + 1D Block 直接降级路径（含 BlockLowering 与 ContextFieldLowering）。
+      coral.passes.add_to_llvmir(pm)
+      pm.run(src, "coral_make_llir")
+    context = llvm.context()
+    return str(llvm.to_module(src, context))
 ```
 
-`add_to_structured` 是在原 conversion 库中接入 5.1–5.4 改写的正式 binding，做法沿用 2.1 的 `m.def_submodule("passes")` 与 pass factory。它把函数接口改为目标可转换的形式，按现有 SCF、Tensor、Linalg 和 LLVM 指针规则处理受支持子集。形成 `structured` 后可继续做 canonicalize 和 CSE。该 binding 随实际 TTIR 改写实现构建。
+`add_to_structured` 是在 `lib/TritonCoralToLLVM/` 中把 5.1–5.4 组件（[StructuredBuilders.cpp](../../examples/ch05/StructuredBuilders.cpp)、[ResolveStructuredState.cpp](../../examples/ch05/ResolveStructuredState.cpp)、[StaticTransposeLowering.cpp](../../examples/ch05/StaticTransposeLowering.cpp)）汇总成单个 `ModuleOp` Pass 并暴露的正式 binding，做法沿用 2.1 的 `m.def_submodule("passes")` 与 TableGen Pass Factory。
 
 ## 3. 把 5.5 的标准 pass 接到 C++ binding
 
@@ -96,12 +120,36 @@ void addCoralStandardLLVM(mlir::PassManager &pm) {
 }
 ```
 
-在既有 `coral.load_structured_dialects(context)` 中调用 `registerCoralBufferization(context)`。把 2.1 的子模块声明改成 `auto passBindings = m.def_submodule("passes");`，保留其已有 `add_to_llvmir` 注册，再加入：
+下面是 **5.6 收口时的 `init_triton_coral()` 完整注册视图**（完整沿用 2.1 的 `hello` / `add_to_llvmir`、5.1 的 `load_structured_dialects`，并追加 5.6 的结构化 Pass 绑定）：
 
 ```cpp
-passBindings.def("add_bufferize", &addCoralBufferize);
-passBindings.def("add_standard_llvm", &addCoralStandardLLVM);
-m.def("set_structured_target", &setCoralStructuredTarget);
+void init_triton_coral(py::module_ &m) {
+  m.doc() = "Python bindings to the Coral Triton backend";
+
+  // [沿用 2.1]
+  m.def("hello", []() { return "Hello from Coral backend!"; });
+
+  // [5.1 + 5.6] 加载 TTS/Linalg/Tensor/Bufferization 方言并注册 BufferizableOpInterface 外部模型。
+  m.def("load_structured_dialects", [](mlir::MLIRContext &context) {
+    loadCoralStructuredDialects(context);
+    registerCoralBufferization(context);
+  });
+
+  // [5.6 新增] 给结构化模块挂载 RV32 target triple 与 data layout。
+  m.def("set_structured_target", &setCoralStructuredTarget);
+
+  auto passBindings = m.def_submodule("passes");
+  // [沿用 2.1–4.3] 标量 + 1D Block 直接降级 Pass。
+  passBindings.def("add_to_llvmir", [](mlir::PassManager &pm) {
+    pm.addPass(mlir::triton::coral::createConvertTritonCoralToLLVM());
+  });
+  // [5.6 新增] 结构化 3 段 Pass 入口（第 6/7 章将直接在 addCoralStandardLLVM 中插入向量化与 coral.tile_mma）。
+  passBindings.def("add_to_structured", [](mlir::PassManager &pm) {
+    pm.addPass(mlir::triton::coral::createConvertTritonToStructured());
+  });
+  passBindings.def("add_bufferize", &addCoralBufferize);
+  passBindings.def("add_standard_llvm", &addCoralStandardLLVM);
+}
 ```
 将下面的函数和上面的 pass helper 放到同一个编译单元，确保声明位于注册函数之前。完整 C++ 可直接对照 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp)。
 
@@ -116,19 +164,7 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 }
 ```
 
-在 `compiler.py` 的新路径里替换 `make_llir()`。其输入已经是 `bufferized`，在安排 LLVM 转换之前执行 5.5 的容量与生命周期检查。下面给的是完成检查后的导出部分。
-
-```python
-  @staticmethod
-  def make_llir(src, metadata, options):
-    coral.set_structured_target(src)
-    pm = ir.pass_manager(src.context)
-    pm.enable_debug()
-    coral.passes.add_standard_llvm(pm)
-    pm.run(src, "coral_make_structured_llir")
-    context = llvm.context()
-    return str(llvm.to_module(src, context))
-```
+在上面的 `make_llir()` 新路径分支中，输入已经是 `bufferized` 模块；在调用 `coral.passes.add_standard_llvm(pm)` 之前插入 5.5 的 DTCM scratch 预算与生命周期检查，随后导出文本 LLVM IR。
 
 保留 `make_elf()` 的静态链接流程。MemRef 内部函数由 5.5 的 wrapper 桥接，逐 kernel 核对描述符和公开 ABI。开始替换前可保留旧 AOT/JIT 路径做数值差分。切换后用累计用例验证旧语法也能走结构化主线。
 

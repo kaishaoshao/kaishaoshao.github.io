@@ -19,6 +19,10 @@
 | 3D DRAM | `[0x60000000, 0x70000000)` | 256 MiB 读写地址窗口，承担数据存储。 |
 | HBF | `[0x80000000, 0xc0000000)` | 1 GiB 地址窗口，计算平面只读，DMA 目的端会拒绝。 |
 
+> **与第 2–4 章核内地址视图的对照**：
+> - 在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 与 [4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 中，单核代码内部看到的私有地址是 **核内局部地址**（ITCM `0x00000000`、DTCM ABI 帧 `0x00010000`、数据段 `0x00010100`），共享区为 `0x20000000`。
+> - 从本章起，控制核（PicoRV32）和 DMA 引擎使用 **系统总线窗口地址**（例如 core0 DTCM 总线窗口 `0x40010000` 对应核内 `0x00010000`）；计算核 ELF 本身仍沿用第 2–8 章的核内局部链接脚本，不需要重改 `link.ld`！
+
 ## 3. 解释说明与注释
 
 [plan.py](../../examples/ch09/plan.py) 将这些边界变成可执行的 preflight。DTCM 在控制/DMA 侧使用 core0 的总线窗口，设备指针使用核内局部地址。资源判断先扣除参数和栈，再检查访问区间、owner、方向和 4B 对齐。
@@ -59,3 +63,5 @@ python3 experiments/multicore/tools/ncoral.py storage --build --test \
 ```
 
 2026-11-20 使用匹配历史 SHA256 的仿真器复跑 `smoke_storage_fabric`，25 项通过。2026-11-17 的整机报告还记录了 10 项 HBF/DRAM top 和 9 项旧 SRAM top 兼容用例通过。[版本化报告](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/hbf_3ddram_validation.json)
+
+下一节根据 mask 与 stride 推导合法 tile 和 DMA 段：[9.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](02-tile-dma-range.md)。

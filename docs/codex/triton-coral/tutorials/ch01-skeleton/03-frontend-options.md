@@ -138,3 +138,5 @@ printf 'Artifacts: %s\n' "$out"
 | 默认方式能出 TTIR，`--backend-options` 报缺字段 | 默认脚本有教程用的临时选项。检查实际 `CoralOptions` 和当前 Python 加载的 checkout。 |
 | 非法架构或 `warp_size=32` 还能通过 | 检查 `supports_target()` 是否还只有后端名判断。 |
 | `scalar_add` 有 `arith.addi`，但 `llir` 还是 `tt.func` | 这是 1.3 的预期结果。下一节从空 kernel 开始接通真正的 LLVM 转换。 |
+
+下一步进入第 2 章：[2.1 节：空 Kernel 的 LLVM 降级 Pass 与流水线接入](../ch02-scalar-single-core/01-empty-kernel-pass.md)。

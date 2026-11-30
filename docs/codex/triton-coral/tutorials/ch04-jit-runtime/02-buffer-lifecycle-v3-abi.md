@@ -93,7 +93,7 @@ def pack_runtime_args(version, kinds, args, session):
 
 ## 3. 设备定义、wrapper 和控制端必须一起改
 
-在 `coralnpu/experiments/multicore/device/task_abi.h` 的 v2 定义之后、头文件保护的 `#endif` 之前加入 v3。然后按 2.4 同步后端 runtime 资源。
+在 `coralnpu/experiments/multicore/device/task_abi.h` 的 v2 定义之后、头文件保护的 `#endif` 之前加入 v3。然后按 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 同步后端 runtime 资源。
 
 ```c
 #define NC_KERNEL_ABI_V3 3u
@@ -104,15 +104,28 @@ typedef struct {
 } NcKernelArgsV3;
 ```
 
-在 [3.0 的 `emit_v2_entry()`](../ch03-block-mask/00-abi-v2-program-context.md) 基础上将入口生成器改为以下实现。`_start` 仍用 `a0` 传入帧地址。两个版本的逻辑坐标都在偏移 8/20，所以已实现的坐标 lowering 可以复用。
+直接在 [2.5/3.0 已建好的 `backend/entry_codegen.py`](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中把 `emit_entry()` 扩展为同时支持 v2（68B）和 v3（128B），**完整保留 2.4/2.5 的多标量指针（`*i8`/`*i16`/`*i32`/`*i64`/`*f32`/`*fp32`/`*i1`）与 `f32` 位还原支持**。`_start` 仍用 `a0` 传入帧地址；两个版本的逻辑坐标都在偏移 8/20，所以 3.0 的坐标 lowering 无需改动。
 
 ```python
 import re
 
-from .runtime_abi import CAPACITY, FRAME_SIZE, select_abi
+from .runtime_abi import FRAME_SIZE, select_abi
+
+# [沿用 2.5] 同时兼容 MLIR get_function_signature() 拼写（*f32）与 Triton ASTSource 拼写（*fp32）。
+_PTR_C_TYPES = {
+    "*i1": "uint8_t *",
+    "*i8": "int8_t *",
+    "*i16": "int16_t *",
+    "*i32": "int32_t *",
+    "*i64": "int64_t *",
+    "*f32": "float *",
+    "*fp32": "float *",
+}
+_INT_SCALARS = {"i1", "i8", "i16", "i32"}
+_F32_SCALARS = {"f32", "fp32"}
 
 
-def emit_entry(symbol, kinds, version):
+def emit_entry(symbol, kinds, version, with_context=True):
     version = select_abi(kinds, version)
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
         raise ValueError("invalid Coral kernel symbol")
@@ -120,22 +133,41 @@ def emit_entry(symbol, kinds, version):
     arguments = []
     types = []
     np = ns = 0
+    needs_f32_helper = False
     for kind in kinds:
-        if kind == "*i32":
-            types.append("int32_t *")
-            arguments.append(f"(int32_t *)(uintptr_t)args->bindings[{np}]")
+        if kind in _PTR_C_TYPES:
+            ctype = _PTR_C_TYPES[kind]
+            types.append(ctype)
+            arguments.append(f"({ctype})(uintptr_t)args->bindings[{np}]")
             np += 1
-        else:
+        elif kind in _INT_SCALARS:
             types.append("uint32_t")
             arguments.append(f"args->scalars[{ns}]")
             ns += 1
-    types.append(f"const {frame} *")
-    arguments.append("args")
+        elif kind in _F32_SCALARS:
+            needs_f32_helper = True
+            types.append("float")
+            arguments.append(f"coral_bits_to_f32(args->scalars[{ns}])")
+            ns += 1
+        else:
+            raise ValueError(f"NC_UNSUPPORTED_ARG: {kind!r}")
+    if with_context:
+        types.append(f"const {frame} *")
+        arguments.append("args")
+    params = ", ".join(types) if types else "void"
     expected_counts = (f"\n  if (args->binding_count != {np}u || args->scalar_count != {ns}u)"
                        "\n    return;" if version == 3 else "")
     bindings_offset, scalars_offset, done_offset = ((36, 48, 64) if version == 2
                                                      else (48, 80, 44))
-    return f'''#include <stdint.h>
+    helper = (
+        "\nstatic inline float coral_bits_to_f32(uint32_t bits) {\n"
+        "  float out;\n"
+        "  __builtin_memcpy(&out, &bits, sizeof(out));\n"
+        "  return out;\n"
+        "}\n"
+        if needs_f32_helper else ""
+    )
+    return f"""#include <stdint.h>
 #include <stddef.h>
 #include "task_abi.h"
 
@@ -146,17 +178,18 @@ _Static_assert(offsetof({frame}, grid) == 20, "unexpected grid");
 _Static_assert(offsetof({frame}, bindings) == {bindings_offset}, "unexpected bindings");
 _Static_assert(offsetof({frame}, scalars) == {scalars_offset}, "unexpected scalars");
 _Static_assert(offsetof({frame}, done) == {done_offset}, "unexpected done");
+{helper}
+extern void {symbol}({params});
 
-extern void {symbol}({", ".join(types)});
-
-void kernel_entry(const {frame} *args) {{
+void kernel_entry(const void *input) {{
+  const {frame} *args = input;
   if (args->abi != {version}u || args->size != sizeof(*args))
     return;{expected_counts}
   {symbol}({", ".join(arguments)});
   __asm__ volatile("fence rw,rw" ::: "memory");
   *(volatile uint32_t *)(uintptr_t)args->done = 1;
 }}
-'''
+"""
 ```
 
 这个生成器可以放在 `backend/entry_codegen.py`。`make_elf()` 把返回文本写到本次临时目录的 `entry.c`。用 `-I "$rt"` 让 clang 读取 backend runtime 里的头文件。删除固定 `-DCORAL_KERNEL=...` 参数，符号已在生成的源码中。

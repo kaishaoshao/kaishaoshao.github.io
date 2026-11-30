@@ -39,6 +39,21 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
 
 设备 wrapper 接收三份 rank-2 描述符指针。取 aligned pointer 和以元素计的 offset，再按每 4 个 K 元素装包。每次微内核写一个 partial tile，wrapper 累加到输入 C 的已有值。微内核失败时触发 trap，外层入口不应写成功完成字。构建时把 wrapper 和固定版本的 `zvt.c` 一同传入链接，禁止未解析符号。
 
+### 接入 Coral 后端：`start.S`、`compiler.py` 与 Zvt 静态链接
+
+承接 [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 预留的后端钩子，启用 Zvt 矩阵微内核只需同步更新三处：
+
+1. **`third_party/coral/backend/runtime/start.S`**：在 6.1 的 `FS (0x6000) | VS (0x0600)` 基础上同步打开 Zvt 矩阵扩展使能位 `0x60000000`（`zvt.c` 内部也会做幂等设置）：
+   ```asm
+     /* [7.3 升级 6.1] 开启 FS(0x6000) + VS(0x0600) + Zvt(0x60000000)。 */
+     li t0, 0x60006600
+     csrs mstatus, t0
+     fscsr zero
+   ```
+2. **`third_party/coral/backend/compiler.py`**：
+   - 将 [examples/ch07/matmul.c](../../examples/ch07/matmul.c)、[MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h) 与芯片仓库固定版本的 `zvt.c` 放入 `backend/runtime/`；
+   - 在 `make_elf()` 的 `_RUNTIME_EXTRA_SRCS` 链接链路中追加 `matmul.c`（以及用 `-Dkernel_entry=coral_zvt_tile_entry` 配合 Zvt 扩展标志 `-mattr=+m,+zve32x,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm` 编译得到的 `zvt.o`），这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
+
 ## 4. 测试与验证代码
 
 [本章的 run.py](../../examples/ch07/run.py) 从固定芯片提交提取已有微内核，在本次临时目录编译成 `coral_zvt_tile_entry`。新写的 [v3 矩阵 wrapper](../../examples/ch07/matmul.c) 通过这份叶函数生成真实 `matmul-zvt.elf`，同时验证链接、Zvt 操作码和静态栈预算。执行命令见 [7.4](04-single-core-matrix.md#3-运行参考代码与设备验收)。
@@ -54,3 +69,5 @@ python3 experiments/multicore/tools/ncoral.py pipeline --zvt --test --jobs 2
 ```
 
 历史记录中两组有符号 INT8 回归均逐项检查 1024 个输出，共四个核且每核 4 次矩阵派发，checksum 为 177。[执行验证](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/dma_events_zvt_validation.json)
+
+下一节在 core0 上验收矩阵对齐块、尾块与 RVV/Zvt 状态切换：[7.4 节：验收 core0 矩阵、尾块与指令状态](04-single-core-matrix.md)。

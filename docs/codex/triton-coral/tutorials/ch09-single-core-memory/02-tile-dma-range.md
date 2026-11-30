@@ -36,3 +36,5 @@ assert row_spans(0x60000000, 1, 0, 7) == []
 ## 3. 验证
 
 执行 [9.4 参考测试](04-single-core-tiered.md#2-生成计划与设备镜像)。检查 `plan.json` 的 68 个任务，每个 tile 依次搬入、计算、回写，最后一个 DMA 只有 4 字节。二维参考使用两行、三列、stride=7，产生两个 12 字节段。非法 owner、越界和未对齐的操作在模型的 preflight 全部拒绝。
+
+下一节落地 `coral_mem` 方言并把搬运、执行与写回串成有序计划：[9.3 节：把 copy、launch、wait 和回写串成有序计划](03-dma-ordering-visibility.md)。

@@ -43,3 +43,5 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
 ## 5. 测试教程的提交方
 
 [check_dispatch.c](../../examples/ch11/check_dispatch.c) 实际链接同一份 `queue.c`，用 `dispatch.c` 连续提交 75 个 program，超过队列的 32 个槽。在每个 core 的上一任务完成后才提交它的下一次启动。检查掩码、PID 去重和队列清空。执行命令见 [11.3](../ch11-multicore-memory/03-double-buffering-overlap.md)。
+
+下一节验证多核并行调度保持 Triton program 语义：[10.4 节：验证多核调度保持 Triton program 语义](04-multicore-semantics.md)。

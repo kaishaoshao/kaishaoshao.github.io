@@ -30,7 +30,7 @@
 在实现或扩展这些组合后，把对应验收用例登记到覆盖表，然后移除 `examples/coverage_config.json` 中该条 `single_core_pending`。如果任一待补项仍存在，即使当前全部回归通过，G9 仍显示 `INCOMPLETE`。
 
 
-当前交付可以分别跑 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 的编译检查和 [8.4](04-softmax-dropout-layernorm.md#3-编译与测试) 的宿主参考。下面的 G9 命令需要真实执行适配器。适配器应等 2.7 有稳定的 ELF 装载和读回之后实现，再复用 4.1 的 JIT dispatch。
+当前交付可以分别跑 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 的编译检查和 [8.4](04-softmax-dropout-layernorm.md#3-编译与测试) 的宿主参考。下面的 G9 命令需要真实执行适配器。适配器应复用 [2.6 节](../ch02-scalar-single-core/06-single-core-execution.md) 的执行读回闭环与 [4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 的 `runtime_elf.py` 装载与 JIT dispatch。
 
 ### 单核语法与指令覆盖表
 
@@ -127,3 +127,5 @@ examples="$PWD/docs/codex/triton-coral/examples"
 ```
 
 这些报告用于构建后续正式验收用例。推进时按 `FP32 add → softmax/dropout → LayerNorm fwd → FP16 dot → attention/grouped/persistent` 的依赖顺序补实现，对同一源 kernel 保存真实设备的 LLVM IR、ELF、AOT/JIT 读回和地址范围。对 backward 原子和厂商专用分支单独添加诊断及设备检验。第 9 章还要验证同一已验收 kernel 在不同位置的搬运和回写。
+
+下一节直接用主线后端运行 Triton 官方 FP32 Vector Add：[8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md)。

@@ -6,18 +6,7 @@
 
 ## 2. 接通前端并限制支持组合
 
-在 `backend/compiler.py` 的 `CoralOptions` 中补齐 `tl.dot` 读取的字段。已有 INT8 设置保留。
-
-```python
-backend_name: str = "coral"
-default_dot_input_precision: str = "ieee"
-allowed_dot_input_precisions: tuple[str, ...] = ("ieee",)
-max_num_imprecise_acc_default: int = 0
-supported_fp8_dtypes: tuple[str, ...] = ()
-deprecated_fp8_dot_operand_dtypes: tuple[str, ...] = ()
-```
-
-然后在模块顶部 `import triton.language as tl`，在模块级定义回调，在 `get_codegen_implementation()` 的已有字典里登记 `"min_dot_size": coral_min_dot_size`。
+[7.1 节](../ch07-matrix-zvt/01-dot-contract.md) 已经在 `backend/compiler.py` 的 `CoralOptions` 中补齐了 `tl.dot` 所需的 6 个前端字段并注册了 `coral_min_dot_size`。本节只需在同一个 `coral_min_dot_size` 中追加 `tl.float16` 的两行分支（保留原有 INT8 返回 `(16, 16, 32)`）：
 
 ```python
 def coral_min_dot_size(lhs, rhs):
@@ -61,7 +50,7 @@ c[row * sc + col] = acc;
 
 ### 选择可静态链接的 FP16 叶函数
 
-7.1 的 [DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp) 同时包含首个 FP16 转换范围，即 `16×16×16`、两个 f16 operand 和 f32 累加。7.2 的 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 对三块连续、独立的 tile 生成标准 MemRef 调用。把 [HalfMatmul.c](../../examples/ch08/HalfMatmul.c) 与本节的叶函数一起编译进设备 ELF。wrapper 以 `uint16_t` 读取 binary16 位模式，算术只使用 f32，因而这一条路径不需要额外 FP16 指令或以 `fpext half` 调用未链接的 helper。
+7.1 的 [DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp) 已支持首个 FP16 转换范围（`16×16×16`、两个 `f16` 输入与 `f32` 累加），7.2 的统一两阶段降级 [LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 也已将它经 `coral.tile_mma` 降成标准 MemRef 调用 `@coral_accumulate_f16`（生成 `_mlir_ciface_coral_accumulate_f16`）。只需把 [HalfMatmul.c](../../examples/ch08/HalfMatmul.c) 放入 `backend/runtime/` 并与 `PortableWorkloadLeaves.c` 一起挂入 `compiler.py` 的 `_RUNTIME_EXTRA_SRCS`，即可直接静态链接进设备 ELF。wrapper 以 `uint16_t` 读取 binary16 位模式，算术只使用 f32，因而这一条路径不需要额外 FP16 指令或以 `fpext half` 调用未链接的 helper。
 
 先用 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 运行真实 RV32 静态链接，再用本章参考覆盖特殊位模式和 K 尾部。第一个正式设备用例用 `BM=BN=BK=16`，其它 tile 或 attention 的累加与流水规则另行扩展。
 
@@ -75,3 +64,5 @@ c[row * sc + col] = acc;
 | 厂商专用和低精度分支 | FP8、`dot_scaled`、Gluon layout、TMA、GDC 单独登记能力与诊断。 |
 
 复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 9 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
+
+完成单核覆盖后，进入第 9 章单核多级存储与显式 DMA：[9.1 节：定义存储区域、权限、owner 及容量](../ch09-single-core-memory/01-region-resource-model.md)。

@@ -1,15 +1,15 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-11-26（Asia/Shanghai）。
+更新日期：2026-11-30（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
-全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **11 章、49 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
+全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **11 章、47 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
 
 > **关于阶段代号与状态标签**：
 > - **状态标签含义**：目录中的 `[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]` 反映的是 `triton-coral` 后端工程主线的落地进度，而非教程是否已撰写。
 > - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–10 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = S7`、`第 10 章 = S6`、`第 11 章 = S10`（含历史任务号 `S7-05`、`S9-01`、`S9-02`）。
-> - **主线实现与参考原型**：第 1–2 章及 8.3 直接给出 `triton-coral` 工程主线修改步骤；第 3–5 章给出正式主线设计并辅以独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt/PicoRV32 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
+> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式主线接入并辅以独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt/PicoRV32 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
 
 ---
 
@@ -26,19 +26,17 @@
 - [0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](tutorials/ch00-triton-ir/06-coral-memory-dma-multicore.md)
 
 ### [第 1 章：验证 Triton 后端发现与 C++ 插件骨架](tutorials/ch01-skeleton/README.md)（阶段 S0）
-- [1.1 节：确认工具链、后端发现与 C++ 扩展](tutorials/ch01-skeleton/01-toolchain-discovery.md) `[已验证]`
-- [1.2 节：约定 RV32 v2 参数与地址约定](tutorials/ch01-skeleton/02-abi-contract.md) `[已验证]`
-- [1.3 节：补齐 CoralOptions 正式选项与 TTIR 生成](tutorials/ch01-skeleton/03-frontend-options.md) `[本地已验证]`
+- [1.1 节：从零接入 Triton Coral 后端骨架](tutorials/ch01-skeleton/01-toolchain-discovery.md) `[已验证]`
+- [1.2 节：RV32 v2 参数帧从固件到设备](tutorials/ch01-skeleton/02-abi-contract.md) `[已验证]`
+- [1.3 节：让正式 Coral 前端生成整数加法 TTIR](tutorials/ch01-skeleton/03-frontend-options.md) `[本地已验证]`
 
-### [第 2 章：标量语法降级与单核 AOT 执行闭环](tutorials/ch02-scalar-single-core/README.md)（阶段 S1）
-- [2.1 节：空 Kernel LLVM 降级 Pass 与流水线接入](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md) `[当前实施]`
-- [2.2 节：标量访存：无掩码 i32 load/store 转换](tutorials/ch02-scalar-single-core/02-scalar-load-store.md) `[待工程落地]`
-- [2.3 节：标量算术：constexpr 常量与整数加法](tutorials/ch02-scalar-single-core/03-scalar-arithmetic.md) `[待工程落地]`
-- [2.4 节：运行时入口包装与 ABI v2 绑定](tutorials/ch02-scalar-single-core/04-runtime-wrapper.md) `[待工程落地]`
-- [2.5 节：生成可检查的静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-static-elf.md) `[待工程落地]`
-- [2.6 节：从加载段打包 AOT 镜像与装载清单](tutorials/ch02-scalar-single-core/06-aot-packager.md) `[待工程落地]`
-- [2.7 节：启动 core0 并关联每次加载与完成](tutorials/ch02-scalar-single-core/07-core0-execution.md) `[待工程落地]`
-- [2.8 节：完成第一份真实单核闭环报告](tutorials/ch02-scalar-single-core/08-scalar-report.md) `[待工程落地]`
+### [第 2 章：完整标量语法降级与单核 ELF 执行闭环](tutorials/ch02-scalar-single-core/README.md)（阶段 S1）
+- [2.1 节：空 Kernel 的 LLVM 降级 Pass 与流水线接入](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md) `[已验证]`
+- [2.2 节：标量访存：无掩码 i32 load/store 转换](tutorials/ch02-scalar-single-core/02-scalar-load-store.md) `[已验证]`
+- [2.3 节：标量算术：constexpr 常量与 i32 整数加法](tutorials/ch02-scalar-single-core/03-scalar-arithmetic.md) `[已验证]`
+- [2.4 节：扩展完整标量语法：多类型、指针偏移、Mask 与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[当前实施]`
+- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[待工程落地]`
+- [2.6 节：单核标量执行验证闭环（RTL 仿真器 / QEMU）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[待工程落地]`
 
 ### [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](tutorials/ch03-block-mask/README.md)（阶段 S2）
 - [3.0 节：在 core0 接通运行时参数与逻辑坐标](tutorials/ch03-block-mask/00-abi-v2-program-context.md) `[待工程落地]`
@@ -68,7 +66,7 @@
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
 - [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[待工程落地]`
-- [7.2 节：为合法矩阵建立可验证的 tile 表示](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[待工程落地]`
+- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[待工程落地]`
 - [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) `[待工程落地]`
 - [7.4 节：验收 core0 矩阵、尾块与指令状态](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) `[待工程落地]`
 
@@ -136,12 +134,12 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 章 | 实现源码 | 最短入口和可以确认的结果 |
 | --- | --- | --- |
 | 1 | [后端发现与 C++ 插件](tutorials/ch01-skeleton/01-toolchain-discovery.md)、[ABI 结构](tutorials/ch01-skeleton/02-abi-contract.md)、[CoralOptions](tutorials/ch01-skeleton/03-frontend-options.md) | 1.1 检查加载与重建，1.3 从 Triton 生成 TTIR。 |
-| 2 | [原生 pass](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)、[包装与 ELF](tutorials/ch02-scalar-single-core/04-runtime-wrapper.md)、[装载和回读](tutorials/ch02-scalar-single-core/07-core0-execution.md) | 2.1 先跑空 kernel 的 LLVM IR 与 RV32 反汇编，2.7 用 `scalar_copy` 的真实 ELF 验收。 |
-| 3 | [ABI 坐标 pattern](tutorials/ch03-block-mask/00-abi-v2-program-context.md)、[block 循环](tutorials/ch03-block-mask/01-vector-add-loop.md)、[mask 构造器](tutorials/ch03-block-mask/02-mask-guard.md)、[标准 Triton kernels](examples/kernels/s2_block.py) | [3.4 的 AOT runner](tutorials/ch03-block-mask/04-block-boundary.md#4-分层跑完-g2) 复用参考 compiler，回读尾块、other 和精确原地。正式 Grid 和物理访存证据由 G2 核对。 |
+| 2 | [原生 pass](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)、[完整标量扩展](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md)、[入口与 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[仿真闭环](tutorials/ch02-scalar-single-core/06-single-core-execution.md) | 2.1–2.4 打通全量标量 LLVM IR，2.5 出静态 RV32 ELF，2.6 用 `coral-rtl-sim` / QEMU 闭环验证。 |
+| 3 | [ABI 坐标与 entry_codegen](tutorials/ch03-block-mask/00-abi-v2-program-context.md)、[完整 C++ BlockLowering](examples/ch03/BlockLowering.cpp)、[mask 语义](tutorials/ch03-block-mask/02-mask-guard.md) | 3.1–3.2 直接用 C++ Pass 编译 `vector_add`/`masked_other` 出 ELF，3.3 用 RV32 仿真验证 1D 尾块和 3D Grid。 |
 | 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-先跑可执行的参考测试) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
 | 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
 | 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/03-rvv-instructions.md#2-编译运行并检查指令) 核对两个 VLEN 与反汇编。 |
-| 7 | [dot 契约](examples/ch07/dot_contract.py)、[Zvt 打包、调用与写回](examples/ch07/matmul.c)、[runner](examples/ch07/run.py) | [7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF，按宿主参考核对两组矩阵。 |
+| 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF 并核对两组矩阵。 |
 | 8 | [扩展算子 C 实现](examples/ch08/extended.c)、[runner](examples/ch08/run.py)、[G9 设备汇总](examples/run_stage.py) | [8.1](tutorials/ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |
 | 9 | [DMA 计划](examples/ch09/plan.py)、[PicoRV32 控制器](examples/ch09/controller.c)、[镜像生成器](examples/ch09/images.py) | [9.4](tutorials/ch09-single-core-memory/04-single-core-tiered.md#2-生成计划与设备镜像) 出 Triton ELF、启动镜像和 68 项串行计划。硬件 DMA 用 G7 验收。 |
 
@@ -229,7 +227,7 @@ ISA 规定软件可见的指令语义。假设 CPU 与 Coral 支持完全相同�
 | --- | --- | --- |
 | 计算 | 资源为通用指令流和多种任务平衡，可实现相同标量、向量或定制指令。 | 标量执行地址、控制和小运算，RVV 执行向量计算，Zvt 执行所选配置支持的矩阵指令。 |
 | 存储 | 应用常经地址转换和缓存访问内存，也可使用片上暂存和 DMA。 | kernel 链接到 ITCM/DTCM；本项目的运行时显式管理工作区、共享内存和分层 DMA。 |
-| 启动 | 常由进程/线程及 OS ABI 运行。 | [2.4](tutorials/ch02-scalar-single-core/04-runtime-wrapper.md) 用裸机入口和版本化参数帧。多核 SoC 模型的 PicoRV32 执行控制固件，Triton kernel 在 Coral 计算核执行。 |
+| 启动 | 常由进程/线程及 OS ABI 运行。 | [2.5](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 用裸机入口和版本化参数帧。多核 SoC 模型的 PicoRV32 执行控制固件，Triton kernel 在 Coral 计算核执行。 |
 
 Google 公开的 Coral 架构包含标量、向量和矩阵组件。多核控制及分层存储按本项目的模型和分支配置验证。 [Coral NPU 数据手册](https://developers.google.com/coral/guides/hardware/datasheet)
 
@@ -239,18 +237,18 @@ Google 公开的 Coral 架构包含标量、向量和矩阵组件。多核控制
 
 `tts` 是 **Triton Ascend** 在 Triton 转换侧定义的 `TritonStructured`。ch05 用它说明结构化指针状态怎样交给 SCF，计算仍用 Linalg/Tensor 表达。AscendNPU-IR 的架构文档将 HFusion、HIVM、HACC、Annotation 和 Scope 列为自研方言。 [TTS 源码定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td) · [AscendNPU-IR 架构](https://github.com/Ascend/AscendNPU-IR/blob/master/docs/source/zh_cn/introduction/architecture.md)
 
-| 方言 | 首次出现 | 拟议 IR 表达的内容 |
+| 方言 | 首次出现 | IR 表达的内容 |
 | --- | --- | --- |
 | `tts`（移植） | [5.1 结构化指针状态](tutorials/ch05-structured-tts/01-tts-subset.md) | 在 Triton 转换中暂存跨迭代的指针状态，以 `tts` 独立注册。 |
 | `coral` | [7.2 单核矩阵 tile](tutorials/ch07-matrix-zvt/02-tile-representation.md) | 核内 `tile_mma` 的形状、类型、累加与 Zvt lowering 所需状态。 |
-| `coral_mem` | [9.3 单核分层搬运](tutorials/ch09-single-core-memory/03-dma-ordering-visibility.md) | HBF/3D DRAM/DTCM 区域、buffer 归属与 `copy_async`。 |
+| `coral_mem` | [9.3 单核分层搬运](tutorials/ch09-single-core-memory/03-dma-ordering-visibility.md) | HBF/3D DRAM/DTCM 区域、buffer 归属与 `coral_mem.copy`。 |
 | `coral_rt` | [10.2 控制核启动计划](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) | `launch`、Grid、物理核掩码、依赖事件与完成状态。 |
 
 ch07 的 IR 随设备 kernel 降为 LLVM。ch09/ch10 的 IR 降到控制固件的任务队列。搬运和启动共用同一种事件，沿「搬入可见 → kernel 执行完成 → 回写可见」安排依赖。当前示例按三个 Coral 自研方言讲清接口，`tts` 单列为移植方言。若采用两个方言的实现，可把搬运操作并入 `coral_rt`，存储区域用属性表达。 [现有队列接口](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.h)
 
 ### 方言选型与学习路线
 
-先完成 ch01–ch04 的标量 AOT、Block/Mask 和 JIT。之后跟着具体的语义缺口引入 IR。`tt` 是 Triton 前端方言，`tts` 来自 Triton Ascend，`linalg`、`tensor`、`scf`、`bufferization`、`memref`、`vector`、`math` 和 `tosa` 都可在上游 MLIR 方言索引查到。Coral 的三个拟议方言在上表单列。 [上游 MLIR 方言索引](https://mlir.llvm.org/docs/Dialects/)
+先完成 ch01–ch04 的标量 AOT、Block/Mask 和 JIT。之后跟着具体的语义缺口引入 IR。`tt` 是 Triton 前端方言，`tts` 来自 Triton Ascend，`linalg`、`tensor`、`scf`、`bufferization`、`memref`、`vector`、`math` 和 `tosa` 都可在上游 MLIR 方言索引查到。Coral 的三个自定义方言（均已在 `examples/` 中提供可编译的 TableGen 与 C++ 实现）在上表单列。 [上游 MLIR 方言索引](https://mlir.llvm.org/docs/Dialects/)
 
 | 在哪一课读 | 重点资料 | 读完能在 Coral 做什么 |
 | --- | --- | --- |

@@ -62,7 +62,7 @@ static void scan(const uint32_t *x, uint32_t *y, uint32_t n) {
 2. 本例覆盖连续无空洞区间（调用前要求 `n >= 1` 的 argmax 输入非空）；带空洞的逐 lane 掩码归约须按 [6.1 节](01-vlen-vectorization.md) 在 Vector/RVV lowering 中保留 `v0` 掩码与 `other` 语义。
 3. `collectives.c` 中 `argmax` 的第二遍最左匹配为了直观写成了标量循环（`while (i < n && x[i] != maximum) ++i;`）；正式 RVV lowering 可进一步替换为 `vmseq.vx` 配合 `vfirst.m`。
 
-下一节的 runner 用两个 VLEN 跑同一份 ELF。
+将 [collectives.c](../../examples/ch06/collectives.c) 复制到 `third_party/coral/backend/runtime/` 并在 [6.1 节](01-vlen-vectorization.md#2-升级-third_partycoralbackendcompilerpyrvv-编译参数与叶函数静态链接钩子) 的 `_RUNTIME_EXTRA_SRCS` 中启用 `"collectives.c"`，即可让 `make_elf()` 自动把它编译并静态链接进设备 ELF。下一节的 runner 用两个 VLEN 跑同一份 ELF。
 
 ## 3. 验证
 

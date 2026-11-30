@@ -47,7 +47,7 @@
     return mod
 ```
 
-> **从第 3 章迁移注意**：[3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 曾在 `make_llir()` 写入 `metadata["v2_arg_kinds"]` 并调用 `emit_v2_entry()`。接入本节后，将签名采集前移到 `make_ttir()` 并统一改名为 `metadata["coral_arg_kinds"]`，同时在 `make_llir()` 中删除旧的 `v2_arg_kinds` 赋值、在 `make_elf()` 中改调 [4.2 节](02-buffer-lifecycle-v3-abi.md) 的 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])`，避免键名不一致触发 `KeyError`。
+> **衔接说明**：3.0 节已经统一使用了 `metadata["coral_arg_kinds"]` 与 `emit_entry()`；接入本节后只需把 `abi_version` 一并写入 `metadata` 并在 `make_elf()` 中传入 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])`，无需重命名旧字段。
 
 六个运行时 i32 默认需要 v3，显式 `abi_version=2` 的 AOT 要报 `NC_ABI_CAPACITY`。
 
@@ -55,23 +55,25 @@
 
 ## 3. 在既有键上加入 Coral 代码身份
 
-保留 [2.5 的缓存身份](../ch02-scalar-single-core/05-static-elf.md) 和 `CoralOptions.hash()`。先从仓库根目录将 LLVM 锁定文件同步到 backend 目录，避免运行时 `hash()` 报 `FileNotFoundError`：
+保留 [2.5 的缓存身份](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 和 `CoralOptions.hash()`。先从仓库根目录将 LLVM 锁定文件同步到 backend 目录，避免运行时 `hash()` 报 `FileNotFoundError`：
 
 ```bash
 cp cmake/llvm-info.json third_party/coral/backend/llvm-info.json
 ```
 
-然后在 `CoralBackend.hash()` 中已有的 runtime 文件摘要之后加入以下代码。`Path(__file__).parent` 是 backend 目录。
+然后把 [2.5 节 `CoralBackend.hash()`](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中单独哈希 `entry_codegen.py` 的 3 行，统一升级为下面这段（把 `compiler.py`、`entry_codegen.py`、`runtime_abi.py` 和 `llvm-info.json` 一次性纳入缓存键，避免重复哈希 `entry_codegen.py`）：
 
 ```python
-    backend_dir = Path(__file__).resolve().parent
+    # [4.3 升级：替代 2.5 单独的 entry_codegen.py 摘要]
     for name in ("compiler.py", "entry_codegen.py", "runtime_abi.py"):
       # 生成入口或参数选择规则改变，旧 ELF 就可能不再满足调用契约。
       digest.update(name.encode("utf-8"))
-      digest.update(hashlib.sha256((backend_dir / name).read_bytes()).digest())
-    sdk_lock = Path(__file__).resolve().parent / "llvm-info.json"
+      digest.update(hashlib.sha256((_BACKEND_DIR / name).read_bytes()).digest())
+    sdk_lock = _BACKEND_DIR / "llvm-info.json"
     digest.update(hashlib.sha256(sdk_lock.read_bytes()).digest())
 ```
+
+至此，第 4 章收口时的 `backend/compiler.py` 流水线契约完全稳定：`make_ttir()` 写入 `name` / `coral_arg_kinds` / `abi_version`，`make_llir()` 调用 3.1 的 `coral.passes.add_to_llvmir(pm)`，`make_elf()` 调用 4.2 的 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])`——第 5 章将在此基线上无痛追加结构化阶段。
 
 把根目录 `cmake/llvm-info.json` 的锁定信息包含进已安装的 backend 包资源，并随 SDK 更新同步。目标及修订号的校验沿用项目中的 LLVM SDK 锁定规则。`CoralOptions.hash()` 会纳入 `abi_version`，因此强制 v2 和自动选择不会混用缓存。`N` 的普通运行时值和输入数据字节不应该进入这个层的缓存键。Triton 仍可能按值 1、类型或对齐做特化，确需保证动态 ABI 的形参用 `do_not_specialize` 标记。
 

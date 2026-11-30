@@ -6,8 +6,8 @@
 
 ## 本章小节目录
 
-- [7.1 节：提供 Coral 真实 dot 形状和类型契约](01-dot-contract.md) `[待工程落地]`：接入 `min_dot_size` 与 tile verifier，约束 INT8 矩阵下界。
-- [7.2 节：为合法矩阵建立可验证的 tile 表示](02-tile-representation.md) `[待工程落地]`：定义 `coral.tile_mma` 拟议 IR、数据打包与尾块零填充规则。
+- [7.1 节：提供 Coral 真实 dot 形状和类型契约](01-dot-contract.md) `[待工程落地]`：接入 `coral_min_dot_size`、`CoralOptions` 字段与 tile verifier，约束 INT8 矩阵下界。
+- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](02-tile-representation.md) `[待工程落地]`：落地可编译的 `coral` 方言、Verifier 与两阶段 Lowering（INT8 Zvt + FP16 基线）。
 - [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md) `[待工程落地]`：对接锁定 LLVM Zvt 补丁与设备微内核，生成可执行的 Zvt ELF。
 - [7.4 节：验收 core0 矩阵、尾块与指令状态](04-single-core-matrix.md) `[待工程落地]`：验证对齐块、尾块与同会话 RVV→Zvt→RVV 状态切换。
 

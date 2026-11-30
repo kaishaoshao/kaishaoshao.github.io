@@ -31,3 +31,5 @@ void coral_start_mask(unsigned mask) {
 ## 5. 接入真正的队列分派
 
 [dispatch.c](../../examples/ch10/dispatch.c) 按允许的 core 列表循环分配线性 PID，每提交一个任务只设置一位 `core_mask`。计算 `gx * gy * gz` 前检查 RV32 溢出。长度为 0 时不产生任务。运行 `coral_grid_coord` 得到的 3 个坐标进入参数帧，`core_id` 另填。复用 [11.3](../ch11-multicore-memory/03-double-buffering-overlap.md) 的构建命令，检查 1、2、4 核，非连续 mask 以及 75 个逻辑 PID。
+
+下一节落地 `coral_rt` 控制方言与串行依赖转换：[10.2 节：定义可验证的 coral_rt 启动与依赖计划](02-coral-rt-dialect.md)。

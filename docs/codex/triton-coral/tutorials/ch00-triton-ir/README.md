@@ -37,9 +37,9 @@ Coral NPU (core0..core3) 执行 → fence rw,rw → 共享完成槽 done=1 → �
 
 ## 与总览文档的衔接
 
-- 硬件约束与通用 RISC-V CPU 对比见 [tutorial.md](../../README.md#核心设计与分层理念)。
+- 硬件约束与通用 RISC-V CPU 对比见 [核心设计与分层理念](../../README.md#核心设计与分层理念)。
 - 上游 MLIR / AscendNPU-IR 方言选型参考见 [方言选型与学习路线](../../README.md#方言选型与学习路线)。
-- 环境变量首次配置见 [plan.md 第一次运行](../../README.md#第一次运行)。
+- 环境变量首次配置见 [第一次运行](../../README.md#第一次运行)。
 
 ## 导航
 

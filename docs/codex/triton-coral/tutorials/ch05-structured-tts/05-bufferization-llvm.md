@@ -71,7 +71,18 @@ out="$CORAL_TEST_OUT"
 
 描述符包含分配指针、访问指针、offset、各维 size 与 stride。正式 kernel 入口仍走第 4 章 ABI，先在内部构造描述符或明确建立同样的调用签名。这个实验中的 memref 函数默认采用标准 MLIR 描述符约定。
 
-## 4. 从 Coral ABI 调用 MemRef 计算
+## 4. 从 Coral ABI 调用 MemRef 计算（桥接 Ch02–Ch04 裸指针入口）
+
+> **跨章 ABI 桥接要点（非常重要）**：
+> - **Ch02–Ch04 直接 LLVM 路径**：`entry_codegen.py` 按 Triton 形参顺序把 `args->bindings[i]` 强转为裸指针（`int32_t *`）直接传给 kernel；
+> - **Ch05 结构化 Bufferize 路径**：`OneShotBufferize(bufferizeFunctionBoundaries=true)` 会把每个二维 `memref<?x?xi32, strided<[?, 1], offset: ?>>` 参数在 LLVM 降级时**展开为 7 个标量实参**（`allocated, aligned, offset, size0, size1, stride0, stride1`），一维 `memref<?xi32>` 展开为 5 个标量实参。
+> - **设备端 ABI v2/v3 帧本身完全不变**！变化只在设备入口 `kernel_entry()` 调用内部计算函数那一层：通过薄 C 包装（或给 `entry_codegen.py` 增加 `memref_layout` 桥接模板）从 `args->bindings[]` 与 `args->scalars[]` 拼出展开描述符，再调内部计算函数：
+>
+> ```text
+> 宿主 / 控制核 (不变的 ABI v2/v3 帧: bindings[] + scalars[])
+>   ──▶ kernel_entry(args) [薄 ABI->MemRef 桥接包装，例如 strided_entry.c]
+>   ──▶ strided_bias(x_alloc, x_aligned, 0, M, N, SX, 1,  b_alloc, ...,  y_alloc, ...)
+> ```
 
 在 kernel 内调用 `strided_bias` 前，从设备帧拆出指针及 `M/N/SX/SY`，构造内部函数的展开描述符。下面是 [完整 strided_entry.c](../../examples/ch05/strided_entry.c) 的调用。入口先检查帧及尺寸。发起方负责验证分配边界和缓冲不相交。
 

@@ -68,7 +68,7 @@ Coral 核内地址布局通过 `link.ld` 精确约束：
   - RV32 `nop`（`addi x0, x0, 0`）的小端机器码是 `0x00000013`（低地址到高地址字节为 `13 00 00 00`）。
   - LLD / GNU ld 的 `FILL(0x13000000)` 按**大端字节序**解释 32 位字面量，所以写成 `0x13000000` 才会输出正确的小端 `nop`！
   - `. = ALIGN(256);` 只补齐到下一个 256 字节边界（若已对齐则填 0 字节）；若硬件预取需要强制安全垫，应在对齐前显式加 `. += 256;`。
-- **`PT_LOAD` 与 `.bss` 补零**：ELF 中 `.bss (NOLOAD)` 不占文件体积，表现为该段的 `p_memsz > p_filesz`。第 2.6 章的 AOT 打包器与第 4.1 章的 loader 装载时，必须把 `[p_filesz, p_memsz)` 区间显式清零。
+- **`PT_LOAD` 与 `.bss` 补零**：ELF 中 `.bss (NOLOAD)` 不占文件体积，表现为该段的 `p_memsz > p_filesz`。第 4.1 章的 `runtime_elf.py` 加载器（以及 `examples/ch02/check_pack.py` 参考打包器）装载时，必须把 `[p_filesz, p_memsz)` 区间显式清零。
 
 ### 常用检查命令
 

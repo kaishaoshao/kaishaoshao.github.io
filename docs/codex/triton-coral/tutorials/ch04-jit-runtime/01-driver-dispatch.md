@@ -7,9 +7,9 @@
 | 文件 | 改动 |
 | --- | --- |
 | `third_party/coral/backend/driver.py` | 保留现有类型映射。换成真实会话绑定，添加 loader 和 launcher。 |
-| `third_party/coral/backend/runtime_elf.py` | 把 2.6 的 `decode_elf()` 和它依赖的常量移入此模块。打包工具复用同一解析器。 |
+| `third_party/coral/backend/runtime_elf.py` | 新建：实现 `decode_elf()`，从 ELF32 的 `PT_LOAD` 提取 ITCM/DTCM 加载段并为 `.bss` 补零。 |
 | `third_party/coral/backend/runtime_abi.py` | 下一课实现 ABI、缓冲区和主机参数转换。 |
-| `coralnpu` 控制端或实际设备传输层 | 实现下文的装载、读写和 core0 启动接口。沿用 2.7、3.3 的 stop、load、clear done、start、wait 顺序。 |
+| `coralnpu` 控制端或实际设备传输层 | 实现下文的装载、读写和 core0 启动接口。沿用 [3.3 节](../ch03-block-mask/03-sequential-multi-program.md) 的 stop、load、clear done、start、wait 顺序。 |
 
 ## 2. 先运行完整参考源码
 
@@ -20,8 +20,86 @@
 | [driver.py](../../examples/ch04/driver.py) | 建立会话，验证真正的 ELF，按逻辑坐标生成每个 program 的 frame。 |
 | [runtime_abi.py](../../examples/ch04/runtime_abi.py) · [entry_codegen.py](../../examples/ch04/entry_codegen.py) | 地址与生命周期、宿主 slot、v2/v3 C wrapper 的参数还原。 |
 | [lower.py](../../examples/ch04/lower.py) · [compiler.py](../../examples/ch04/compiler.py) | 从真实 TTIR 的 SSA 逐 op 生成受限标量/一维 C，再经锁定 SDK 生成 LLVM IR 和 RV32 ELF。 |
-| [transport.py](../../examples/ch04/transport.py) · [device/task_abi.h](../../examples/ch04/device/task_abi.h) | 复用同一份目标对象，以 QEMU/RV32 Linux 测 ABI 和数值。工程版在这里替换为 2.7/3.3 的硬件/RTL 传输。 |
+| [transport.py](../../examples/ch04/transport.py) · [device/task_abi.h](../../examples/ch04/device/task_abi.h) | 复用同一份目标对象，以 QEMU/RV32 Linux 测 ABI 和数值。工程版在这里替换为 [3.3 节](../ch03-block-mask/03-sequential-multi-program.md) 的硬件/RTL 传输。 |
 | [run.py](../../examples/ch04/run.py) | 发起标准 JIT/AOT、捕获 frame 和 ELF 身份、逐步对照独立参考。 |
+
+## 2.5 编写 ELF32 加载段解析器：`backend/runtime_elf.py`
+
+设备装载器不依赖 ELF 的节名或符号表，只按程序头（`PT_LOAD`）把指令与数据段写进 ITCM / DTCM，并把 `.bss` 多出的 `[p_filesz, p_memsz)` 区间补零。新建 `third_party/coral/backend/runtime_elf.py`（完整参考也见 [examples/ch04/runtime_elf.py](../../examples/ch04/runtime_elf.py)）：
+
+```python
+import struct
+
+# ELF32 小端头结构（52 字节）与单个 Program Header（32 字节）。
+ELF_HEADER = struct.Struct("<16sHHIIIIIHHHHHH")
+PROGRAM_HEADER = struct.Struct("<8I")
+
+# 允许装载的两块 Coral 核内地址窗：
+# - flags == 5 (PF_R | PF_X)：ITCM 指令区 [0x00000000, 0x00002000)（8 KiB）
+# - flags == 6 (PF_R | PF_W)：DTCM 数据区 [0x00010100, 0x00017000)（避开 ABI 帧和顶部栈）
+REGIONS = {5: (0x00000000, 0x00002000), 6: (0x00010100, 0x00017000)}
+
+
+def decode_elf(elf: bytes):
+    """校验静态小端 RV32 ELF，返回 (入口地址 entry, 按地址排序的加载段列表)。"""
+    if len(elf) < ELF_HEADER.size:
+        raise ValueError("truncated ELF header")
+
+    (ident, kind, machine, version, entry, phoff, _, flags,
+     ehsize, phentsize, phnum, _, _, _) = ELF_HEADER.unpack_from(elf)
+
+    # 依次核对：ELF32 魔数 + 小端 + 版本1 / ET_EXEC(2) / EM_RISCV(243) / ILP32 软浮点标志(0)。
+    if (ident[:7] != b"\x7fELF\x01\x01\x01" or kind != 2 or machine != 243
+            or version != 1 or flags != 0):
+        raise ValueError("expected static little-endian RV32 ELF using ILP32")
+    if (ehsize != ELF_HEADER.size or phentsize != PROGRAM_HEADER.size
+            or not 1 <= phnum <= 8 or phoff < ehsize
+            or phoff + phnum * phentsize > len(elf)):
+        raise ValueError("invalid or truncated program headers")
+
+    segments = []
+    for i in range(phnum):
+        (p_type, offset, vaddr, paddr, filesz, memsz, perms, align) = (
+            PROGRAM_HEADER.unpack_from(elf, phoff + i * phentsize)
+        )
+        # 跳过 PT_NULL(0) 与不装载的 PT_RISCV_ATTRIBUTES(0x70000003)。
+        if p_type in (0, 0x70000003):
+            continue
+        # 其余必须是合法权限的 PT_LOAD(1) 段。
+        if p_type != 1 or perms not in REGIONS:
+            raise ValueError(f"unsupported program header {i}")
+
+        low, high = REGIONS[perms]
+        if vaddr != paddr or not low <= paddr < high or paddr + memsz > high:
+            raise ValueError(f"segment {i} outside its Coral memory region")
+        if (offset > len(elf) or filesz > memsz or offset + filesz > len(elf)
+                or memsz == 0 or (paddr | memsz) & 3):
+            raise ValueError(f"invalid segment {i} file or memory size")
+        if align > 1 and (align & (align - 1) or (paddr - offset) % align):
+            raise ValueError(f"invalid segment {i} alignment")
+
+        # 拷贝 ELF 文件中实际存在的字节，并用 0 字节补足 memsz - filesz（即清零 .bss）。
+        data = elf[offset:offset + filesz] + bytes(memsz - filesz)
+        segments.append({
+            "address": paddr, "flags": perms,
+            "filesz": filesz, "memsz": memsz, "data": data,
+        })
+
+    # 按物理地址升序排列并检查相邻加载段绝不重叠。
+    segments.sort(key=lambda seg: seg["address"])
+    for prev, curr in zip(segments, segments[1:]):
+        if prev["address"] + prev["memsz"] > curr["address"]:
+            raise ValueError("overlapping PT_LOAD segments")
+
+    # 入口地址必须 4 字节对齐，且落在有真实指令字节的可执行 ITCM 段内。
+    if entry & 3 or not any(
+        s["flags"] == 5 and s["address"] <= entry < s["address"] + s["filesz"]
+        for s in segments
+    ):
+        raise ValueError("entry outside file-backed executable ITCM")
+
+    return entry, segments
+```
 
 ## 3. 在 driver.py 添加 loader 与 launcher
 
@@ -36,7 +114,7 @@ from .runtime_abi import pack_frame, pack_runtime_args
 from .runtime_elf import decode_elf
 ```
 
-在 `CoralDriver` 类前添加下列实现。`transport` 由适配器传入，提供 `online()`、`write(address, bytes)`、`read(address, size)`、`load_core0(segments)` 和 `run_core0(entry, frame)`。`load_core0` 按 2.7 在停核状态写入并验证 ELF 段。`run_core0` 按 3.3 清空完成字、写本次参数帧、启动 core0，等待 done 加 WFI，失败时抛出异常且终止本次会话。适配器应从控制端收集真实装载、启动和完成日志。现有 ch02 固件输出用于核对接口。 [已有控制端代码](../ch02-scalar-single-core/07-core0-execution.md)
+在 `CoralDriver` 类前添加下列实现。`transport` 由适配器传入，提供 `online()`、`write(address, bytes)`、`read(address, size)`、`load_core0(segments)` 和 `run_core0(entry, frame)`。`load_core0` 在停核状态写入并验证 ELF 段；`run_core0` 按 [3.3 节](../ch03-block-mask/03-sequential-multi-program.md) 清空完成字、写本次参数帧、启动 core0，等待 done 加 WFI，失败时抛出异常且终止本次会话。适配器应从控制端收集真实装载、启动和完成日志。
 
 ```python
 _session_ids = count()
@@ -45,32 +123,45 @@ _DONE = 0x20000C00
 
 
 class CoralUtils:
+    """实现 Triton DriverBase.utils 接口：向运行时汇报设备属性并解析编译好的 ELF。"""
+
     def __init__(self, session):
         self.session = session
 
     def get_device_properties(self, device):
         if device != self.session.device:
             raise ValueError("NC_INVALID_DEVICE")
-        # 这个入口仅承诺 core0 和无动态 shared 的 kernel。
+        # 当前单核同步驱动不开放 GPU 风格的动态 shared memory。
         return {"max_shared_mem": 0}
 
     def load_binary(self, name, elf, shared, device):
+        """Triton 编译完 ELF 后调用的装载钩子。
+
+        Triton 上游 CompiledKernel._init_handles() 强约定必须返回 5 元组：
+          (module_handle, function_handle, n_regs, n_spills, n_max_threads)
+        - module/function：这里均返回宿主解析后的不可变 image 元组（含入口、加载段和 SHA256），
+          真正写入硬件 ITCM/DTCM 延迟到非空 Grid 启动时执行，确保零 Grid 零硬件副作用；
+        - n_regs / n_spills：静态估计值，单核标量/RVV 暂填 0；
+        - n_max_threads：Coral 单核 warp_size=1，固定填 1。
+        """
         self.get_device_properties(device)
         if shared:
             raise ValueError("NC_UNSUPPORTED_SHARED")
         entry, segments = decode_elf(elf)
         image = (self.session, entry, segments, sha256(elf).hexdigest())
-        # Triton 此处需要 module、function、n_regs、n_spills、n_max_threads。
-        # image 只持有宿主数据。装载留到非空 Grid 的真正启动。
         return image, image, 0, 0, 1
 
     def unload_module(self, module):
-        # 无设备侧独立 module 句柄。回收宿主 image 由 Python 引用管理。
+        # 宿主侧 image 由 Python GC 回收，无需额外设备释放调用。
         return None
 
 
 class CoralLauncher:
+    """实现 Triton kernel[grid](*args) 的实际运行时分派器。"""
+
     def __init__(self, src, metadata):
+        # 记录源码所有形参名，并筛出去掉 constexpr 后的运行时参数下标与类型，
+        # 与编译期写入的 metadata.coral_arg_kinds 核对一致，防止 ABI 错位。
         self.names = tuple(src.fn.arg_names)
         self.runtime_indices = tuple(i for i, name in enumerate(self.names)
                                      if src.signature[name] != "constexpr")
@@ -81,6 +172,15 @@ class CoralLauncher:
 
     def __call__(self, nx, ny, nz, stream, image, packed_metadata,
                  launch_metadata, enter, exit, *args):
+        """Triton JITFunction.run() 固定传入 9 个框架前置参数 + 用户实参 *args：
+          - nx, ny, nz      : 逻辑 Grid 三个维度的大小（任一维 <= 0 表示零 Grid）
+          - stream          : 异步流句柄（Coral 单核同步驱动暂忽略）
+          - image           : load_binary() 返回的 function_handle（即我们的 image 元组）
+          - packed_metadata : CoralBackend.pack_metadata() 返回的元组
+          - launch_metadata : 供性能钩子读取的启动元数据
+          - enter / exit    : Triton 运行时 launch 前后钩子回调（可能为 None）
+          - *args           : 用户传给 kernel[grid](...) 的全部原始实参（含 constexpr）
+        """
         session, entry, segments, identity = image
         grid = (nx, ny, nz)
         if _session is not session or stream != 0 or session.failed:
@@ -178,6 +278,10 @@ def activate_coral(transport):
 ```
 
 设备侧在执行每个正例前还须从当前分配的缓冲区检查访问范围。`pack_runtime_args()` 校验句柄、dtype 和 slot，语义访问范围由 G2 的检查结合 kernel 和 Grid 计算。串行样例由一个宿主线程激活、读写和提交。需要并发或异步 stream 时再扩展会话、加载状态和资源回收协议。
+
+### 本地无硬件时如何立刻跑通 `kernel[grid](...)`？
+
+你不必等到接好真实 RTL 硬件才验证 `CoralDriver`。参考 [examples/ch04/transport.py](../../examples/ch04/transport.py) 的 `QemuTransport` 实现：它在宿主维护一块模拟共享 SRAM 字节数组，把 `load_core0` 和 `run_core0` 映射到 `qemu-riscv32` 执行同一份 `kernel.o` + `entry.o`，只需在启动会话时传入 `activate_coral_session(QemuTransport(...))`，就能在本机直接跑通标准 Triton `vector_add[(3,)](x, y, z, 37, BLOCK=16)`！
 
 ## 4. 移入正式后端后的测试入口
 

@@ -1,71 +1,88 @@
-# 2.2 节：标量访存，把 i32 拷贝降低到 LLVM
+# 2.2 节：标量访存：无掩码 i32 load/store 转换
 
 ## 1. 这节课做什么
 
-**S1-01b**。让 `scalar_copy(X, Y)` 通过 `triton.compile()`，在原来的 Coral pass 中将无 mask 的标量 `tt.load`、`tt.store` 降成 `llvm.load`、`llvm.store`，再导出 RV32 LLVM IR。开始前先完成 [2.1 节](01-empty-kernel-pass.md)，确认 `empty_kernel` 已能生成 LLVM IR，而 `scalar_copy` 仍在 `tt.load` 失败。
-
-现有正例在 [examples/kernels/s1_scalar.py](../../examples/kernels/s1_scalar.py)，`ASTSource` 将 `X` 和 `Y` 声明成 `*i32`。
+在 [2.1 节](01-empty-kernel-pass.md) 已经跑通空函数 `empty_kernel(X, Y)` 的基础上，本节迈出第二步：让最简标量拷贝 `scalar_copy(X, Y)` 通过 `triton.compile()`，把无 `mask` 的标量 `tt.load` 和 `tt.store` 改写成 `llvm.load` 与 `llvm.store`。
 
 ```python
 @triton.jit
 def scalar_copy(X, Y):
-    value = tl.load(X)
-    tl.store(Y, value)
+    value = tl.load(X)   # TTIR: %0 = tt.load %X : !tt.ptr<i32>
+    tl.store(Y, value)   # TTIR: tt.store %Y, %0 : !tt.ptr<i32>
 ```
 
-## 2. 只改转换实现文件
+本节只改一个文件：`third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp`（沿用 2.1 的 CMake、TableGen、binding 和 `make_llir()`）。多类型、指针偏移和带 `mask/other` 的完整标量访存会在 2.3 接通 `arith` 后于 [2.4 节](04-full-scalar-and-scf.md) 统一增量扩展。
 
-改 `third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp`。沿用 2.1 的 CMake、binding 和 `make_llir()`。三个插入位置按下面顺序操作。
+## 2. 核心代码实现（附逐行注释）
 
-### Step 1 抽出全局 i32 指针的判断
+在 `TritonCoralToLLVM.cpp` 中按下面 3 个步骤插入代码。
 
-在匿名命名空间内、`FuncLowering` 之前加入下面的函数。函数签名转换与访存转换用同一规则。
+### Step 1 抽出全局 `i32` 指针的统一判断函数
+
+把下面函数放在匿名命名空间内、**`LoadLowering` 和 `StoreLowering` 之前**（否则 C++ 编译器在解析两个 Pattern 时会报 `isGlobalI32Pointer` 未声明）：
 
 ```cpp
-// 签名转换和访存 pattern 共用这条约束。
+// 统一校验：类型必须是 Triton 指针 !tt.ptr<T>，且位于全局地址空间、指向 32 位整数 i32。
+// 签名类型转换（TypeConverter）与访存 Pattern（Load/Store）共用这条规则，保证范围一致。
 bool isGlobalI32Pointer(Type type) {
   auto pointer = dyn_cast<tt::PointerType>(type);
-  return pointer && pointer.getAddressSpace() == tt::PtrAddrSpace::Global &&
+  return pointer &&
+         pointer.getAddressSpace() == tt::PtrAddrSpace::Global &&
          pointer.getPointeeType().isInteger(32);
 }
 ```
 
-### Step 2 加入 load 和 store 两条 pattern
+### Step 2 加入 `LoadLowering` 与 `StoreLowering`
 
-把下面完整代码插到 `ReturnLowering` 和 `ConvertTritonCoralToLLVM` 之间。
+插在 `ReturnLowering` 和 `ConvertTritonCoralToLLVM` 之间：
 
 ```cpp
+// Pattern 3：把无掩码的标量 tt.load 改写成 llvm.load。
 struct LoadLowering : OpConversionPattern<tt::LoadOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(tt::LoadOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // 1. 注意看清 op 和 adaptor 的分工：
+    //    - 用原始 op.getPtr() 检查转换前的 !tt.ptr<i32> 类型和地址空间；
+    //    - adaptor.getPtr() 已经被 LLVMTypeConverter 变成不透明指针 !llvm.ptr，丢失了点类型。
     if (!isGlobalI32Pointer(op.getPtr().getType()))
       return rewriter.notifyMatchFailure(op, "expected a global scalar i32 pointer");
+
+    // 2. 本节只开放最简单的无选项标量读取；
+    //    遇到 mask / other / cache policy / volatile 时明确拒绝，交给 applyFullConversion 报错。
     if (op.getMask() || op.getOther() || op.getCachePolicy() ||
         op.getIsVolatile())
       return rewriter.notifyMatchFailure(op, "unsupported Coral scalar load options");
 
-    // 用转换后的指针读取 i32。地址只保证 1 字节对齐。
+    // 3. 用 adaptor.getPtr()（已转换好的 !llvm.ptr）构造 llvm.load。
+    //    alignment=1 是保守契约：仅靠类型 i32 无法证明运行时指针一定 4 字节对齐，
+    //    后续由 ABI/启动器保证 4 字节对齐后再提高到 align 4。
     rewriter.replaceOpWithNewOp<LLVM::LoadOp>(
         op, op.getResult().getType(), adaptor.getPtr(), /*alignment=*/1);
     return success();
   }
 };
 
+// Pattern 4：把无掩码的标量 tt.store 改写成 llvm.store。
 struct StoreLowering : OpConversionPattern<tt::StoreOp> {
   using OpConversionPattern::OpConversionPattern;
 
   LogicalResult
   matchAndRewrite(tt::StoreOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
+    // 1. 同样从原始 op.getPtr() 校验全局标量 i32 指针。
     if (!isGlobalI32Pointer(op.getPtr().getType()))
       return rewriter.notifyMatchFailure(op, "expected a global scalar i32 pointer");
+
+    // 2. 拒绝带 mask、cache policy 或 ignore_cta 的 store（mask 留到 2.4 节用 scf.if 保护）。
     if (op.getMask() || op.getCachePolicy() || op.getIgnoreCta())
       return rewriter.notifyMatchFailure(op, "unsupported Coral scalar store options");
 
-    // adaptor 中的值和地址已经重映射，store 接到改写后的 load 结果。
+    // 3. LLVM::StoreOp 参数顺序是 (value, ptr, alignment)：
+    //    adaptor.getValue() 自动接到上一步 LoadLowering 改写后的新 SSA 值；
+    //    adaptor.getPtr() 是转换后的目标 !llvm.ptr。
     rewriter.replaceOpWithNewOp<LLVM::StoreOp>(
         op, adaptor.getValue(), adaptor.getPtr(), /*alignment=*/1);
     return success();
@@ -73,11 +90,12 @@ struct StoreLowering : OpConversionPattern<tt::StoreOp> {
 };
 ```
 
-### Step 3 在现有 pass 注册
+### Step 3 在 `ConvertTritonCoralToLLVM::runOnOperation()` 注册
 
-在 `runOnOperation()` 中替换 `converter.addConversion(...)` 的整个代码块。
+替换原有的 `converter.addConversion(...)` 与 `patterns.add<...>()`：
 
 ```cpp
+    // 复用 Step 1 的 isGlobalI32Pointer，把全局 *i32 映射为不透明指针 !llvm.ptr。
     converter.addConversion([](tt::PointerType type) -> std::optional<Type> {
       if (!isGlobalI32Pointer(type))
         return std::nullopt;
@@ -85,34 +103,40 @@ struct StoreLowering : OpConversionPattern<tt::StoreOp> {
     });
 ```
 
-把原有的 `patterns.add<FuncLowering, ReturnLowering>(...)` 替换为下面两行。继续使用已有的 `applyFullConversion()`。
-
 ```cpp
+    // 别漏掉把新写的 LoadLowering、StoreLowering 注册进 patterns！
+    // 否则即使写了结构体，applyFullConversion 也不会调用它们。
     patterns.add<FuncLowering, ReturnLowering, LoadLowering, StoreLowering>(
         converter, &context);
 ```
 
-## 3. 看清三个转换细节
+## 3. 三个最容易看晕的 MLIR 细节
 
-- 用 `op.getPtr()` 看 TTIR 原始类型和地址空间，用 `adaptor.getPtr()` 建立 LLVM 访存。签名转换后，`adaptor` 中的是已重映射的 `!llvm.ptr`。store 同样通过 `adaptor.getValue()` 接到转换后的 load 结果。[MLIR Conversion Patterns](https://mlir.llvm.org/docs/DialectConversion/#conversion-patterns)
-- 两条访存显式写 `align 1`。类型为 `i32` 只能说明访问宽度是四字节。这里还没有来源证明指针至少四字节对齐。未来由 ABI 或地址分析提供证据后，可以提高到 `align 4`。RV32 工具链在保守对齐下可能拆成字节指令。[LLVM load](https://llvm.org/docs/LangRef.html#load-instruction) · [LLVM store](https://llvm.org/docs/LangRef.html#store-instruction)
-- mask 会改变访问是否发生，volatile 和访存策略也有自己的语义。此阶段只接受没有这些选项的标量全局访存。超出该范围时保留原操作的失败位置，`applyFullConversion()` 会报告未合法化的 op。
-
-以 `scalar_copy(X,Y)` 为例，按 `X → load → i32 SSA 值 → store → Y` 追踪两个 pattern。`replaceOpWithNewOp` 在重写 load 时用新结果替换原 SSA 的所有使用，store pattern 收到的 `adaptor.getValue()` 因而连接到该 i32。LLVM IR 的关键两行如下。具体的 SSA 名字由导出器决定。
-
-```llvm
-%value = load i32, ptr %x, align 1
-store i32 %value, ptr %y, align 1
-```
-
-这两行先证明 lowering 保留了数据流。`align 1` 是对允许地址的约定，指令数由最终目标决定。负例要分开检查。带 mask 的标量指针和张量指针分别在 `unsupported Coral scalar load options` 与 `expected a global scalar i32 pointer` 的检查点被挡住；外层异常可能统一表现为 pass 失败。
+1. **`op.getX()` 和 `adaptor.getX()` 到底有什么区别？**
+   - 在 MLIR Dialect Conversion 中，框架不会立刻把旧 Op 的操作数原地改类型，而是把已经转换好的新操作数打包进 `OpAdaptor adaptor`。
+   - 所以**做类型检查看 `op`**（此时还能看到 `!tt.ptr<i32>`），**构造新 LLVM 指令传 `adaptor`**（此时已经是 `!llvm.ptr` 和改写后的 SSA 值）。
+2. **`replaceOpWithNewOp` 做了什么？**
+   - 它一口气完成三件事：在旧 `op` 的位置插入新 `LLVM::LoadOp` → 把所有用到旧 `op` 结果的地方（如后面的 `tt.store`）重连到新结果 → 删除旧 `op`。
+3. **为什么 `align 1` 在汇编里可能看到多条 `lbu`/`sb`？**
+   - 在不支持非对齐访问或保守调度的 RV32 目标上，`align 1` 的 32 位读写可能被 LLVM 拆成字节指令。这是有意为之的保守正确性；第 3–4 章加上地址对齐检查后即可改为 `align 4`，直接生成单条 `lw`/`sw`。
 
 ## 4. 增量编译与验证
 
-先把 [2.1 的 `empty.py`](01-empty-kernel-pass.md#直接编译-triton-空函数) 复制成 `/tmp/coral-ch02/scalar_copy.py`。增加 `tl` 导入，再把原来的 kernel 和 `source = ...` 换成下面这几行。`target`、`triton.compile()` 和打印、保存 IR 的代码沿用上一节。
+在 `triton-coral` 根目录增量构建并编译 `scalar_copy`：
+
+```bash
+./scripts/build-coral.sh
+```
+
+把下面存为 `/tmp/coral-ch02/scalar_copy.py`：
 
 ```python
+from pathlib import Path
+
+import triton
 import triton.language as tl
+from triton.backends.compiler import GPUTarget
+from triton.compiler import ASTSource
 
 
 @triton.jit
@@ -121,52 +145,26 @@ def scalar_copy(X, Y):
     tl.store(Y, value)
 
 
-# 沿用 2.1 的签名，便于单独观察新加入的读写操作。
 source = ASTSource(scalar_copy, {"X": "*i32", "Y": "*i32"})
+target = GPUTarget("coral", "coral-rv32", 1)
+compiled = triton.compile(source, target=target)
+
+print(compiled.asm["llir"])
+Path("/tmp/coral-ch02/scalar_copy.ll").write_text(compiled.asm["llir"])
 ```
 
-### 编译拷贝并查看 LLVM IR
-
-改好 2.2 的 C++ pattern 后，在 Triton 根目录运行。
-
 ```bash
-./scripts/build-coral.sh
 TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1 .venv/bin/python /tmp/coral-ch02/scalar_copy.py
 ```
 
-先在 TTIR 找到 `tt.load` 和 `tt.store`。再在 LLVM IR 找到下面这两行。输入 **X** 读出的同一个 `%value` 被写到了输出 **Y**。具体 SSA 名字可能不同。
+在 `scalar_copy.ll` 中应看到：
 
 ```llvm
-%value = load i32, ptr %0, align 1
-store i32 %value, ptr %1, align 1
+define void @scalar_copy(ptr %0, ptr %1) {
+  %3 = load i32, ptr %0, align 1
+  store i32 %3, ptr %1, align 1
+  ret void
+}
 ```
 
-### 用 LLVM 看拷贝指令
-
-上一条 Python 命令会保存 `scalar_copy.ll`。像 2.1 一样，直接交给 `llc`。
-
-```bash
-../coralnpu-compiler/out/llvm-zvt/install/bin/llc \
-  -mattr=+m,+f -target-abi=ilp32 -filetype=asm \
-  /tmp/coral-ch02/scalar_copy.ll -o /tmp/coral-ch02/scalar_copy.s
-cat /tmp/coral-ch02/scalar_copy.s
-```
-
-用本课的 `align 1` 和锁定 SDK，`scalar_copy` 的指令是下面这样。`a0` 和 `a1` 起初分别持有 `X` 和 `Y` 的地址。
-
-```asm
-scalar_copy:
-    lbu a2, 0(a0)
-    lbu a3, 1(a0)
-    lbu a4, 2(a0)
-    lbu a0, 3(a0)
-    sb  a2, 0(a1)
-    sb  a3, 1(a1)
-    sb  a4, 2(a1)
-    sb  a0, 3(a1)
-    ret
-```
-
-**通过标准**  LLVM IR 中的 `store` 使用同一个 `load` 的结果。汇编从 `X` 读四个字节，按原顺序写到 `Y`。在 `align 1` 下，LLVM 可以拆成字节访存。
-
-若仍报 `tt.load` 未合法化，核对 `LoadLowering` 的注册与已构建的扩展。通过后把 `scalar_copy.py` 留下来，2.5 会给这份代码加上保存 ELF 的几行。 [2.3 标量算术](03-scalar-arithmetic.md)
+下一节在此基础上加入 `constexpr` 常量与 `i32` 整数加法：[2.3 标量算术：constexpr 常量与 i32 整数加法](03-scalar-arithmetic.md)。

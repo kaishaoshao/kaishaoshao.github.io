@@ -79,7 +79,7 @@ v2 使用固定长度数组，帧里没有 binding/scalar 计数字段。槽位�
   *(volatile uint32_t *)(uintptr_t)args->done=1;
 ```
 
-当前控制核把 `done` 填成 `SHARED_BASE + 0xc00 + core * 4`，core0 对应 `0x20000c00`。`poll()` 等待选中核的完成槽为 1，同时检查 WFI 和故障状态。`start.S` 会在 `kernel_entry()` 返回后进入 WFI。已有 RVV add 演示继续使用 `kernel_abi.h` 的 `ClusterArgs` v1。给 Triton 生成入口的工作在 [2.4 节](../ch02-scalar-single-core/04-runtime-wrapper.md) 继续。
+当前控制核把 `done` 填成 `SHARED_BASE + 0xc00 + core * 4`，core0 对应 `0x20000c00`。`poll()` 等待选中核的完成槽为 1，同时检查 WFI 和故障状态。`start.S` 会在 `kernel_entry()` 返回后进入 WFI。已有 RVV add 演示继续使用 `kernel_abi.h` 的 `ClusterArgs` v1。给 Triton 生成入口的工作在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 继续。
 
 ## 4. 测试与验证代码
 

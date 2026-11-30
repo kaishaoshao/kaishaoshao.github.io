@@ -37,3 +37,5 @@ python3 experiments/multicore/tools/ncoral.py op run gemm --rows 7
 ## 5. 记录对照运行
 
 [同一构建脚本](../../examples/ch11/check_firmware.py) 生成 `controller-1.elf` 与 `controller-2.elf`。两者共享 `tile-add.elf` 和同一份输入，以 `CORAL_LANES` 区分。宿主回调的 `overlap` 计数只验证资源允许重叠。设备对照时用同一仿真器和时钟，分别保存开始和结束周期及读回状态。实际重叠用两个设备执行区间的交集验证。
+
+下一节引入跨核双缓冲并证明搬运与计算重叠：[11.3 节：证明跨核搬运和计算有实际重叠](03-double-buffering-overlap.md)。

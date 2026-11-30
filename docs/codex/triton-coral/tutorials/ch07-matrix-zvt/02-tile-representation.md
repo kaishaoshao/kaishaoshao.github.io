@@ -1,90 +1,207 @@
-# 7.2 节：为合法矩阵建立可验证的 tile 表示
+# 7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`
 
 ## 1. 这节课做什么
 
-任务 `S8-02` 把已经验证过形状和类型的 INT8 `tl.dot` 映射到 Coral 核内的 tile 计算。保留逻辑矩阵形状以及累加、布局和写回信息，供 [7.3 Zvt lowering](03-zvt-instruction-gen.md) 使用。
+任务 `S8-02` 在 `triton-coral/third_party/coral/` 中真正落下一个**自定义 MLIR 计算方言 `coral`**，通过 **`coral.tile_mma`** 在 One-Shot Bufferize 之后、LLVM 降级之前显式承接合法矩阵乘：
 
-## 2. 可选扩展：为复杂调度保留 Coral tile IR
-
-本节的可编译首版从 bufferized Linalg 生成设备调用。以后需要把目标 tile 交给多个调度 pass 时，再添加下方的独立 IR。将 `CoralOps.td` 与方言声明放在 `third_party/coral/include/Dialect/Coral/`，实现、verifier 和注册代码放在对应 `lib/Dialect/Coral/`。Linalg 到 Coral 的匹配和 Coral 到 LLVM 的 lowering 各自放入转换组件。
-
-下面是 `tile_mma` 的接口草图。A/B 是输入，C 是已初始化的 INT32 累加缓冲。示例采用逻辑连续布局，后续 lowering 负责打包成 Zvt 所需的布局。
-
-```mlir
-"coral.tile_mma"(%a, %b, %c) {lhs_signed = true, rhs_signed = true}
-    : (memref<16x32xi8>, memref<32x16xi8>, memref<16x16xi32>) -> ()
+```text
+TTIR: tt.dot %a, %b, %c
+  ──▶ [DotToLinalg.cpp]          linalg.matmul ins(%a, %b) outs(%c)（张量值语义）
+  ──▶ [One-Shot Bufferize]       linalg.matmul ins(%a_m, %b_m) outs(%c_m)（memref 缓冲语义）
+  ──▶ [LowerCoralTile.cpp 阶段 1] coral.tile_mma %a_m, %b_m, %c_m {lhs_signed = true, rhs_signed = true}
+                                  ▲ 在这一层执行 CoralDialect Verifier，校验形状/符号/别名/副作用！
+  ──▶ [LowerCoralTile.cpp 阶段 2] func.call @coral_zvt_accumulate_i8(%a_m, %b_m, %c_m)（或未来直降内联 Zvt intrinsic）
 ```
 
-verifier 检查 A 的 K 是否等于 B 的 K、C 的 M/N 是否匹配、符号与元素类型是否属于目标支持组合。接口要体现 A/B 的读取以及 C 的读取和写入，避免优化器把累加当成无副作用计算搬动。这里的 `K=32` 是 Triton 逻辑 tile，现有设备微内核处理的硬件子块是 `K=4`。降低时还要处理补零、有效写回范围，以及避免在 Zvt 状态活跃时插入会重置配置的 `vsetvli`。 [现有 INT8 Zvt 微内核](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/zvt.c)
+完整且已通过锁定 LLVM 24 `mlir-tblgen` + `clang++` 编译验证的源码位于：
+- [examples/ch07/Coral.td](../../examples/ch07/Coral.td)、[Coral.h](../../examples/ch07/Coral.h)、[Coral.cpp](../../examples/ch07/Coral.cpp)：`coral` 方言与 `coral.tile_mma` Verifier；
+- [examples/ch07/LowerCoralTile.h](../../examples/ch07/LowerCoralTile.h)、[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp)：`linalg.matmul → coral.tile_mma → 设备微内核调用` 两阶段降级；
+- [examples/ch07/DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp)：前置 `tt.dot → linalg.matmul` 转换；
+- [examples/ch07/check_coral_dialect.py](../../examples/ch07/check_coral_dialect.py)：一键执行 TableGen 生成与 C++ 编译校验。
 
-### 选读 HIVMAVE 的目标约束
+> **单轨收口说明**：`LowerCoralTile.cpp` 已经同时覆盖本章 INT8 `coral_zvt_accumulate_i8` 与 [8.5 节](../ch08-single-core-coverage/05-fp16-dot-and-attention.md) FP16 `coral_accumulate_f16` 两条路径，正式后端统一走 `linalg.matmul -> coral.tile_mma -> func.call`；旧的跳过方言直降原型 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 仅作对照参考保留，不再混用双轨实现。
 
-ch06 的 Vector/RVV 足以建立通用掩码访存和归约。进入 Zvt 时，可挑 Ascend 的 `ave.hir.masked_store` 看一次完整转换。源操作包含存储布局、向量值与谓词，转换测试再对照 `hivm_regbaseintrins` 的指令级表示。读这个测试时关注两个问题：目标约束在哪层验证，经过转换还剩下哪些信息可被下游核对。 [HIVMAVE 操作定义](https://github.com/Ascend/AscendNPU-IR/blob/master/bishengir/include/bishengir/Dialect/HIVMAVE/IR/HIVMAVEOps.td) · [转换回归](https://github.com/Ascend/AscendNPU-IR/blob/master/bishengir/test/Dialect/HIVMAVE/convert-hivmave-to-ave-intrin.mlir)
+## 2. 从零定义 `coral` 方言（附逐行注释）
 
-Coral 可复用这种分层测试。先验证 `coral.tile_mma` 的布局、元素类型和累加效果，再验证合法 tile 降出的配置、计算和写回顺序。对 `msetmtype` 到最后一次 tile 使用的活跃区段，检查其中的指令调度满足 Zvt 配置状态约束。普通 RVV 运算继续走 ch06 的 Vector 路线。
+将下列文件放入 `third_party/coral/include/Dialect/Coral/` 与 `third_party/coral/lib/Dialect/Coral/`。
 
-## 3. 生成 K-major 数据和尾块写回
+### Step 1 TableGen 定义：`include/Dialect/Coral/Coral.td`
 
-这是 [matmul.c](../../examples/ch07/matmul.c) 的主循环。`tile` 是下一节接入的设备回调，宿主参考用同一回调签名。只有实际读取的元素来自源矩阵，未覆盖的 M/N/K 项在暂存区写 0。C 写回使用原始行 stride，且只覆盖有效行列。
+```tablegen
+#ifndef CORAL_DIALECT_TD
+#define CORAL_DIALECT_TD
 
-```c
-static int multiply_program(const int8_t *a, const int8_t *b, uint32_t *c,
-                            uint32_t m, uint32_t n, uint32_t k, uint32_t sa,
-                            uint32_t sb, uint32_t sc, uint32_t px, uint32_t py,
-                            Tile tile) {
-  uint32_t r0 = px * TM, c0 = py * TN;
-  if (r0 >= m || c0 >= n)
-    return 0;
-  uint32_t acc[TM * TN];
-  int32_t partial[TM * TN];
-  int8_t ap[TK * TM], bp[TK * TN];
-  for (unsigned i = 0; i < TM * TN; ++i)
-    acc[i] = 0;
-  uint32_t valid_m = m - r0 < TM ? m - r0 : TM;
-  uint32_t valid_n = n - c0 < TN ? n - c0 : TN;
-  for (uint32_t t0 = 0; t0 < k; t0 += TK) {
-    for (unsigned t = 0; t < TK; ++t) {
-      // Hardware reads four K-major rows. Padding is introduced before the tile.
-      for (unsigned r = 0; r < TM; ++r)
-        ap[t * TM + r] = r < valid_m && t0 + t < k ? a[(r0 + r) * sa + t0 + t] : 0;
-      for (unsigned col = 0; col < TN; ++col)
-        bp[t * TN + col] = col < valid_n && t0 + t < k ? b[(t0 + t) * sb + c0 + col] : 0;
-    }
-    if (tile(ap, bp, partial))
-      return 1;
-    for (unsigned i = 0; i < TM * TN; ++i)
-      acc[i] += (uint32_t)partial[i];
-  }
-  // Never write the padding of C, including the last physical row.
-  for (unsigned r = 0; r < valid_m; ++r)
-    for (unsigned col = 0; col < valid_n; ++col)
-      c[(r0 + r) * sc + c0 + col] = acc[r * TN + col];
-  return 0;
+include "mlir/IR/OpBase.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
+
+// 1. 声明方言元数据：MLIR 打印前缀为 "coral."，C++ 命名空间为 ::mlir::coral。
+def Coral_Dialect : Dialect {
+  let name = "coral";
+  let cppNamespace = "::mlir::coral";
+  let summary = "Target compute dialect for Coral NPU matrix/tile operations";
+}
+
+// 2. 定义核心矩阵乘累加操作 coral.tile_mma：C += A * B。
+//    - Arg<AnyStaticShapeMemRef, ..., [MemRead]>：告诉 MLIR 优化器本操作会读取 A、B；
+//    - [MemRead, MemWrite]：告诉优化器本操作既读又写 C（累加语义），防止 DCE/LICM 误删或外提！
+def Coral_TileMmaOp : Op<Coral_Dialect, "tile_mma"> {
+  let summary = "Accumulate a validated Coral matrix tile: C += A * B";
+  let arguments = (ins
+    Arg<AnyStaticShapeMemRef, "LHS matrix tile A[M, K]", [MemRead]>:$lhs,
+    Arg<AnyStaticShapeMemRef, "RHS matrix tile B[K, N]", [MemRead]>:$rhs,
+    Arg<AnyStaticShapeMemRef, "Accumulator tile C[M, N]", [MemRead, MemWrite]>:$acc,
+    BoolAttr:$lhs_signed,
+    BoolAttr:$rhs_signed
+  );
+  let results = (outs);
+  // 声明式打印/解析格式：
+  //   coral.tile_mma %a, %b, %c {lhs_signed = true, rhs_signed = true}
+  //       : memref<16x32xi8>, memref<32x16xi8>, memref<16x16xi32>
+  let assemblyFormat =
+      "$lhs `,` $rhs `,` $acc attr-dict `:` type($lhs) `,` type($rhs) `,` type($acc)";
+  // 开启自定义 C++ verify() 校验钩子，在 IR 解析和每次 Pass 结束后自动运行。
+  let hasVerifier = 1;
+}
+
+#endif // CORAL_DIALECT_TD
+```
+
+### Step 2 方言注册与 Verifier：`lib/Dialect/Coral/Coral.cpp`
+
+```cpp
+#include "Coral.h"
+
+#include "CoralDialect.cpp.inc"
+#define GET_OP_CLASSES
+#include "CoralOps.cpp.inc"
+
+using namespace mlir;
+using namespace mlir::coral;
+
+void CoralDialect::initialize() {
+  // 把 TableGen 生成的全部 Op（此处为 TileMmaOp）注册进当前 MLIRContext。
+  addOperations<
+#define GET_OP_LIST
+#include "CoralOps.cpp.inc"
+      >();
+}
+
+LogicalResult TileMmaOp::verify() {
+  auto a = dyn_cast<MemRefType>(getLhs().getType());
+  auto b = dyn_cast<MemRefType>(getRhs().getType());
+  auto c = dyn_cast<MemRefType>(getAcc().getType());
+
+  // 1. 三个操作数都必须是二维、静态形状、连续行主序布局的默认空间 memref。
+  auto isValidTile = [](MemRefType ty) {
+    return ty && ty.getRank() == 2 && ty.hasStaticShape() &&
+           ty.getLayout().isIdentity() && !ty.getMemorySpace();
+  };
+  if (!isValidTile(a) || !isValidTile(b) || !isValidTile(c))
+    return emitOpError("requires rank-2 contiguous static-shape memref tiles");
+
+  // 2. 禁止累加目标 C 与乘数 A/B 别名，避免写回覆盖尚未读完的输入。
+  if (getAcc() == getLhs() || getAcc() == getRhs())
+    return emitOpError("accumulator memref must not alias input operands");
+
+  // 3. 核对矩阵维度：A[M, K] * B[K, N] -> C[M, N]。
+  int64_t m = a.getDimSize(0), k = a.getDimSize(1), n = b.getDimSize(1);
+  if (b.getDimSize(0) != k || c.getDimSize(0) != m || c.getDimSize(1) != n)
+    return emitOpError("mismatched matrix tile dimensions");
+
+  // 4. 核对 Coral 合法 tile 组合：Zvt 有符号 INT8 (16x16x32) 与 FP16 基线 (16x16x16)。
+  Type lhsTy = a.getElementType(), rhsTy = b.getElementType(), accTy = c.getElementType();
+  bool isZvtI8 = lhsTy.isSignlessInteger(8) && rhsTy.isSignlessInteger(8) &&
+                 accTy.isSignlessInteger(32) && m == 16 && n == 16 && k == 32 &&
+                 getLhsSigned() && getRhsSigned();
+  bool isHalfF16 = lhsTy.isF16() && rhsTy.isF16() && accTy.isF32() &&
+                   m == 16 && n == 16 && k == 16;
+  if (!isZvtI8 && !isHalfF16)
+    return emitOpError("unsupported Coral tile_mma shape, dtype, or signedness");
+
+  return success();
 }
 ```
 
-将这组布局、读写范围和累加语义放进转换 verifier。随后把合法 `coral.tile_mma` 降到布局准备、叶函数调用和有效写回。上面的 C 实现可先用于数值对照。
+### Step 3 接入 `third_party/coral/` 构建链与 `load_dialects()`
 
-### 在 bufferization 后选择设备 tile
+1. **`include/Dialect/Coral/CMakeLists.txt`**（调用 `mlir-tblgen` 生成 4 个 `.inc`）：
 
-把 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 加到和 7.1 相同的库目标，并在依赖里加入 `MLIRFuncDialect`、`MLIRMemRefDialect` 和 `MLIRTransforms`。在 one-shot bufferization 之后、`convert-linalg-to-loops` 之前，用一个模块 pass 调用下面的 helper。包含 `mlir/Transforms/GreedyPatternRewriteDriver.h`。
-
-```cpp
-void addCoralDeviceMatmulPattern(mlir::RewritePatternSet &);
-
-// 在这个模块 pass 的 runOnOperation() 中。
-mlir::RewritePatternSet patterns(&getContext());
-addCoralDeviceMatmulPattern(patterns);
-if (mlir::failed(mlir::applyPatternsGreedily(getOperation(), std::move(patterns))))
-  return signalPassFailure();
+```cmake
+set(LLVM_TARGET_DEFINITIONS Coral.td)
+mlir_tablegen(CoralDialect.h.inc   -gen-dialect-decls -dialect=coral)
+mlir_tablegen(CoralDialect.cpp.inc -gen-dialect-defs  -dialect=coral)
+mlir_tablegen(CoralOps.h.inc       -gen-op-decls      -op-include-regex=coral\..*)
+mlir_tablegen(CoralOps.cpp.inc     -gen-op-defs       -op-include-regex=coral\..*)
+add_public_tablegen_target(TritonCoralDialectIncGen)
 ```
 
-这个选择规则只接受三块不同的直接分配、连续的 row-major 布局和默认地址空间。任意 subview、未知 alias、转置索引或非标准 cast 保留给通用路径。首版可先使用静态 scratch 构造三块 tile，保持第 5 章的容量检查。INT8 降级连到 7.3 的设备符号。
+2. **`lib/Dialect/Coral/CMakeLists.txt`**：
 
-## 4. 测试与验证
+```cmake
+add_triton_library(CoralDialect
+  Coral.cpp
+  LowerCoralTile.cpp
+  DEPENDS TritonCoralDialectIncGen
+  LINK_LIBS MLIRIR MLIRBytecodeOpInterface MLIRSideEffectInterfaces MLIRLinalgDialect MLIRMemRefDialect MLIRFuncDialect
+)
+```
 
-[matmul.c](../../examples/ch07/matmul.c) 实现 `pack → tile → 累加 → 有效区写回`。A 和 B 搬入 K-major 临时行，只给缺失元素补零。C 的逻辑范围外保持初值。参考的 host tile 和真正 Zvt leaf 调用共用 pack/writeback 代码，可以在同样输入上定位尾块错误。
+3. **在 `triton_coral.cc` 暴露方言加载接口，并在 `backend/compiler.py` 的 `load_dialects()` 调用**：
 
-先用 [7.1](01-dot-contract.md) 的标准源码生成实际 `tt.dot`。方言注册后，把合法 tile 与 K 不匹配、错误累加类型做成 verifier 正负例。下一步用 `S8.dot.17x19x35.mask1` 和 JIT 镜像检查 M/N/K 尾块，确认 C 的 padding 未改写，并记录实际 Zvt 指令。 [矩阵源码](../../examples/kernels/s8_dot.py) · [设备验收](04-single-core-matrix.md)
+```cpp
+// third_party/coral/triton_coral.cc
+#include "Dialect/Coral/Coral.h"
 
-本课的 `coral` 操作运行在 Coral 核内。HBF/DRAM 搬运及任务依赖见 [9.3](../ch09-single-core-memory/03-dma-ordering-visibility.md)。
+// 在 init_triton_coral(nb::module_ &m) 中加入：
+m.def("load_coral_dialects", [](mlir::MLIRContext &context) {
+  context.loadDialect<mlir::coral::CoralDialect>();
+});
+```
+
+```python
+# third_party/coral/backend/compiler.py
+def load_dialects(self, context):
+  coral.load_structured_dialects(context)  # 第 5 章 tts 方言
+  coral.load_coral_dialects(context)       # 本节 coral 目标计算方言
+```
+
+## 3. 两阶段 Lowering、流水线挂接与硬件微内核打包
+
+[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 把矩阵降级清晰拆成两步（同时支持 INT8 `16×32×16` 与 8.5 节 FP16 `16×16×16`）：
+
+在 [5.6 节 `addCoralStandardLLVM()`](../ch05-structured-tts/06-converge-structured.md) 的最开头（**位于 `OneShotBufferize` 之后、`createConvertLinalgToLoopsPass()` 之前**）插入两阶段改写 Pass，即可让匹配的 `linalg.matmul` 先收口为 `coral.tile_mma`（接受 `TileMmaOp::verify()` 核对）再降为 `func.call`，其余通用算子继续走原有循环/向量路径：
+
+```cpp
+void addCoralStandardLLVM(mlir::PassManager &pm) {
+  // [7.2 新增] 阶段 1: bufferized linalg.matmul -> coral.tile_mma（经 Verifier 核对）
+  //            阶段 2: coral.tile_mma -> func.call @coral_zvt_accumulate_i8 / @coral_accumulate_f16
+  pm.addPass(mlir::coral::createLowerCoralTilePass());
+
+  // [沿用 5.6 + 6.1] 其余 Linalg/Vector/MemRef/SCF/Arith 照常降到 RV32 LLVM 方言
+  pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
+  ...
+}
+```
+
+具体改写规则如下：
+1. **`populateLinalgToCoralTilePatterns`**：在 One-Shot Bufferize 之后，匹配三个独立分配的连续 tile 上的 `linalg.matmul`，提升为 `coral.tile_mma`；
+2. **`populateCoralTileToDeviceCallPatterns`**：将已通过 Verifier 检验的 `coral.tile_mma` 降为 `func.call @coral_zvt_accumulate_i8`（INT8 Zvt）或 `@coral_accumulate_f16`（FP16 基线）。
+
+> **为什么拆成两步？** 拆开后，中间态 `coral.tile_mma` 既能做静态 Verifier 校验，又方便未来把第 2 步平滑替换成直接生成 Zvt LLVM intrinsic（`msetmtype`/`vtmms.tvv`/`vtmv.v.t`），而不必动上游 `Linalg` 匹配逻辑。
+
+这里的逻辑 tile 是 `K=32`，而现有硬件 Zvt 叶微内核每次处理 `16×16×4`（K-major 打包）。[matmul.c](../../examples/ch07/matmul.c) 中的 `multiply_program()` 负责把 `A`/`B` 打包并沿 `K` 步进累加，未覆盖的 `M/N/K` 尾块在打包前补零，写回 `C` 时严格限制在 `[0, valid_m) × [0, valid_n)` 保护 padding。
+
+> **选读参考**：可对照 AscendNPU-IR 的 [HIVMAVE 操作定义](https://github.com/Ascend/AscendNPU-IR/blob/master/bishengir/include/bishengir/Dialect/HIVMAVE/IR/HIVMAVEOps.td) 与 [转换回归](https://github.com/Ascend/AscendNPU-IR/blob/master/bishengir/test/Dialect/HIVMAVE/convert-hivmave-to-ave-intrin.mlir)，观察工业级 NPU 如何在目标方言层保留布局、副作用和类型约束。
+
+## 4. 编译验证 `coral` 方言与矩阵参考
+
+从教程仓库根目录执行（使用锁定 LLVM 24 SDK 直接跑 `mlir-tblgen` + `clang++` 编译校验）：
+
+```bash
+sdk="${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install"
+python3 -B docs/codex/triton-coral/examples/ch07/check_coral_dialect.py   --sdk "$sdk" --out "$(mktemp -d /tmp/coral-tile-dialect-XXXXXX)"
+```
+
+预期输出：`PASS coral compute dialect and tile_mma lowering (TableGen + C++ objects)`。
+
+同时继续用 [7.4 的脚本](04-single-core-matrix.md#3-运行参考代码与设备验收) 核对 `16×16×32`、`17×19×35` 打包与 Zvt 指令生成。下一节查看设备微内核如何封装 Zvt 汇编并避开 `vsetvli` 状态重置：[7.3 按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md)。

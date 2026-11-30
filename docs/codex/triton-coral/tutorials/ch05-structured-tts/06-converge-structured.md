@@ -168,6 +168,44 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 
 保留 `make_elf()` 的静态链接流程。MemRef 内部函数由 5.5 的 wrapper 桥接，逐 kernel 核对描述符和公开 ABI。开始替换前可保留旧 AOT/JIT 路径做数值差分。切换后用累计用例验证旧语法也能走结构化主线。
 
+## 3.5 融合路线指南：采用 `triton-shared`（`TritonToLinalg`）+ `triton-ascend`（`tts`）
+
+如果你希望以最小工程量一次性覆盖 FlagTree / FlagGems 中大量标准 Triton 算子（而非逐个手写降级），推荐将 **`triton-ascend` 的最小 `tts` 方言**与 **微软 `triton-shared` 的通用 `TritonToLinalg`** 融合进同一个结构化主线——它们与本教程的三个 Coral 自定义方言完全正交、**零冲突**：
+
+```text
+TTIR (tt.* + arith.* + math.* + scf.* + tt.extern_elementwise)
+  │
+  ├─ 1. TritonToStructured（借鉴 triton-ascend 最小 tts 子集）
+  │     显式化 1D/2D/ND 指针基址、stride、mask 与 scf.for 跨迭代指针状态
+  │
+  ├─ 2. TritonToLinalg（借鉴 triton-shared 通用转换）
+  │     tts.* + tt.* + tt.extern_elementwise
+  │       ──▶ linalg.generic / linalg.reduce / linalg.matmul / tensor.* / func.call @__coral_*
+  │
+  ├─ 3. One-Shot Bufferize（tensor -> memref）
+  │
+  ├─ 4. Coral 目标计算与控制方言（零冲突直接复用！）
+  │     ├─ [Ch07 coral 方言]     linalg.matmul ──▶ coral.tile_mma ──▶ Zvt / FP16 微内核
+  │     └─ [Ch09/10 控制方言]    coral_mem.copy + coral_rt.launch ──▶ 控制器固件队列
+  │
+  └─ 5. Standard MLIR → RV32 LLVM IR (indexBitwidth = 32) → make_elf() (+ libcoral_math.a)
+```
+
+### 对四个方言的影响核对
+
+| 方言 | 在 `triton-shared + tts` 主线中的影响 | 唯一需对齐的接口契约 |
+| --- | --- | --- |
+| **`tts`（移植）** | **原生互补**：作为 `TritonToLinalg` 前置指针状态层，补强 `scf.for` 迭代指针分析。 | 退出 `structured` 阶段前清除全部 `tts` 占位。 |
+| **`coral`（Ch07）** | **零冲突直接复用**：工作在 `OneShotBufferize` 之后、`ConvertLinalgToLoops` 之前。 | 确认 `tt.dot -> linalg.matmul` 保留 `cast_signed` 属性（或继续使用 7.1 的 `DotToLinalg.cpp` 匹配）。 |
+| **`coral_mem`（Ch09）** | **零冲突直接复用**：工作在 `bufferized` 后的控制面/DMA 计划分支。 | 不依赖前端采用哪种 TTIR→Linalg 转换器。 |
+| **`coral_rt`（Ch10）** | **零冲突直接复用**：工作在多核调度与事件依赖层。 | 与计算核 ELF 完全解耦。 |
+
+### 移植 `triton-shared` 到 Coral RV32 + LLVM 24 的 3 个必改检查点
+
+1. **全程锁死 32 位 `index`**：`triton-shared` 默认面向 64 位 CPU，移植到 Coral 时必须对所有 `*ToLLVM` Pass 显式设置 `indexBitwidth = 32`（同本节 `addCoralStandardLLVM()`）。
+2. **拦截宿主 `malloc`**：`triton-shared` 允许 `memref.alloc` 落到运行时堆分配；Coral 裸机无宿主 `malloc`，必须在 Bufferize 后接入 5.5 的 DTCM 静态预算检查或改用 `memref.alloca`。
+3. **只搬最小子集适配 LLVM 24**：上游 `triton-shared` / `triton-ascend` 多基于旧版 LLVM，建议只抽取 `TritonStructured (tts)` 最小方言 + `TritonToLinalg` 核心 Pass 适配到锁定 LLVM 24（如 `Op::create(rewriter, ...)` 与新 `OneShotBufferizePassOptions`），不要整仓盲搬。
+
 ## 4. 运行完整参考测试
 
 从教程仓库根目录执行。使用同一 Triton venv 和锁定 SDK，数值测试在 x86-64 Linux/WSL 运行。

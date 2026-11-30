@@ -82,6 +82,51 @@ TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
 
 打开 `ttir/` 区分按地址的 gather/scatter 与 `tt.gather`，打开 `extended.dis` 核对 `fadd.s`。IEEE 用例检查负零、无穷和次正规数的位模式，并允许 NaN payload 变化。非法轴执行前拒绝写出。`S9.atomic-add` 的参考只验证单 program 的旧值和新值。并发原子性、scope 和内存序需要正式设备的专门竞争测试。
 
+## 接入第三方数学库：`libdevice.py`、`tt.extern_elementwise` 与 `libcoral_math`
+
+官方 `07-extern-functions.py`（`libdevice.asin`）以及 FlagGems 中大量非线性/超越函数（`exp`/`log`/`tanh`/`rsqrt`）统一走 Triton 标准的 `triton.language.extra.libdevice` 接口。完整且已通过锁定 LLVM 24 编译验证的源码位于：
+- [examples/ch08/libdevice.py](../../examples/ch08/libdevice.py)：模仿 `third_party/amd/language/hip/libdevice.py` 的前端映射；
+- [examples/ch08/ExternElementwiseLowering.cpp](../../examples/ch08/ExternElementwiseLowering.cpp)：同时支持 `triton-shared`/Linalg 路线（`linalg.generic + func.call`）与标量直接 LLVM 路线（`llvm.call`）；
+- [examples/ch08/coral_libm.c](../../examples/ch08/coral_libm.c)：零宿主依赖的 RV32F 数学叶函数实现（支持编译为静态归档 `.a` 或 LLVM Bitcode `.bc`）。
+
+### Step 1 注册前端模块映射（`backend/compiler.py`）
+
+将 [examples/ch08/libdevice.py](../../examples/ch08/libdevice.py) 放到 `third_party/coral/language/coral/libdevice.py`，并在 `CoralBackend.get_module_map()` 中注册重定向（替换 2.5 时的空字典 `return {}`）：
+
+```python
+  def get_module_map(self) -> Dict[str, ModuleType]:
+    # 将用户代码里的 `from triton.language.extra import libdevice` 重定向到 Coral 实现，
+    # 前端自动把 libdevice.exp / asin / tanh 等转为 tt.extern_elementwise。
+    from triton.language.extra.coral import libdevice
+    return {"triton.language.extra.libdevice": libdevice}
+```
+
+### Step 2 在 MLIR Pass 中降级 `tt.extern_elementwise`
+
+将 [ExternElementwiseLowering.cpp](../../examples/ch08/ExternElementwiseLowering.cpp) 加入 `lib/TritonCoralToLLVM/CMakeLists.txt`：
+- **结构化 Linalg 主线（`triton-shared` / Ch05+）**：在 `TritonToLinalg` 中注册 `populateExternElementwiseToLinalgPatterns(converter, patterns)`，将张量 `tt.extern_elementwise {symbol = "__coral_asin_f32"}` 降为 `linalg.generic` 内部逐元素调用 `func.call @__coral_asin_f32`；
+- **标量直降主线（Ch02–Ch03）**：在 `TritonCoralToLLVM.cpp` 中注册 `populateExternElementwiseToLLVMPatterns(converter, patterns)`，降为 `llvm.call @__coral_asin_f32`。
+
+### Step 3 两条后端链接路线（按需二选一，前端与 MLIR 零改动）
+
+| 路线 | 接入位置 | 构建与链接命令 | 适用场景（Coral 8 KiB ITCM 视角） |
+| --- | --- | --- | --- |
+| **路线 A：静态归档 `.a`（推荐）** | `make_elf()` | 用 `-ffunction-sections` 编成 `libcoral_math.a`，`ld.lld` 追加 `--gc-sections libcoral_math.a` | **最省 ITCM、最简单**：链接器自动裁剪未用到的数学函数，且可直接混入 RVV 汇编 `.S`。 |
+| **路线 B：LLVM Bitcode `.bc`**（对齐 AMD/NVIDIA） | `make_llir()` | 用 `-emit-llvm -c` 编成 `coral_libm.bc`，在导出 LLVM Module 后调用 `llvm.link_extern_libs(llvm_mod, [bc_path])` + `internalize` / `globaldce` | 需要跨函数 IR 内联或常量折叠时选用；注意控住内联规模避免撑爆 8 KiB ITCM。 |
+
+```bash
+# 使用锁定 LLVM 24 SDK 同时产出静态归档与 Bitcode 两种形态：
+sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install}"
+cflags="--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax -O2 -ffreestanding -fno-stack-protector"
+
+# 路线 A：静态归档 libcoral_math.a（配合 ld.lld --gc-sections）
+"$sdk/bin/clang" $cflags -ffunction-sections -c examples/ch08/coral_libm.c -o /tmp/coral_libm.o
+"$sdk/bin/llvm-ar" rcs /tmp/libcoral_math.a /tmp/coral_libm.o
+
+# 路线 B：LLVM Bitcode coral_libm.bc（配合 make_llir 中的 llvm.link_extern_libs）
+"$sdk/bin/clang" $cflags -emit-llvm -c examples/ch08/coral_libm.c -o /tmp/coral_libm.bc
+```
+
 ## 手写 RVV 数学函数
 
 以 `tl.exp` 为例，先在 lowering 保留指数语义。使用 `math.exp` 表达这一操作，等类型、布局、有效范围和目标特性已知，再选用设备数学例程。首版可以给连续 FP32 块定义一个普通 C ABI 接口。 [MLIR Math](https://mlir.llvm.org/docs/Dialects/MathOps/) · [RISC-V psABI](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/)

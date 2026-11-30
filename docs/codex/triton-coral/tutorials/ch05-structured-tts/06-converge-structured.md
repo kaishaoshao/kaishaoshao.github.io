@@ -62,7 +62,7 @@
 
 ## 3. 把 5.5 的标准 pass 接到 C++ binding
 
-在 `triton_coral.cc` 的 include 区添加下列头文件。若把 pass 批次定义移入现有转换库，在对应 CMake 链接它们的库。`MLIRBufferizationTransforms`、`MLIRLinalgTransforms`、`MLIRSCFToControlFlow`、`MLIRMemRefToLLVM`、`MLIRArithToLLVM`、`MLIRFuncToLLVM`、`MLIRControlFlowToLLVM`、`MLIRReconcileUnrealizedCasts`、`MLIRAffineToStandard`、`MLIRMemRefTransforms`、`MLIRArithTransforms`、`MLIRTensorTransforms`、`MLIRSCFTransforms` 应由该组件链接。
+在 `triton_coral.cc` 的 include 区添加下列头文件。若把 pass 批次定义移入现有转换库，在对应 CMake 链接它们的库。`MLIRBufferizationTransforms`、`MLIRLinalgTransforms`、`MLIRMathToLibm`、`MLIRMathToLLVM`、`MLIRSCFToControlFlow`、`MLIRMemRefToLLVM`、`MLIRArithToLLVM`、`MLIRFuncToLLVM`、`MLIRControlFlowToLLVM`、`MLIRUBToLLVM`、`MLIRReconcileUnrealizedCasts`、`MLIRAffineToStandard`、`MLIRMemRefTransforms`、`MLIRArithTransforms`、`MLIRTensorTransforms`、`MLIRSCFTransforms` 应由该组件链接。
 
 ```cpp
 #include "mlir/Conversion/Passes.h"
@@ -100,7 +100,14 @@ void addCoralBufferize(mlir::PassManager &pm) {
 }
 
 void addCoralStandardLLVM(mlir::PassManager &pm) {
+  // [第 7 章挂接位] 启用 coral 方言后在此行之前插入 createLowerCoralTilePass()。
   pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
+
+  // [衔接第 8 章数学库] 超越函数（math.exp/log/erf/sin/cos/tanh 等）先降为标准 C99 调用
+  // （expf/logf/...），不触碰 math.sqrt/absf/fma，留给下方 MathToLLVM 生成硬件指令。
+  pm.addPass(mlir::createConvertMathToLibmPass());
+
+  // [第 6 章挂接位] 启用 RVV 向量化后在此处追加 createConvertVectorToLLVMPass()。
   pm.addPass(mlir::createSCFToControlFlowPass());
   pm.addPass(mlir::memref::createExpandStridedMetadataPass());
   pm.addPass(mlir::createLowerAffinePass());
@@ -114,8 +121,10 @@ void addCoralStandardLLVM(mlir::PassManager &pm) {
   funcOptions.indexBitwidth = cfOptions.indexBitwidth = 32;
   pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass(memrefOptions));
   pm.addPass(mlir::createArithToLLVMConversionPass(arithOptions));
+  pm.addPass(mlir::createConvertMathToLLVMPass());
   pm.addPass(mlir::createConvertFuncToLLVMPass(funcOptions));
   pm.addPass(mlir::createConvertControlFlowToLLVMPass(cfOptions));
+  pm.addPass(mlir::createUBToLLVMConversionPass());
   pm.addPass(mlir::createReconcileUnrealizedCastsPass());
 }
 ```
@@ -170,41 +179,57 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 
 ## 3.5 融合路线指南：采用 `triton-shared`（`TritonToLinalg`）+ `triton-ascend`（`tts`）
 
-如果你希望以最小工程量一次性覆盖 FlagTree / FlagGems 中大量标准 Triton 算子（而非逐个手写降级），推荐将 **`triton-ascend` 的最小 `tts` 方言**与 **微软 `triton-shared` 的通用 `TritonToLinalg`** 融合进同一个结构化主线——它们与本教程的三个 Coral 自定义方言完全正交、**零冲突**：
+如果你希望以最小工程量一次性覆盖 FlagTree / FlagGems 中大量标准 Triton 算子（而非逐个手写降级），推荐将 **`triton-ascend` 的最小 `tts` 方言**与 **微软 `triton-shared` 的通用 `TritonToLinalg`** 融合进同一个结构化主线——它们与本教程的三个 Coral 自定义方言完全正交、**零冲突**。
+
+### 完整 6 步融合流水线
 
 ```text
-TTIR (tt.* + arith.* + math.* + scf.* + tt.extern_elementwise)
+[Step 1] TTIR 规范化 (inliner + canonicalize + cse)
   │
-  ├─ 1. TritonToStructured（借鉴 triton-ascend 最小 tts 子集）
-  │     显式化 1D/2D/ND 指针基址、stride、mask 与 scf.for 跨迭代指针状态
+[Step 2] 指针结构化（triton-ascend 最小 tts + triton-shared PtrAnalysis）
+  │  - 规则 1D/2D/ND 指针与 scf.for 跨迭代指针 ──▶ tts.make_tensor_ptr / tts.load / tts.store
+  │  - 经 CoralTTSToMemRef 转为 memref.reinterpret_cast / memref.subview + tensor slice
+  │  - 非规则间接访存（gather/scatter，如 ptr + loaded_idx）──▶ 走 scf.for 逐元素回退，不强求 tts
   │
-  ├─ 2. TritonToLinalg（借鉴 triton-shared 通用转换）
-  │     tts.* + tt.* + tt.extern_elementwise
-  │       ──▶ linalg.generic / linalg.reduce / linalg.matmul / tensor.* / func.call @__coral_*
+[Step 3] 通用计算降级（triton-shared TritonArithToLinalg + Coral 扩展）
+  │  - 张量 arith/math/broadcast/reduce/scan/trans ──▶ linalg.generic / reduce / transpose
+  │  - tt.extern_elementwise（来自 Ch08 libdevice.py）──▶ linalg.generic { func.call @asinf/... }
+  │  - tt.dot ──▶ linalg.matmul（带 cast_signed，直接对接 Ch07 coral.tile_mma）
+  │  - tt.get_program_id / num_programs ──▶ 沿用 Ch03 的末尾隐藏 NcKernelArgs* 指针！
   │
-  ├─ 3. One-Shot Bufferize（tensor -> memref）
+[Step 4] One-Shot Bufferize + DTCM 资源检查
+  │  - tensor ──▶ memref；小静态 memref.alloc 转为 memref.alloca / DTCM arena，严禁调宿主 malloc
   │
-  ├─ 4. Coral 目标计算与控制方言（零冲突直接复用！）
-  │     ├─ [Ch07 coral 方言]     linalg.matmul ──▶ coral.tile_mma ──▶ Zvt / FP16 微内核
-  │     └─ [Ch09/10 控制方言]    coral_mem.copy + coral_rt.launch ──▶ 控制器固件队列
+[Step 5] Coral 专属方言优化与向量化（零冲突直接复用！）
+  │  ├─ [Ch07 coral 方言]     linalg.matmul ──▶ coral.tile_mma ──▶ Zvt / FP16 微内核
+  │  ├─ [Ch06 RVV 向量化]     linalg.generic / reduce ──▶ vector.*
+  │  └─ [Ch09/10 控制方言]    大张量切分 ──▶ coral_mem.copy + coral_rt.launch ──▶ 控制器固件队列
   │
-  └─ 5. Standard MLIR → RV32 LLVM IR (indexBitwidth = 32) → make_elf() (+ libcoral_math.a)
+[Step 6] Standard MLIR → RV32 LLVM IR (indexBitwidth = 32) → make_elf()
+     ConvertLinalgToLoops ──▶ ConvertMathToLibm (超越函数 -> C99 expf/logf/erff/...)
+     ──▶ ConvertVectorToLLVM ──▶ SCF/Affine/MemRef(32)/Arith(32)/MathToLLVM(硬件 sqrt/fma)/Func(32)/CF(32)/UB
+     ──▶ make_elf(): clang + ld.lld --gc-sections + start.S + entry_codegen + link.ld + libcoral_math.a
 ```
+
+### 移植 `triton-shared` 到 Coral RV32 的 4 处必做本地化改造
+
+| 改造项 | `triton-shared` 默认行为（64 位 CPU 假设） | Coral RV32 裸机本地化改造（确保 Ch02–Ch10 连续） |
+| --- | --- | --- |
+| **1. 函数签名与坐标 ABI** | 把公开函数改成 64 位展开 MemRef 描述符，并在末尾追加 6 个 `i32`（`grid_x/y/z, pid_x/y/z`）。 | **沿用 3.0 的末尾隐藏 `const NcKernelArgs *args`**，公开入口仍走 Ch02–Ch04 的裸指针 `entry_codegen.py`（或薄 C MemRef 桥接），不占用 ABI v2/v3 的 `scalars[]` 槽位。 |
+| **2. `index` 位宽** | 默认 64 位（`i64` 描述符 offset/size/stride）。 | 所有 `*ToLLVM` Pass 统一设 **`indexBitwidth = 32`**，与 RV32 寄存器和 `uint32_t` ABI 帧一致。 |
+| **3. 动态堆分配拦截** | 允许 `memref.alloc` 降成外部宿主 `malloc()` / `free()`。 | Coral 裸机无堆分配器：Bufferize 后将小静态分配转为 `memref.alloca` 或 5.5 的 DTCM 静态 arena，超预算直接报 `NC_DTCM_CAPACITY`（交由 Ch09 DMA 切小 tile）。 |
+| **4. 数学函数两级顺序** | 依赖宿主 glibc/libm，未区分裸机硬件指令与超越函数。 | **先跑 `ConvertMathToLibmPass`**（把 `exp`/`log`/`erf`/`sin`/`cos`/`tanh` 降成 C99 `expf`/`logf`/...），**再跑 `ConvertMathToLLVMPass`**（把 `sqrt`/`absf`/`fma` 降成 RV32F 硬件指令），最后在 `make_elf()` 静态链接 `libcoral_math.a --gc-sections`（详见 [8.1 节](../ch08-single-core-coverage/01-type-op-extension.md)）。 |
 
 ### 对四个方言的影响核对
 
 | 方言 | 在 `triton-shared + tts` 主线中的影响 | 唯一需对齐的接口契约 |
 | --- | --- | --- |
 | **`tts`（移植）** | **原生互补**：作为 `TritonToLinalg` 前置指针状态层，补强 `scf.for` 迭代指针分析。 | 退出 `structured` 阶段前清除全部 `tts` 占位。 |
-| **`coral`（Ch07）** | **零冲突直接复用**：工作在 `OneShotBufferize` 之后、`ConvertLinalgToLoops` 之前。 | 确认 `tt.dot -> linalg.matmul` 保留 `cast_signed` 属性（或继续使用 7.1 的 `DotToLinalg.cpp` 匹配）。 |
+| **`coral`（Ch07）** | **零冲突直接复用**：工作在 `OneShotBufferize` 之后、`ConvertLinalgToLoops` 之前。 | 确认 `tt.dot -> linalg.matmul` 保留 `cast_signed` 属性（或继续由 7.1 的 `DotToLinalg.cpp` 接管 `tt.dot`）。 |
 | **`coral_mem`（Ch09）** | **零冲突直接复用**：工作在 `bufferized` 后的控制面/DMA 计划分支。 | 不依赖前端采用哪种 TTIR→Linalg 转换器。 |
 | **`coral_rt`（Ch10）** | **零冲突直接复用**：工作在多核调度与事件依赖层。 | 与计算核 ELF 完全解耦。 |
 
-### 移植 `triton-shared` 到 Coral RV32 + LLVM 24 的 3 个必改检查点
-
-1. **全程锁死 32 位 `index`**：`triton-shared` 默认面向 64 位 CPU，移植到 Coral 时必须对所有 `*ToLLVM` Pass 显式设置 `indexBitwidth = 32`（同本节 `addCoralStandardLLVM()`）。
-2. **拦截宿主 `malloc`**：`triton-shared` 允许 `memref.alloc` 落到运行时堆分配；Coral 裸机无宿主 `malloc`，必须在 Bufferize 后接入 5.5 的 DTCM 静态预算检查或改用 `memref.alloca`。
-3. **只搬最小子集适配 LLVM 24**：上游 `triton-shared` / `triton-ascend` 多基于旧版 LLVM，建议只抽取 `TritonStructured (tts)` 最小方言 + `TritonToLinalg` 核心 Pass 适配到锁定 LLVM 24（如 `Op::create(rewriter, ...)` 与新 `OneShotBufferizePassOptions`），不要整仓盲搬。
+> **LLVM 24 适配提示**：上游 `triton-shared` / `triton-ascend` 多基于较旧版本的 LLVM/Triton，移植时不要整仓照搬，只抽最小 `TritonStructured (tts)` 方言 + `TritonToLinalg` 核心 Pass 适配到锁定 LLVM 24 API（如 `Op::create(rewriter, ...)`）。
 
 ## 4. 运行完整参考测试
 

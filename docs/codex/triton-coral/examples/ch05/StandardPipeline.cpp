@@ -29,7 +29,15 @@ void addCoralBufferize(mlir::PassManager &pm) {
 }
 
 void addCoralStandardLLVM(mlir::PassManager &pm) {
+  // 第 7 章启用 coral 方言时，在此行之前插入 createLowerCoralTilePass()。
   pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
+
+  // 数学函数两级降级（顺序不可颠倒）：
+  // 1) 超越函数（math.exp/log/erf/sin/cos/tanh 等）先降为标准 C99 libm 调用（expf/logf/...），
+  //    与第 8 章 libdevice.py 汇聚到同一份 libcoral_math.a（--gc-sections）；
+  // 2) 硬件直出操作（math.sqrt/absf/fma/copysign）不受 MathToLibm 影响，留给下方 MathToLLVM。
+  pm.addPass(mlir::createConvertMathToLibmPass());
+
   pm.addPass(mlir::createSCFToControlFlowPass());
   pm.addPass(mlir::memref::createExpandStridedMetadataPass());
   pm.addPass(mlir::createLowerAffinePass());
@@ -43,8 +51,10 @@ void addCoralStandardLLVM(mlir::PassManager &pm) {
   funcOptions.indexBitwidth = cfOptions.indexBitwidth = 32;
   pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass(memrefOptions));
   pm.addPass(mlir::createArithToLLVMConversionPass(arithOptions));
+  pm.addPass(mlir::createConvertMathToLLVMPass());
   pm.addPass(mlir::createConvertFuncToLLVMPass(funcOptions));
   pm.addPass(mlir::createConvertControlFlowToLLVMPass(cfOptions));
+  pm.addPass(mlir::createUBToLLVMConversionPass());
   pm.addPass(mlir::createReconcileUnrealizedCastsPass());
 }
 

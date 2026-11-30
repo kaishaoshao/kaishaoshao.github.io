@@ -96,7 +96,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 | 04 Low-memory Dropout | 显式 mask、Philox seeded dropout、不同 block 划分下同 seed 的一致性 | 需要 FP32 除法、比较/select、32 位乘积的高位和随机数转换；核对同一 seed/offset 的输出。 |
 | 05 Layer Norm | 前向 mean/rstd/输出、列尾部和常量输入；后向分段归约 | 锁式反向有 9 个指针，当前 v3 上限为 8，还需要原子 CAS/exchange、核内 barrier、锁进展。应明确选择扩展 ABI 或等价拆分，并测试两个反向 kernel。 |
 | 06 Fused Attention | 先用 FP16、普通指针创建 descriptor、关闭 warp specialization、核对在线 softmax；可独立测反向预处理 | 扩展 FP16 dot、descriptor 的 stride/padding 和 DTCM 分块，分别测 causal、非 causal 与完整反向。FP8 输出及专用 warp 路径单独登记。 |
-| 07 Extern Functions | 用 Coral 数学库实现 `asin`，验证符号解析、定义域和误差 | 原教程使用 CUDA/ROCm device library。Coral 要为 RV32 提供符号映射及目标库。 |
+| 07 Extern Functions | 用 Coral 数学库实现 `asin`，验证符号解析、定义域和误差 | 按 [8.1 节](01-type-op-extension.md) 接入 `libdevice.py`（`asin -> asinf`）+ `ExternElementwiseLowering` + `libcoral_math.a`（`--gc-sections`）。 |
 | 08 Grouped GEMM | 普通指针表分支，支持不同问题尺寸与 leading dimension | 把指针表内容转换成合法设备地址，验证端序、位宽与范围；FP16 dot 和 TMA 各自验证。 |
 | 09 Persistent Matmul | 保留指针版循环和 tile 分派，用逻辑 worker 数代替 GPU SM 计数 | 核对 tile 不重不漏，另处理 autotune、descriptor。TMA、CLC、2-CTA 有各自硬件契约。 |
 | 10 Block Scaled Matmul | 独立建立 FP4/FP8 解包、E8M0 scale 广播和 `dot_scaled` 数值参考 | 需单独实现格式、舍入、资源上界。CDNA4 MFMA、NVIDIA MMA/TMA 和 cuBLAS 基准各需要目标适配。 |

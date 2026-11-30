@@ -1,6 +1,6 @@
 // 完整可编译参考实现：将 tt.extern_elementwise（来自 libdevice.py）分别降级到：
-//   1) triton-shared / Linalg 结构化主线（linalg.generic + func.call @__coral_*）；
-//   2) Ch02–Ch03 标量直降主线（llvm.call @__coral_*）。
+//   1) triton-shared / Linalg 结构化主线（linalg.generic + func.call @expf/@asinf/@__coral_*）；
+//   2) Ch02–Ch03 标量直降主线（llvm.call @expf/@asinf/@__coral_*）。
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -35,7 +35,7 @@ static FailureOr<func::FuncOp> getOrDeclareFunc(ModuleOp module, Location loc,
 }
 
 // 路线 1（适配 triton-shared / Ch05 结构化 Linalg 主线）：
-// 将张量或标量 tt.extern_elementwise 降成 linalg.generic + func.call @__coral_*。
+// 将张量或标量 tt.extern_elementwise 降成 linalg.generic + func.call @expf/@asinf/@__coral_*。
 struct ExternElementwiseToLinalg : OpConversionPattern<tt::ExternElementwiseOp> {
   using OpConversionPattern::OpConversionPattern;
 

@@ -82,12 +82,42 @@ TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
 
 打开 `ttir/` 区分按地址的 gather/scatter 与 `tt.gather`，打开 `extended.dis` 核对 `fadd.s`。IEEE 用例检查负零、无穷和次正规数的位模式，并允许 NaN payload 变化。非法轴执行前拒绝写出。`S9.atomic-add` 的参考只验证单 program 的旧值和新值。并发原子性、scope 和内存序需要正式设备的专门竞争测试。
 
-## 接入第三方数学库：`libdevice.py`、`tt.extern_elementwise` 与 `libcoral_math`
+## 缺失数学函数的统一架构：`MathToLibm` + `libdevice.py` 双路收敛到 `libcoral_math`
 
-官方 `07-extern-functions.py`（`libdevice.asin`）以及 FlagGems 中大量非线性/超越函数（`exp`/`log`/`tanh`/`rsqrt`）统一走 Triton 标准的 `triton.language.extra.libdevice` 接口。完整且已通过锁定 LLVM 24 编译验证的源码位于：
-- [examples/ch08/libdevice.py](../../examples/ch08/libdevice.py)：模仿 `third_party/amd/language/hip/libdevice.py` 的前端映射；
-- [examples/ch08/ExternElementwiseLowering.cpp](../../examples/ch08/ExternElementwiseLowering.cpp)：同时支持 `triton-shared`/Linalg 路线（`linalg.generic + func.call`）与标量直接 LLVM 路线（`llvm.call`）；
-- [examples/ch08/coral_libm.c](../../examples/ch08/coral_libm.c)：零宿主依赖的 RV32F 数学叶函数实现（支持编译为静态归档 `.a` 或 LLVM Bitcode `.bc`）。
+在 [2.4 节](../ch02-scalar-single-core/04-full-scalar-and-scf.md) 中，我们只开放了能直接出 RV32F 硬件指令的 `math.sqrt`/`absf`/`fma`，把超越函数留到本章统一解决。Triton 用户代码里的数学调用来自**两条不同入口**，最优架构是让它们**统一收敛到标准 C99 单精度符号**（`expf`/`logf`/`tanhf`/`erff`/`sinf`/`cosf`/`asinf`/`floorf`/`ceilf` + 扩展 `__coral_rsqrt_f32`），只维护一份零宿主依赖的 RV32F 数学库：
+
+```text
+来源 1：标准 Triton 数学 API                     来源 2：扩展/第三方数学 API
+  tl.exp / tl.log / tl.erf / tl.sin / tl.cos       tl.extra.libdevice.asin / tanh / rsqrt / exp
+        │ (Triton 前端)                                  │ (Coral libdevice.py + get_module_map)
+        ▼                                                ▼
+  MLIR `math.*` 方言 Op                             TTIR `tt.extern_elementwise`
+        │                                                │
+   ┌────┴──────────────────────┐                         │
+   ▼                           ▼                         ▼
+硬件直出 (sqrt/absf/fma)   超越函数 (exp/log/erf/...)  ExternElementwiseLowering
+   │                           │                         │
+   ▼ MathToLLVM                ▼ ConvertMathToLibmPass   ▼ (Linalg 或标量 LLVM)
+llvm.sqrt.f32 (fsqrt.s)    func.call @expf / @erff     func.call @asinf / @__coral_rsqrt_f32
+                               │                         │
+                               └────────────┬────────────┘
+                                            ▼
+                     统一收敛到标准 C99 符号（同时接住 LLVM intrinsic 回退！）
+                                            │
+                                            ▼
+                     make_elf() 静态链接 libcoral_math.a（加 --gc-sections）
+                     （或 make_llir() 链接 coral_libm.bc + internalize/globaldce）
+```
+
+> **为什么不照搬 AMD 那样全起私有 `__ocml_*` 符号名？**
+> AMD GPU 没有标准 ELF 链接器，只能全走私有符号 + Bitcode；而 Coral 是标准 RV32 ELF 目标：
+> 1. MLIR 上游自带的 `createConvertMathToLibmPass()`（已在 [5.6 节 `StandardPipeline.cpp`](../ch05-structured-tts/06-converge-structured.md) 接入）直接生成标准 C99 名 `expf`/`logf`/`erff`/`sinf`/`cosf`/`tanhf`，**零手写 C++ 转换代码**；
+> 2. LLVM 后端在个别场景下也会把 `llvm.exp.f32` intrinsic 回退为 `call expf`；用标准 C99 符号名可以一次性同时接住 `ConvertMathToLibmPass`、`libdevice.py` 和 LLVM 回退，不维护两套重复数学库！
+
+完整且已通过锁定 LLVM 24 `-Wall -Wextra -Werror` 编译验证（0 警告、0 未定义符号）的源码位于：
+- [examples/ch08/libdevice.py](../../examples/ch08/libdevice.py)：模仿 `third_party/amd/language/hip/libdevice.py` 的前端映射（映射到标准 C99 名 + `__coral_rsqrt_f32`）；
+- [examples/ch08/ExternElementwiseLowering.cpp](../../examples/ch08/ExternElementwiseLowering.cpp)：同时提供 `triton-shared`/Linalg 路线（`linalg.generic + func.call`）与 Ch02–Ch03 标量直降路线（`llvm.call`）；
+- [examples/ch08/coral_libm.c](../../examples/ch08/coral_libm.c)：零宿主 libc/libm 依赖的 RV32F 数学库（含 `expf`/`exp2f`/`logf`/`tanhf`/`erff`/`sinf`/`cosf`/`asinf`/`floorf`/`ceilf`/`__coral_rsqrt_f32`，硬件 `sqrt` 直接内联 `fsqrt.s`）。
 
 ### Step 1 注册前端模块映射（`backend/compiler.py`）
 
@@ -96,35 +126,47 @@ TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
 ```python
   def get_module_map(self) -> Dict[str, ModuleType]:
     # 将用户代码里的 `from triton.language.extra import libdevice` 重定向到 Coral 实现，
-    # 前端自动把 libdevice.exp / asin / tanh 等转为 tt.extern_elementwise。
+    # 前端自动把 libdevice.asin / tanh / exp / rsqrt 等转为 tt.extern_elementwise。
     from triton.language.extra.coral import libdevice
     return {"triton.language.extra.libdevice": libdevice}
 ```
 
-### Step 2 在 MLIR Pass 中降级 `tt.extern_elementwise`
+### Step 2 接入 MLIR 降级（两条路线无缝兼容）
 
-将 [ExternElementwiseLowering.cpp](../../examples/ch08/ExternElementwiseLowering.cpp) 加入 `lib/TritonCoralToLLVM/CMakeLists.txt`：
-- **结构化 Linalg 主线（`triton-shared` / Ch05+）**：在 `TritonToLinalg` 中注册 `populateExternElementwiseToLinalgPatterns(converter, patterns)`，将张量 `tt.extern_elementwise {symbol = "__coral_asin_f32"}` 降为 `linalg.generic` 内部逐元素调用 `func.call @__coral_asin_f32`；
-- **标量直降主线（Ch02–Ch03）**：在 `TritonCoralToLLVM.cpp` 中注册 `populateExternElementwiseToLLVMPatterns(converter, patterns)`，降为 `llvm.call @__coral_asin_f32`。
+- **结构化 Linalg 主线（`triton-shared` / 5.6 节）**：
+  1. 在 `TritonToLinalg` 中注册 `populateExternElementwiseToLinalgPatterns(converter, patterns)`（处理 `libdevice.*`）；
+  2. `StandardPipeline.cpp`（5.6 节）已按 **先 `createConvertMathToLibmPass()`、后 `createConvertMathToLLVMPass()`** 接通全部 `math.*`（处理 `tl.exp`/`tl.log`/`tl.erf`/`tl.sin` 等）。
+- **标量/1D Block 直降主线（Ch02–Ch03）**：
+  1. 在 `TritonCoralToLLVM.cpp` 中放宽 2.4 的 `verifyScalarArithmeticAndMath` 白名单，注册 `populateMathToLibmConversionPatterns` 与 `populateExternElementwiseToLLVMPatterns`（需先将 `func.call` 经 `FuncToLLVM` 转为 `llvm.call`）。
 
-### Step 3 两条后端链接路线（按需二选一，前端与 MLIR 零改动）
+### Step 3 构建 `libcoral_math.a` 并在 `make_elf()` 中按需裁剪链接
 
-| 路线 | 接入位置 | 构建与链接命令 | 适用场景（Coral 8 KiB ITCM 视角） |
-| --- | --- | --- | --- |
-| **路线 A：静态归档 `.a`（推荐）** | `make_elf()` | 用 `-ffunction-sections` 编成 `libcoral_math.a`，`ld.lld` 追加 `--gc-sections libcoral_math.a` | **最省 ITCM、最简单**：链接器自动裁剪未用到的数学函数，且可直接混入 RVV 汇编 `.S`。 |
-| **路线 B：LLVM Bitcode `.bc`**（对齐 AMD/NVIDIA） | `make_llir()` | 用 `-emit-llvm -c` 编成 `coral_libm.bc`，在导出 LLVM Module 后调用 `llvm.link_extern_libs(llvm_mod, [bc_path])` + `internalize` / `globaldce` | 需要跨函数 IR 内联或常量折叠时选用；注意控住内联规模避免撑爆 8 KiB ITCM。 |
+编译 `coral_libm.c` 时**必须加 `-fno-builtin`**（防止 Clang 把手写的 `expf`/`floorf` 优化成对自身的递归调用）与 **`-ffunction-sections`**（让 `ld.lld --gc-sections` 只把本次 kernel 真正调用的数学函数链进 8 KiB ITCM）：
 
 ```bash
-# 使用锁定 LLVM 24 SDK 同时产出静态归档与 Bitcode 两种形态：
 sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install}"
-cflags="--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax -O2 -ffreestanding -fno-stack-protector"
+cflags="--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax -O2 -ffreestanding -fno-builtin -fno-stack-protector"
 
-# 路线 A：静态归档 libcoral_math.a（配合 ld.lld --gc-sections）
+# 路线 A（推荐）：编译为静态归档 libcoral_math.a，放入 third_party/coral/backend/runtime/
 "$sdk/bin/clang" $cflags -ffunction-sections -c examples/ch08/coral_libm.c -o /tmp/coral_libm.o
-"$sdk/bin/llvm-ar" rcs /tmp/libcoral_math.a /tmp/coral_libm.o
+"$sdk/bin/llvm-ar" rcs third_party/coral/backend/runtime/libcoral_math.a /tmp/coral_libm.o
 
-# 路线 B：LLVM Bitcode coral_libm.bc（配合 make_llir 中的 llvm.link_extern_libs）
+# 路线 B（可选，对齐 AMD/NVIDIA Bitcode）：编成 coral_libm.bc 供 make_llir() 调 llvm.link_extern_libs()
 "$sdk/bin/clang" $cflags -emit-llvm -c examples/ch08/coral_libm.c -o /tmp/coral_libm.bc
+```
+
+在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) / [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 的 `backend/compiler.py` 中 `make_elf()` 链接命令中追加 `--gc-sections` 与 `libcoral_math.a`（并把 `libcoral_math.a` 纳入 `CoralBackend.hash()`）：
+
+```python
+      # [8.1 升级 2.5/6.1] 追加 --gc-sections 与 libcoral_math.a：
+      # 未调用的数学函数会被链接器自动裁剪，确保 8 KiB ITCM 不被撑爆；
+      # link.ld 中已有 KEEP(*(.text.start))，保证 _start 不会被 GC 误删。
+      math_lib = _RUNTIME / "libcoral_math.a"
+      math_args = ("--gc-sections", str(math_lib)) if math_lib.is_file() else ()
+      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+          *link_extra, "-T", str(_RUNTIME / "link.ld"),
+          str(start_o), str(entry_o), str(kernel_o), *extra_objs, *math_args,
+          "-o", str(elf))
 ```
 
 ## 手写 RVV 数学函数

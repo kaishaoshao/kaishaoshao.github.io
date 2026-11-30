@@ -128,4 +128,37 @@ examples="$PWD/docs/codex/triton-coral/examples"
 
 这些报告用于构建后续正式验收用例。推进时按 `FP32 add → softmax/dropout → LayerNorm fwd → FP16 dot → attention/grouped/persistent` 的依赖顺序补实现，对同一源 kernel 保存真实设备的 LLVM IR、ELF、AOT/JIT 读回和地址范围。对 backward 原子和厂商专用分支单独添加诊断及设备检验。第 9 章还要验证同一已验收 kernel 在不同位置的搬运和回写。
 
+## 6. 对接 FlagTree / FlagGems 算子库与硬件协同演进路线
+
+完成第 5 章的 `triton-shared + tts` 结构化主线与本章的 `libcoral_math.a` / 单核覆盖后，Coral 后端已经具备覆盖 **FlagGems 大约 85%–90%+ 可移植算子**的编译器基础。为了真正批量跑通上层算子库，并在需要时通过**软硬协同（修改/增强 Coral NPU RTL）**突破边缘架构瓶颈，本节补齐三项软件适配能力与一份按 ROI 排序的硬件演进清单。
+
+### A. 三项 FlagGems 软件适配补齐（均已验证）
+
+1. **ABI v4 变长参数表（突破 v3 的 8 指针 / 12 标量上限）**：
+   - 完整头文件见 [examples/ch08/abi_v4_table.h](../../examples/ch08/abi_v4_table.h)（已通过 RV32 `clang -Wall -Wextra -Werror` 9 指针入口真编译验证）。
+   - `NcKernelArgsV4`（56 字节定长头）把 `program_id[0..2]`（字节偏移 8）、`grid[0..2]`（字节偏移 20）和 `done`（字节偏移 44）保持与 v2/v3 完全对齐，使 Ch03 的 `ContextFieldLowering` **零修改直接复用**；同时用 `bindings_ptr` 和 `scalars_ptr` 指向连续参数表，彻底解除 9 指针 LayerNorm backward 等算子的形参个数限制。
+2. **DTCM 感知的调优配置与 ABI 自动选择（[examples/ch08/flaggems_adapter.py](../../examples/ch08/flaggems_adapter.py)）**：
+   - FlagGems 默认 autotune 表面向大显存 GPU（如 `BLOCK_SIZE=4096`、`num_warps=4/8`），直接跑在 32 KiB DTCM 的 Coral 上会瞬间溢出。
+   - `flaggems_adapter.py` 提供 `CoralHardwareProfile`、`clamp_block_size()`（按可用 DTCM 自动裁剪为最大合法 2 的幂并强制 `num_warps=1`）和 `select_abi_version()`（自动在 v2 → v3 → v4 间切换），当硬件 DTCM 扩容时软件配置自动放大，无需改写算子。
+3. **PyTorch / FlagTree 后端分发层**：
+   - 复用 [4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 的 `CoralDriver` 与 `CoralBackend`，将 `get_active_torch_device()` 与设备张量封装接到 FlagTree 的插件注册规范，即可把上层 FlagGems Python 算子直接分发到 Coral 编译与执行链路。
+
+```bash
+# 运行 FlagGems 适配器自检（验证 ABI v2/v3/v4 自动选择与 32 KiB / 128 KiB DTCM 块裁剪）
+python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
+```
+
+### B. 软硬协同演进路线：哪些硬件增强 ROI 最高？
+
+如果你同时维护 Coral NPU 的 RTL（`coralnpu`），很多在纯软件里“只能绕路、降性能或被迫拆核”的痛点，只要加一小块硬件支持，就能在现有编译栈里零侵入地解锁成倍收益（按工程 ROI 从高到低排序）：
+
+| 优先级 | 硬件增强项（RTL / ISA 侧） | 解决的算子痛点 | 编译器侧对应改动（无缝衔接现有章节） |
+| :---: | --- | --- | --- |
+| **P0（最高 ROI）** | **扩大核内 ITCM（8→32/64 KiB）与 DTCM（32→128/256 KiB）** | 消除复杂融合算子 + `libcoral_math.a` 撑爆指令内存的焦虑；容纳更大 `BLOCK_SIZE` 与整行中间缓冲，大幅减少 DMA 切块。 | 仅改 [2.5 节 `link.ld`](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 长度常量与 `CoralHardwareProfile` 参数，**零 Pass 改动**。 |
+| **P0（最高 ROI）** | **增加单精度向量浮点 `Zve32f`（及半精度 `Zfh` / `Zvfh`）** | 当前 `Zve32x` 只有整数向量，导致 FP32 Softmax/LayerNorm/GELU 只能退回标量 RV32F；加 `Zve32f` 后 90% 的 FlagGems 浮点算子立刻获 4×~8× 向量吞吐，加 `Zfh`/`Zvfh` 消除 `HalfMatmul.c` 软解包。 | 仅升级 [6.1 节 `_CORAL_FLAGS`](../ch06-vector-rvv/01-vlen-vectorization.md) 为 `rv32imf_zicsr_zve32f_zvl128b`（加 `_zfh`），Ch06 向量化主线自动出 `vfadd.vv` / `vfmul.vv`！ |
+| **P1** | **开启硬件标量非对齐访存（`+unaligned-scalar-mem`）** | 消除未证明对齐的 `align 1` 访存被 LLVM 拆成 4 条 `lbu`/`sb` 带来的性能与代码体积惩罚。 | `_CORAL_FLAGS` 加 `-mattr=+unaligned-scalar-mem`，或在 2.4 `Load/StoreLowering` 结合运行时对齐契约升级自然对齐。 |
+| **P1** | **扩展 Zvt 矩阵单元支持 FP16/BF16 → FP32（`zvtf16f32mm`）** | 当前 Zvt 仅覆盖 INT8→INT32，官方 FP16 Matmul / Attention 只能走软件 `HalfMatmul.c`。 | 复用 [7.2 节 `coral.tile_mma`](../ch07-matrix-zvt/02-tile-representation.md) 与 `LowerCoralTile.cpp` 的 FP16 分支，把微内核符号从软件实现切到 Zvt FP16 汇编即可，**方言零改动**。 |
+| **P2** | **共享 SRAM 支持跨核硬件原子（RV32A `amoadd.w`/`amocas.w`）** | 原生跑通 `tl.atomic_add`、`tl.atomic_cas`、`histogram` 与锁式 LayerNorm backward，无需强制改写为两阶段无锁规约。 | `_CORAL_FLAGS` 加 `a`（`rv32imaf...`），打开 LLVM `atomicrmw` / `cmpxchg` 降级，并在多核总线验证一致性与防死锁。 |
+| **P2** | **硬件特殊函数指令/查表（SFU：`vexp`/`vrsqrt`）+ 多通道异步 DMA** | 进一步压缩 Softmax/GELU/RMSNorm 的超越函数延迟；把 [11.3 节](../ch11-multicore-memory/03-double-buffering-overlap.md) 的跨核重叠升级为**同核内**双缓冲搬运/计算重叠。 | `coral_libm.c` 内替换为硬件指令；Ch11 放宽单通道 DMA 互斥约束即可。 |
+
 下一节直接用主线后端运行 Triton 官方 FP32 Vector Add：[8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md)。

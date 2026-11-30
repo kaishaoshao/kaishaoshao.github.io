@@ -234,3 +234,5 @@ static unsigned checked_frame_bytes(const uint32_t *words, unsigned word_count,
 ```
 
 交错签名 `(A, X, B, C, Y, D, E, F)` 的设备读回应为 `-2004195`。从启动前捕获的 128 字节 frame 对照 9–11 字和 12–31 字。`S3.abi-v2-capacity` 应在启动前明确拒绝。真实 AOT/JIT 回归见 [4.4](04-jit-acceptance.md)。
+
+> **超过 v3 容量上限（>8 指针或 >12 标量）时的平滑扩展**：当第 8 章对接官方 LayerNorm 锁式反向（9 指针）或 FlagGems 复杂多参数算子时，无需再为每次多一个参数去改固定结构体大小——直接升级到 [8.2 节的 ABI v4 变长参数表](../ch08-single-core-coverage/02-single-core-acceptance.md#6-对接-flagtree--flaggems-算子库与硬件协同演进路线)（[abi_v4_table.h](../../examples/ch08/abi_v4_table.h)），其 `program_id[0..2]` / `grid[0..2]` 仍保持在字节偏移 8 / 20，Ch03 的坐标 lowering 零修改复用。

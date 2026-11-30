@@ -210,6 +210,7 @@ public:
 | 忘记删除已替换完的 `addrspace(3)` 全局变量 | ELF `AsmPrinter` 把它们当普通 `.bss` 发射，导致跨 block 共享同一份全局 RAM（完全丧失块间隔离！） |
 | 不处理 `ConstantExpr` 形式的 `getelementptr`（常量表达式套壳） | Clang `-O0` 常生成 `store float 1.0, ptr addrspace(3) getelementptr (...)`，若只遍历 `Instruction` 用户会漏替换（Pass 入口应先做 `ConstantExpr` 展开为普通 `Instruction`） |
 | 忽略 `extern __shared__` 的 16B 对齐 | 用户声明 `extern __shared__ float4 buf[]` 时产生非对齐访存 |
+| `-O0` 下让非内联 `__device__` helper 直接引用文件级静态 `__shared__` 变量 | 按函数独立累加 `Offset` 时，`__global__` 与 helper 可能算出不同偏移；跨函数共享应把 `__shared__` 指针作为普通 flat `ptr` 参数传入 helper（或改按模块/调用图统一分配偏移） |
 
 ## 这一节的产出
 

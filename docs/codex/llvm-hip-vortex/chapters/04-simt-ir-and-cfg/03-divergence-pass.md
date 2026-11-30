@@ -77,7 +77,12 @@ static void lowerDivergentLoopLatch(Loop *L, BranchInst *BI, BasicBlock *Header,
                                     BasicBlock *ExitBB, bool ExitOnTrue,
                                     Module *M) {
   BasicBlock *Preheader = L->getLoopPreheader();
-  assert(Preheader && "LoopSimplify must provide a dedicated LoopPreheader");
+  if (!Preheader) {
+    M->getContext().emitError(
+        "divergent loop missing dedicated preheader (run LoopSimplify AFTER StructurizeCFG) in " +
+        BI->getFunction()->getName());
+    return;
+  }
   BasicBlock *LatchBB = BI->getParent();
   LLVMContext &Ctx = M->getContext();
 
@@ -270,11 +275,14 @@ INITIALIZE_PASS_END(RISCVVortexDivergencePass, "riscv-vortex-divergence",
 
 ```cpp
 // 放在 if (getOptLevel() != CodeGenOptLevel::None) 之外，确保 -O0 也执行！
+// 注意两点 LLVM 23 实测铁律：
+// 1) 上游 createUnifyFunctionExitNodesPass() 在 LLVM 23 已移除，改用自写 RISCVVortexUnifyExitNodesPass；
+// 2) createLoopSimplifyPass() 必须放在 createStructurizeCFGPass() 之后，修复其新建 %Flow 后的 Preheader！
 addPass(createRISCVVortexLowerSharedMemPass()); // 先算 static_lmem_bytes 属性
 addPass(createRISCVVortexKEntryPass());         // 打包 __vx_kentry_* 与 .vortex_kargs
-addPass(createUnifyFunctionExitNodesPass());
-addPass(createLoopSimplifyPass());              // 保证每个循环都有唯一 LoopPreheader
+addPass(createRISCVVortexUnifyExitNodesPass()); // 合并多出口 ret -> %UnifiedReturnBlock
 addPass(createStructurizeCFGPass(/*SkipUniformRegions=*/true));
+addPass(createLoopSimplifyPass());              // 放在 StructurizeCFG 之后恢复唯一 LoopPreheader
 addPass(createRISCVVortexDivergencePass(&getRISCVTargetMachine()));
 ```
 

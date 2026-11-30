@@ -5,7 +5,9 @@
 // Build modes:
 //   - Default (standalone host unit-test mode): backed by host virtual buffers so
 //     examples/l07/test_runtime_unit.cpp compiles and runs without hardware.
-//   - With -DHAVE_VORTEX2_H: bridges directly onto Vortex vortex2.h (libvortex).
+//   - With -DHAVE_VORTEX2_H: wired directly to real Vortex sw/runtime/include/vortex2.h
+//     (vx_device_open(0, &dev), vx_device_query, vx_module_load_bytes, vx_enqueue_launch,
+//      timeline vx_event_*).
 
 #include <hip/hip_runtime.h>
 #include <vortex_fatbin_format.h>
@@ -46,6 +48,7 @@ struct RegisteredFatbin {
   size_t vxbin_size = 0;
   vx_module_h module = nullptr;
   std::unordered_map<std::string, KernelMeta> kargs_by_name;
+  std::unordered_map<std::string, vx_kernel_h> kernels_by_name;
 };
 
 struct RegisteredKernel {
@@ -68,6 +71,10 @@ struct CallConfig {
   size_t shared_mem;
   hipStream_t stream;
 };
+
+#ifdef HAVE_VORTEX2_H
+static constexpr uint64_t kInfiniteTimeout = std::numeric_limits<uint64_t>::max();
+#endif
 
 // Parse VXKARGS table bytes into fatbin->kargs_by_name.
 bool parse_vxkargs(const uint8_t* data, size_t size,
@@ -147,18 +154,43 @@ struct RuntimeState {
     if (initialized)
       return hipSuccess;
     std::snprintf(prop.name, sizeof(prop.name), "Vortex RISC-V SIMT (SimX)");
+#ifdef HAVE_VORTEX2_H
+    if (vx_device_open(0, &device) != VX_SUCCESS)
+      return set_err_locked(hipErrorInitializationError);
+    vx_queue_info_t qinfo{};
+    qinfo.struct_size = sizeof(qinfo);
+    qinfo.priority = VX_QUEUE_PRIORITY_NORMAL;
+    if (vx_queue_create(device, &qinfo, &default_queue) != VX_SUCCESS)
+      return set_err_locked(hipErrorInitializationError);
+
+    uint64_t num_threads = 4, num_warps = 4, num_cores = 1;
+    uint64_t gmem = 256ULL * 1024 * 1024, lmem = 16ULL * 1024;
+    vx_device_query(device, VX_CAPS_NUM_THREADS, &num_threads);
+    vx_device_query(device, VX_CAPS_NUM_WARPS, &num_warps);
+    vx_device_query(device, VX_CAPS_NUM_CORES, &num_cores);
+    vx_device_query(device, VX_CAPS_GLOBAL_MEM_SIZE, &gmem);
+    vx_device_query(device, VX_CAPS_LOCAL_MEM_SIZE, &lmem);
+
+    prop.totalGlobalMem = static_cast<size_t>(gmem);
+    prop.sharedMemPerBlock = static_cast<size_t>(lmem);
+    prop.warpSize = static_cast<int>(num_threads);
+    prop.maxThreadsPerBlock = static_cast<int>(num_threads * num_warps);
+    prop.regsPerBlock = 32 * prop.maxThreadsPerBlock;
+    prop.multiProcessorCount = static_cast<int>(num_cores);
+#else
     prop.totalGlobalMem = 256ULL * 1024 * 1024;
     prop.sharedMemPerBlock = 16ULL * 1024;
     prop.regsPerBlock = 32 * 16;
     prop.warpSize = 4;            // VX_CFG_NUM_THREADS
     prop.maxThreadsPerBlock = 16; // VX_CFG_NUM_WARPS * VX_CFG_NUM_THREADS
-    prop.maxThreadsDim[0] = 16;
-    prop.maxThreadsDim[1] = 16;
-    prop.maxThreadsDim[2] = 16;
+    prop.multiProcessorCount = 1;
+#endif
+    prop.maxThreadsDim[0] = prop.maxThreadsPerBlock;
+    prop.maxThreadsDim[1] = prop.maxThreadsPerBlock;
+    prop.maxThreadsDim[2] = prop.maxThreadsPerBlock;
     prop.maxGridSize[0] = 65535;
     prop.maxGridSize[1] = 65535;
     prop.maxGridSize[2] = 65535;
-    prop.multiProcessorCount = 1;
     initialized = true;
     return hipSuccess;
   }
@@ -210,11 +242,11 @@ std::vector<uint8_t> pack_kernel_args(const KernelMeta& meta, void** args) {
 
 struct ihipStream_t {
   vx_queue_h queue = nullptr;
-  vx_event_h last_event = nullptr;
 };
 
 struct ihipEvent_t {
   vx_event_h event = nullptr;
+  uint64_t signal_value = 0;
   bool recorded = false;
   std::chrono::steady_clock::time_point timestamp{};
 };
@@ -315,7 +347,14 @@ hipError_t hipGetLastError(void) {
 
 hipError_t hipGetDeviceCount(int* count) {
   if (!count) return hipErrorInvalidValue;
+#ifdef HAVE_VORTEX2_H
+  uint32_t n = 0;
+  if (vx_device_count(&n) != VX_SUCCESS)
+    return hipErrorInitializationError;
+  *count = static_cast<int>(n);
+#else
   *count = 1;
+#endif
   return hipSuccess;
 }
 
@@ -334,7 +373,9 @@ hipError_t hipGetDeviceProperties(hipDeviceProp_t* prop, int deviceId) {
     return hipErrorInvalidValue;
   auto& rt = runtime();
   std::lock_guard<std::mutex> lk(rt.mu);
-  rt.ensure_init_locked();
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
   *prop = rt.prop;
   return hipSuccess;
 }
@@ -345,7 +386,9 @@ hipError_t hipMalloc(void** ptr, size_t size) {
     return hipErrorInvalidValue;
   auto& rt = runtime();
   std::lock_guard<std::mutex> lk(rt.mu);
-  rt.ensure_init_locked();
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
   if (size == 0) {
     *ptr = nullptr;
     return rt.set_err_locked(hipSuccess);
@@ -355,7 +398,14 @@ hipError_t hipMalloc(void** ptr, size_t size) {
 
   DeviceBuffer buf;
   buf.size = size;
-#ifndef HAVE_VORTEX2_H
+#ifdef HAVE_VORTEX2_H
+  if (vx_buffer_create(rt.device, size, VX_MEM_READ_WRITE, &buf.vx_buf) != VX_SUCCESS)
+    return rt.set_err_locked(hipErrorMemoryAllocation);
+  if (vx_buffer_address(buf.vx_buf, &buf.dev_addr) != VX_SUCCESS) {
+    vx_buffer_release(buf.vx_buf);
+    return rt.set_err_locked(hipErrorMemoryAllocation);
+  }
+#else
   uint64_t aligned_size = (size + 63ULL) & ~63ULL;
   buf.dev_addr = rt.next_mock_addr;
   rt.next_mock_addr += aligned_size;
@@ -376,7 +426,13 @@ hipError_t hipFree(void* ptr) {
   auto it = rt.buffers.find(addr);
   if (it == rt.buffers.end())
     return rt.set_err_locked(hipErrorInvalidValue);
-  // Lifetime contract (L07.3): wait for in-flight default/explicit queue work before release.
+#ifdef HAVE_VORTEX2_H
+  // Lifetime contract (L07.3): drain in-flight queue before releasing backing buffer.
+  if (rt.default_queue)
+    vx_queue_finish(rt.default_queue, kInfiniteTimeout);
+  if (it->second.vx_buf)
+    vx_buffer_release(it->second.vx_buf);
+#endif
   rt.buffers.erase(it);
   return rt.set_err_locked(hipSuccess);
 }
@@ -392,118 +448,237 @@ hipError_t hipMemset(void* dst, int value, size_t sizeBytes) {
   size_t off = 0;
   if (!rt.find_buffer_locked(reinterpret_cast<uint64_t>(dst), sizeBytes, &dbuf, &off))
     return rt.set_err_locked(hipErrorInvalidValue);
-#ifndef HAVE_VORTEX2_H
-  std::memset(dbuf->host_backing.data() + off, value, sizeBytes);
+#ifdef HAVE_VORTEX2_H
+  uint8_t pattern = static_cast<uint8_t>(value & 0xFF);
+  vx_event_h ev = nullptr;
+  if (vx_enqueue_fill_buffer(rt.default_queue, dbuf->vx_buf, off, sizeBytes,
+                             &pattern, 1, 0, nullptr, &ev) != VX_SUCCESS)
+    return rt.set_err_locked(hipErrorUnknown);
+  if (ev) {
+    vx_event_wait_value(ev, 1, kInfiniteTimeout);
+    vx_event_release(ev);
+  }
 #else
-  (void)value;
+  std::memset(dbuf->host_backing.data() + off, value, sizeBytes);
 #endif
   return rt.set_err_locked(hipSuccess);
 }
 
-hipError_t hipMemcpy(void* dst, const void* src, size_t sizeBytes,
-                     hipMemcpyKind kind) {
+static hipError_t memcpy_impl(void* dst, const void* src, size_t sizeBytes,
+                              hipMemcpyKind kind, hipStream_t stream, bool sync) {
   if (sizeBytes == 0)
     return hipSuccess;
   if (!dst || !src)
     return hipErrorInvalidValue;
   auto& rt = runtime();
   std::lock_guard<std::mutex> lk(rt.mu);
-  rt.ensure_init_locked();
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
 
   if (kind == hipMemcpyHostToHost) {
     std::memcpy(dst, src, sizeBytes);
     return rt.set_err_locked(hipSuccess);
   }
+
+#ifdef HAVE_VORTEX2_H
+  vx_queue_h q = (stream && stream->queue) ? stream->queue : rt.default_queue;
+  vx_event_h ev = nullptr;
+#else
+  (void)stream;
+  (void)sync;
+#endif
+
   if (kind == hipMemcpyHostToDevice) {
     DeviceBuffer* dbuf = nullptr;
     size_t off = 0;
     if (!rt.find_buffer_locked(reinterpret_cast<uint64_t>(dst), sizeBytes, &dbuf, &off))
       return rt.set_err_locked(hipErrorInvalidValue);
-#ifndef HAVE_VORTEX2_H
+#ifdef HAVE_VORTEX2_H
+    if (vx_enqueue_write(q, dbuf->vx_buf, off, src, sizeBytes, 0, nullptr, &ev) != VX_SUCCESS)
+      return rt.set_err_locked(hipErrorUnknown);
+#else
     std::memcpy(dbuf->host_backing.data() + off, src, sizeBytes);
 #endif
-    return rt.set_err_locked(hipSuccess);
-  }
-  if (kind == hipMemcpyDeviceToHost) {
+  } else if (kind == hipMemcpyDeviceToHost) {
     DeviceBuffer* sbuf = nullptr;
     size_t off = 0;
     if (!rt.find_buffer_locked(reinterpret_cast<uint64_t>(src), sizeBytes, &sbuf, &off))
       return rt.set_err_locked(hipErrorInvalidValue);
-#ifndef HAVE_VORTEX2_H
+#ifdef HAVE_VORTEX2_H
+    if (vx_enqueue_read(q, dst, sbuf->vx_buf, off, sizeBytes, 0, nullptr, &ev) != VX_SUCCESS)
+      return rt.set_err_locked(hipErrorUnknown);
+#else
     std::memcpy(dst, sbuf->host_backing.data() + off, sizeBytes);
 #endif
-    return rt.set_err_locked(hipSuccess);
-  }
-  if (kind == hipMemcpyDeviceToDevice) {
+  } else if (kind == hipMemcpyDeviceToDevice) {
     DeviceBuffer *dbuf = nullptr, *sbuf = nullptr;
     size_t doff = 0, soff = 0;
     if (!rt.find_buffer_locked(reinterpret_cast<uint64_t>(dst), sizeBytes, &dbuf, &doff) ||
         !rt.find_buffer_locked(reinterpret_cast<uint64_t>(src), sizeBytes, &sbuf, &soff))
       return rt.set_err_locked(hipErrorInvalidValue);
-#ifndef HAVE_VORTEX2_H
+#ifdef HAVE_VORTEX2_H
+    if (vx_enqueue_copy(q, dbuf->vx_buf, doff, sbuf->vx_buf, soff, sizeBytes,
+                        0, nullptr, &ev) != VX_SUCCESS)
+      return rt.set_err_locked(hipErrorUnknown);
+#else
     std::memmove(dbuf->host_backing.data() + doff, sbuf->host_backing.data() + soff, sizeBytes);
 #endif
-    return rt.set_err_locked(hipSuccess);
+  } else {
+    return rt.set_err_locked(hipErrorNotSupported);
   }
-  return rt.set_err_locked(hipErrorNotSupported);
+
+#ifdef HAVE_VORTEX2_H
+  if (ev) {
+    if (sync)
+      vx_event_wait_value(ev, 1, kInfiniteTimeout);
+    vx_event_release(ev);
+  }
+#endif
+  return rt.set_err_locked(hipSuccess);
+}
+
+hipError_t hipMemcpy(void* dst, const void* src, size_t sizeBytes,
+                     hipMemcpyKind kind) {
+  return memcpy_impl(dst, src, sizeBytes, kind, nullptr, /*sync=*/true);
 }
 
 hipError_t hipMemcpyAsync(void* dst, const void* src, size_t sizeBytes,
                           hipMemcpyKind kind, hipStream_t stream) {
-  (void)stream;
-  // On serial SimX baseline, synchronous execution preserves strict in-stream FIFO ordering.
-  return hipMemcpy(dst, src, sizeBytes, kind);
+  return memcpy_impl(dst, src, sizeBytes, kind, stream, /*sync=*/false);
 }
 
 // ---- 4. Synchronization, Streams & Events (L07.3) ----
 hipError_t hipDeviceSynchronize(void) {
   auto& rt = runtime();
   std::lock_guard<std::mutex> lk(rt.mu);
-  rt.ensure_init_locked();
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
+#ifdef HAVE_VORTEX2_H
+  if (rt.default_queue && vx_queue_finish(rt.default_queue, kInfiniteTimeout) != VX_SUCCESS)
+    return rt.set_err_locked(hipErrorUnknown);
+#endif
   return rt.set_err_locked(hipSuccess);
 }
 
 hipError_t hipStreamCreate(hipStream_t* stream) {
   if (!stream)
     return hipErrorInvalidValue;
-  *stream = new ihipStream_t{};
+  auto& rt = runtime();
+  std::lock_guard<std::mutex> lk(rt.mu);
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
+  auto* s = new ihipStream_t{};
+#ifdef HAVE_VORTEX2_H
+  vx_queue_info_t qinfo{};
+  qinfo.struct_size = sizeof(qinfo);
+  qinfo.priority = VX_QUEUE_PRIORITY_NORMAL;
+  if (vx_queue_create(rt.device, &qinfo, &s->queue) != VX_SUCCESS) {
+    delete s;
+    return rt.set_err_locked(hipErrorUnknown);
+  }
+#endif
+  *stream = s;
   return hipSuccess;
 }
 
 hipError_t hipStreamDestroy(hipStream_t stream) {
+  if (!stream)
+    return hipSuccess;
+#ifdef HAVE_VORTEX2_H
+  if (stream->queue) {
+    vx_queue_finish(stream->queue, kInfiniteTimeout);
+    vx_queue_release(stream->queue);
+  }
+#endif
   delete stream;
   return hipSuccess;
 }
 
 hipError_t hipStreamSynchronize(hipStream_t stream) {
+  auto& rt = runtime();
+  std::lock_guard<std::mutex> lk(rt.mu);
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
+#ifdef HAVE_VORTEX2_H
+  vx_queue_h q = (stream && stream->queue) ? stream->queue : rt.default_queue;
+  if (q && vx_queue_finish(q, kInfiniteTimeout) != VX_SUCCESS)
+    return rt.set_err_locked(hipErrorUnknown);
+#else
   (void)stream;
+#endif
   return hipSuccess;
 }
 
 hipError_t hipStreamWaitEvent(hipStream_t stream, hipEvent_t event,
                               unsigned int flags) {
-  (void)stream;
   if (!event || flags != 0)
     return hipErrorInvalidValue;
+#ifdef HAVE_VORTEX2_H
+  auto& rt = runtime();
+  std::lock_guard<std::mutex> lk(rt.mu);
+  vx_queue_h q = (stream && stream->queue) ? stream->queue : rt.default_queue;
+  if (event->event && event->recorded) {
+    if (vx_enqueue_wait_value(q, event->event, event->signal_value,
+                              0, nullptr, nullptr) != VX_SUCCESS)
+      return rt.set_err_locked(hipErrorUnknown);
+  }
+#else
+  (void)stream;
+#endif
   return hipSuccess;
 }
 
 hipError_t hipEventCreate(hipEvent_t* event) {
   if (!event)
     return hipErrorInvalidValue;
-  *event = new ihipEvent_t{};
+  auto& rt = runtime();
+  std::lock_guard<std::mutex> lk(rt.mu);
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
+  auto* e = new ihipEvent_t{};
+#ifdef HAVE_VORTEX2_H
+  if (vx_event_create(rt.device, &e->event) != VX_SUCCESS) {
+    delete e;
+    return rt.set_err_locked(hipErrorUnknown);
+  }
+#endif
+  *event = e;
   return hipSuccess;
 }
 
 hipError_t hipEventDestroy(hipEvent_t event) {
+  if (!event)
+    return hipSuccess;
+#ifdef HAVE_VORTEX2_H
+  if (event->event)
+    vx_event_release(event->event);
+#endif
   delete event;
   return hipSuccess;
 }
 
 hipError_t hipEventRecord(hipEvent_t event, hipStream_t stream) {
-  (void)stream;
   if (!event)
     return hipErrorInvalidValue;
+  auto& rt = runtime();
+  std::lock_guard<std::mutex> lk(rt.mu);
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
+  event->signal_value += 1;
+#ifdef HAVE_VORTEX2_H
+  vx_queue_h q = (stream && stream->queue) ? stream->queue : rt.default_queue;
+  if (vx_enqueue_signal(q, event->event, event->signal_value,
+                        0, nullptr, nullptr) != VX_SUCCESS)
+    return rt.set_err_locked(hipErrorUnknown);
+#else
+  (void)stream;
+#endif
   event->recorded = true;
   event->timestamp = std::chrono::steady_clock::now();
   return hipSuccess;
@@ -512,13 +687,28 @@ hipError_t hipEventRecord(hipEvent_t event, hipStream_t stream) {
 hipError_t hipEventSynchronize(hipEvent_t event) {
   if (!event)
     return hipErrorInvalidValue;
+#ifdef HAVE_VORTEX2_H
+  if (event->event && event->recorded) {
+    if (vx_event_wait_value(event->event, event->signal_value, kInfiniteTimeout) != VX_SUCCESS)
+      return hipErrorUnknown;
+  }
+#endif
   return hipSuccess;
 }
 
 hipError_t hipEventQuery(hipEvent_t event) {
   if (!event)
     return hipErrorInvalidValue;
-  return event->recorded ? hipSuccess : hipErrorNotReady;
+  if (!event->recorded)
+    return hipErrorNotReady;
+#ifdef HAVE_VORTEX2_H
+  uint64_t val = 0;
+  if (vx_event_get_value(event->event, &val) != VX_SUCCESS)
+    return hipErrorUnknown;
+  return (val >= event->signal_value) ? hipSuccess : hipErrorNotReady;
+#else
+  return hipSuccess;
+#endif
 }
 
 hipError_t hipEventElapsedTime(float* ms, hipEvent_t start, hipEvent_t stop) {
@@ -535,7 +725,9 @@ hipError_t hipLaunchKernel(const void* function_address, dim3 numBlocks,
                            hipStream_t stream) {
   auto& rt = runtime();
   std::lock_guard<std::mutex> lk(rt.mu);
-  rt.ensure_init_locked();
+  hipError_t init = rt.ensure_init_locked();
+  if (init != hipSuccess)
+    return init;
 
   uint64_t threads_per_block =
       uint64_t(dimBlocks.x) * uint64_t(dimBlocks.y) * uint64_t(dimBlocks.z);
@@ -561,11 +753,50 @@ hipError_t hipLaunchKernel(const void* function_address, dim3 numBlocks,
       meta.static_lmem_bytes > rt.prop.sharedMemPerBlock - sharedMemBytes) {
     return rt.set_err_locked(hipErrorInvalidValue);
   }
-
+  uint32_t total_lmem = static_cast<uint32_t>(meta.static_lmem_bytes + sharedMemBytes);
   std::vector<uint8_t> arg_blob = pack_kernel_args(meta, args);
+
+#ifdef HAVE_VORTEX2_H
+  if (!rk.fatbin || !rk.fatbin->vxbin_bytes || rk.fatbin->vxbin_size == 0)
+    return rt.set_err_locked(hipErrorInvalidDeviceFunction);
+  if (!rk.fatbin->module) {
+    if (vx_module_load_bytes(rt.device, rk.fatbin->vxbin_bytes,
+                             rk.fatbin->vxbin_size, &rk.fatbin->module) != VX_SUCCESS)
+      return rt.set_err_locked(hipErrorInitializationError);
+  }
+  vx_kernel_h k = nullptr;
+  auto kit = rk.fatbin->kernels_by_name.find(rk.device_name);
+  if (kit != rk.fatbin->kernels_by_name.end()) {
+    k = kit->second;
+  } else {
+    if (vx_module_get_kernel(rk.fatbin->module, rk.device_name.c_str(), &k) != VX_SUCCESS)
+      return rt.set_err_locked(hipErrorInvalidDeviceFunction);
+    rk.fatbin->kernels_by_name[rk.device_name] = k;
+  }
+
+  vx_launch_info_t linfo{};
+  linfo.struct_size = sizeof(linfo);
+  linfo.kernel = k;
+  linfo.args_host = arg_blob.empty() ? nullptr : arg_blob.data();
+  linfo.args_size = arg_blob.size();
+  linfo.ndim = 3;
+  linfo.grid_dim[0] = numBlocks.x;
+  linfo.grid_dim[1] = numBlocks.y;
+  linfo.grid_dim[2] = numBlocks.z;
+  linfo.block_dim[0] = dimBlocks.x;
+  linfo.block_dim[1] = dimBlocks.y;
+  linfo.block_dim[2] = dimBlocks.z;
+  linfo.lmem_size = total_lmem;
+
+  vx_queue_h q = (stream && stream->queue) ? stream->queue : rt.default_queue;
+  if (vx_enqueue_launch(q, &linfo, 0, nullptr, nullptr) != VX_SUCCESS)
+    return rt.set_err_locked(hipErrorUnknown);
+#else
   (void)numBlocks;
   (void)stream;
+  (void)total_lmem;
   (void)arg_blob;
+#endif
   return rt.set_err_locked(hipSuccess);
 }
 

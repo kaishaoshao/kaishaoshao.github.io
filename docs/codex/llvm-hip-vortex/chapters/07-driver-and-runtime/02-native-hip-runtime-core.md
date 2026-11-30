@@ -222,7 +222,7 @@ int hipLaunchKernel_spt(const void*, dim3, dim3, void**, size_t, void*) {
 2. **偏移拷贝**：`hipMemcpy(dev_ptr + 4, host_src, 8, H2D)` 验证 `find_buffer_locked` 正确换算 `out_offset = 4`；
 3. **越界与溢出负例**：偏移 12 拷 8 字节、或长度 `SIZE_MAX` 触发溢出检查，必须返回错误码且不泄漏；
 4. **复用 staging 连续提交**：同一 host 缓冲改值后连续提交两个 kernel 到不同输出地址，结果互不覆盖；
-5. **设备属性查询**：`hipGetDevice(&dev)` 与 `hipGetDeviceProperties(&prop, dev)` 返回的 `warpSize=4`、`maxThreadsPerBlock=16` 来自 SDK 真实查询（`vx_dev_caps`），绝非硬编码 32/256。
+5. **设备属性查询**：`hipGetDevice(&dev)` 与 `hipGetDeviceProperties(&prop, dev)` 返回的 `warpSize=4`、`maxThreadsPerBlock=16` 来自 `vortex2.h` 真实查询（`vx_device_query(dev, VX_CAPS_NUM_THREADS / VX_CAPS_NUM_WARPS, ...)`），绝非硬编码 32/256；模块直接走 `vx_module_load_bytes` 内存加载，启动走 `vx_launch_info_t` 原生 `args_host` + `lmem_size` 字段。
 
 ## 常见反例
 

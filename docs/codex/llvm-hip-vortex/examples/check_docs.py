@@ -214,6 +214,7 @@ def main():
         "examples/l06/build_simt_libm.sh",
         "examples/l07/CMakeLists.txt",
         "examples/l07/hip_vortex.cpp",
+        "examples/l07/pack_vxfatbin.py",
         "examples/l07/test_runtime_unit.cpp",
         "examples/l07/vecadd_e2e.hip",
         "examples/l08/debug_pipeline.sh",

@@ -154,6 +154,8 @@ public:
           Function::Create(FTy, GlobalValue::ExternalLinkage, EntryName, &M);
       Wrapper->addFnAttr(Attribute::NoInline);
       Wrapper->addFnAttr("vortex-hip-kernel"); // 下游 SIMT / LMEM Pass 继续识别此入口
+      // 对齐本机 link64.ld 第 50 行 KEEP(*(.vx_entry .vx_entry.*))，与 llvm.used 双保险防 --gc-sections 回收！
+      Wrapper->setSection(".vx_entry");
 
       BasicBlock *EntryBB = BasicBlock::Create(Ctx, "entry", Wrapper);
       IRBuilder<> B(EntryBB);

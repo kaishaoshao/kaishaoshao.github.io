@@ -102,9 +102,10 @@ public:
   // 2. 设备侧链接 + 打包：构造两条子命令
   //    a) ld.lld -m elf64lriscv -T link64.ld --defsym=STARTUP_ADDR=0x180000000 --gc-sections
   //       vx_start.S.2.o <device.o> -lvortex2 -lm -lc libclang_rt.builtins-riscv64.a -o <tmp.elf>
-  //    b) python3 vxbin.py <tmp.elf> <tmp.vxbin>（并附带 .vortex_kargs 参数描述符容器）
-  //    c) 随后 Clang OffloadAction 自动把 <tmp.vxbin> 通过
-  //       `-fcuda-include-gpubinary <tmp.vxbin>` 传给 Host 侧 clang -cc1！
+  //    b) python3 pack_vxfatbin.py --elf <tmp.elf> -o <tmp.vxfatbin>
+  //       （自动 dump 并剥离 .vortex_kargs 后调用 vxbin.py，拼装成 VXFATBIN 容器，见 examples/l07/pack_vxfatbin.py）
+  //    c) 随后 Clang OffloadAction 自动把 <tmp.vxfatbin> 通过
+  //       `-fcuda-include-gpubinary <tmp.vxfatbin>` 传给 Host 侧 clang -cc1！
   Tool *buildLinker() const override;
 
   // 3. 宿主链接阶段追加 -lhipvortex 与安装目录 -Wl,-rpath,<install>/lib

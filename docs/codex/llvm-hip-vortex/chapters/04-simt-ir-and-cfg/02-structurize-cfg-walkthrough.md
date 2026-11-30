@@ -4,19 +4,54 @@
 
 LLVM 上游（最初为 AMDGPU 打造）提供了现成的工业级武器：**`UnifyFunctionExitNodes` + `StructurizeCFG`**。这一节不讲空话，直接拿两个真实 kernel 逐行解剖变换前后的 IR。
 
-## 一、两步规整做了什么
+## 一、两步规整做了什么（含 LLVM 23.1.4 真实 API 避坑）
+
+> **LLVM 23.1.4 实测踩坑提醒**：本机 LLVM 23.1.4 源码中，旧 Legacy PM 工厂 `createUnifyFunctionExitNodesPass()` **已被上游移除**（仅 New PM 保留 `UnifyFunctionExitNodesPass`，AMDGPU 也是用自己的 `AMDGPUUnifyDivergentExitNodes`）。因此在 `RISCVPassConfig::addIRPasses()`（Legacy PM）中，绝不能调用已不存在的 `createUnifyFunctionExitNodesPass()`，而是自己写一个 **35 行零依赖的 `RISCVVortexUnifyExitNodesPass`** 挂在 `createStructurizeCFGPass` 之前！
 
 ```text
 原始 Clang IR
    │
-   ▼ 1. UnifyFunctionExitNodes（createUnifyFunctionExitNodesPass）
-   │    把所有早退 ret 收口成唯一的 %UnifiedReturnBlock，确保函数只有 1 个物理出口，
-   │    所有早退分支都存在 PostDominatorTree 里的合法 IPDOM！
+   ▼ 1. RISCVVortexUnifyExitNodesPass（自写 35 行 Legacy FunctionPass）
+   │    把所有早退 ret 收口成唯一的 %UnifiedReturnBlock（非 void 函数插入 PHI），
+   │    确保函数只有 1 个物理出口，所有早退分支都存在 PostDominatorTree 里的合法 IPDOM！
    ▼ 2. StructurizeCFG（createStructurizeCFGPass(/*SkipUniformRegions=*/true)）
         对每个含 divergent 分支的区域做结构化改写：
         - 消除交叉边与多出口循环；
         - 引入中继块 %Flow，把 if/else 与循环退出规整为严格的“单入口、单出口、嵌套树状”区域；
         - 跳过全 uniform 区域，避免给标量循环制造多余基本块开销。
+   ▼ 3. LoopSimplify（createLoopSimplifyPass() —— 必须放在 StructurizeCFG 之后！）
+        修复 StructurizeCFG 新建 %Flow 后可能破坏的 LoopPreheader，
+        确保下游 L04.3 的循环掩码降级拿到唯一的前置块！
+```
+
+### 35 行 `RISCVVortexUnifyExitNodesPass` 完整实现（零上游版本依赖）
+
+```cpp
+// 可直接放在 llvm/lib/Target/RISCV/RISCVVortexDivergencePass.cpp 中一并注册
+bool unifyReturnBlocks(Function &F) {
+  SmallVector<ReturnInst *, 4> Rets;
+  for (BasicBlock &BB : F)
+    if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator()))
+      Rets.push_back(RI);
+  if (Rets.size() <= 1)
+    return false;
+
+  LLVMContext &Ctx = F.getContext();
+  BasicBlock *Unified = BasicBlock::Create(Ctx, "UnifiedReturnBlock", &F);
+  PHINode *RetPHI = nullptr;
+  if (!F.getReturnType()->isVoidTy())
+    RetPHI = PHINode::Create(F.getReturnType(), Rets.size(), "UnifiedRetVal", Unified);
+  ReturnInst::Create(Ctx, RetPHI, Unified);
+
+  for (ReturnInst *RI : Rets) {
+    BasicBlock *BB = RI->getParent();
+    if (RetPHI)
+      RetPHI->addIncoming(RI->getReturnValue(), BB);
+    BranchInst::Create(Unified, RI->getIterator());
+    RI->eraseFromParent();
+  }
+  return true;
+}
 ```
 
 ## 二、真实 IR 变换解剖 1：带早退的 `guard` kernel

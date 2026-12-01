@@ -1,4 +1,4 @@
-# 第 5 章：二维结构化访存与循环（TTS / Linalg）（阶段 S4）
+# 第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）（阶段 S4）
 
 移植 Triton Ascend 最小 `tts` 方言子集，建立二维步长指针分析、动态循环/分支与 Tensor/Linalg → Bufferization → LLVM 结构化降级主线。
 
@@ -11,7 +11,7 @@
 - [5.3 节：让循环状态与运行时分支保持源语义](03-loop-dynamic-branch.md) `[待工程落地]`：用 SCF `iter_args` 与动态分支保持跨迭代累加与地址步进语义。
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md) `[待工程落地]`：用 `linalg.generic` 的索引映射表达列广播与静态转置。
 - [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](05-bufferization-llvm.md) `[待工程落地]`：完成 One-Shot Bufferize、DTCM scratch 预算检查与 RV32 LLVM 降级。
-- [5.6 节：把早期 kernel 收敛到结构化主线](06-converge-structured.md) `[待工程落地]`：把标量/一维与二维用例统一到结构化流水线并通过 G4 门禁。
+- [5.6 节：收敛到结构化主线（triton-shared + TTS 完整降级路线）](06-converge-structured.md) `[待工程落地]`：把标量/一维与二维用例统一到结构化流水线并通过 G4 门禁。
 
 ## 导航
 

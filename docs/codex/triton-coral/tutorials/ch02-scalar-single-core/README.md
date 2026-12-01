@@ -11,8 +11,8 @@
 - [2.1 节：空 Kernel 的 LLVM 降级 Pass 与流水线接入](01-empty-kernel-pass.md) `[已验证]`：建好 TableGen、C++ Pass、CMake、nanobind 绑定与 `make_llir()`，导出首份 RV32 LLVM IR。
 - [2.2 节：标量访存：无掩码 i32 load/store 转换](02-scalar-load-store.md) `[已验证]`：在已有 Pass 中加入全局 `*i32` 指针校验和无掩码 `tt.load`/`tt.store` 降级。
 - [2.3 节：标量算术：constexpr 常量与 i32 整数加法](03-scalar-arithmetic.md) `[当前实施]`：接入 `arith` 预检与上游 `ArithToLLVM`，实现 `constexpr` 常量与无溢出承诺的 `i32` 加法。
-- [2.4 节：扩展完整标量语法：多类型、指针偏移、Mask 与 SCF 控制流](04-full-scalar-and-scf.md) `[待工程落地]`：在 2.3 基础上增量支持 `*fp32`/`*i8`/`*i16`/`*i64`、`tt.addptr`、带 `mask/other` 访存、全量标量 `arith`/`math`、`scf` 分支循环与 `ub.poison`。
-- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](05-runtime-wrapper-and-elf.md) `[待工程落地]`：编写 `_start`、`entry.c`、`link.ld` 并接通 `make_elf()`（含两指针签名守卫），直接输出静态 RV32 ELF。
+- [2.4 节：扩展完整标量语法：多类型、指针偏移、标量 Mask 与 SCF 控制流](04-full-scalar-and-scf.md) `[待工程落地]`：在 2.3 基础上增量支持 `*fp32`/`*i8`/`*i16`/`*i64`、`tt.addptr`、带 `mask/other` 访存、全量标量 `arith`/`math`、`scf` 分支循环与 `ub.poison`。
+- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](05-runtime-wrapper-and-elf.md) `[待工程落地]`：编写 `_start`、`entry_codegen.py`、`link.ld` 并接通 `make_elf()`，按函数签名动态生成 ABI v2 入口并输出静态 RV32 ELF。
 - [2.6 节：单核标量执行验证闭环（RTL 仿真器 / QEMU）](06-single-core-execution.md) `[待工程落地]`：用 `coral-rtl-sim` 或 `qemu-riscv32` 直跑生成产物，端到端回归拷贝、加法回绕、FP32、掩码防越界与循环。
 
 ## 导航

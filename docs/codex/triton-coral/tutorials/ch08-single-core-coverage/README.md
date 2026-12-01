@@ -6,8 +6,8 @@
 
 ## 本章小节目录
 
-- [8.1 节：逐项补齐单核类型和算子](01-type-op-extension.md) `[待工程落地]`：覆盖浮点特殊值、gather/scatter、sort、scan、histogram、descriptor 与原子操作。
-- [8.2 节：完成单核语法与指令的累计验收](02-single-core-acceptance.md) `[待工程落地]`：盘点固定 Triton 版本 API 与官方 `python/tutorials`，逐项核销 G9 覆盖表。
+- [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](01-type-op-extension.md) `[待工程落地]`：覆盖浮点特殊值、gather/scatter、sort、scan、histogram、descriptor 与原子操作。
+- [8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](02-single-core-acceptance.md) `[待工程落地]`：盘点固定 Triton 版本 API 与官方 `python/tutorials`，逐项核销 G9 覆盖表。
 - [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md) `[待工程落地]`：以最小垂直切片跑通上游 FP32 `01-vector-add.py`，建立标量 FP32 基线。
 - [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md) `[待工程落地]`：构建可移植 FP32 设备数学、Philox 随机数与归一化叶函数参考。
 - [8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md) `[待工程落地]`：扩展前端 FP16 dot 选项并建立 FP16 软件基线与矩阵/Attention 扩展路线。

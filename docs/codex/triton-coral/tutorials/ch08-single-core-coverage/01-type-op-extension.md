@@ -1,4 +1,4 @@
-# 8.1 节：逐项补齐单核类型和算子
+# 8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子
 
 `S9-03` 可以在 G5 后独立开展。以 [单核覆盖表](02-single-core-acceptance.md#单核语法与指令覆盖表) 为进度清单，每次挑一个合法组合，定义精度和边界，生成 TTIR，增加 lowering 和独立参考，然后分别跑 AOT 与标准 JIT。
 
@@ -214,4 +214,4 @@ func.func @requantize(%acc: tensor<6xi32>) -> tensor<6xi8> {
 
 观察生成的 `linalg.generic` 以及缩放、截幅和截断操作。该命令验证 TOSA 到 Linalg 的转换。Triton 的 `tl.dot` 仍按其累加类型和精度契约降级。量化重缩放由调用者显式请求，今后若增加 TOSA 模型入口，可由该入口降低到 Linalg。 [MLIR 的 TOSA 转换 pass](https://mlir.llvm.org/docs/Passes/#-tosa-to-linalg)
 
-下一节按覆盖表汇总并验收单核语法与指令：[8.2 节：完成单核语法与指令的累计验收](02-single-core-acceptance.md)。
+下一节按覆盖表汇总并验收单核语法与指令：[8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](02-single-core-acceptance.md)。

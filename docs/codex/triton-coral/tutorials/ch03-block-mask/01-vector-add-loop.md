@@ -253,4 +253,4 @@ print("PASS: vector_add lowered via real C++ BlockLowering to RV32 ELF!")
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_vector_add.py
 ```
 
-这一步跑通后，你的真实 C++ 后端就已经能把标准 Triton `vector_add` 直接编成静态 RV32 ELF 了！下一节重点检验 `mask` 防越界读和显式 `other` 语义：[3.2 只访问有效 lane，并正确实现显式 other](02-mask-guard.md)。
+这一步跑通后，你的真实 C++ 后端就已经能把标准 Triton `vector_add` 直接编成静态 RV32 ELF 了！下一节重点检验 `mask` 防越界读和显式 `other` 语义：[3.2 节：Block 按 Lane 掩码防越界与显式 other 语义](02-mask-guard.md)。

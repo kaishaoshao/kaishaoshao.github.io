@@ -2,14 +2,13 @@
 
 ## 1. 这节课做什么
 
-2.1–2.4 节导出的 `.ll` 文件还只是孤立的函数（没有栈指针初始化、没有读取 ABI 参数帧、没有停核指令）。本节把裸机运行所需的底层文件放进 `third_party/coral/backend/runtime/`，并替换你已有 `third_party/coral/backend/compiler.py` 里的占位 `make_elf()`，让 `triton.compile()` 直接产出静态 RV32 ELF：
+2.1–2.4 节导出的 `.ll` 文件还只是孤立的函数（没有栈指针初始化、没有读取 ABI 参数帧、没有停核指令）。本节把裸机运行所需的底层文件放进 `third_party/coral/backend/runtime/`，编写统一的动态入口生成器 `third_party/coral/backend/entry_codegen.py`，并替换你已有 `third_party/coral/backend/compiler.py` 里的占位 `make_elf()`，让 `triton.compile()` 直接产出静态 RV32 ELF：
 
 ```text
 start.S (_start: 设栈 + 开启 FP + 传帧地址 a0 -> 调 kernel_entry -> wfi)
   │
   ▼
-entry.c (静态两指针入口，给 2.1–2.3 的 *i32/*i32 内核经 --defsym=coral_kernel=<name> 绑定)
-  或 entry_codegen.py (动态多类型入口生成器，自动承接 2.4 的多参数/FP32 内核，并在 3.0 一步打开 context)
+entry.c (由 backend/entry_codegen.py 按函数签名动态生成，校验 ABI v2 帧并直接调用 <name>)
   │
   ▼
 kernel.o (Triton 生成的标量函数，如 scalar_copy / scalar_add / scalar_sum_positive)
@@ -18,9 +17,17 @@ kernel.o (Triton 生成的标量函数，如 scalar_copy / scalar_add / scalar_s
 kernel.elf (ITCM 0x00000000 RX + DTCM DATA 0x00010100 RW)
 ```
 
-> **为什么同时保留静态 `runtime/entry.c` 和 `backend/entry_codegen.py`？**
-> - **教学直观**：两指针 `*i32` 内核（2.1–2.3 的 `empty_kernel` / `scalar_copy` / `scalar_add`）直接走手写的静态 `runtime/entry.c` + `--defsym=coral_kernel=<name>`，裸机启动与链接符号绑定一目了然。
-> - **不破坏 2.4、不返工 3.0**：当 `make_elf()` 遇到 2.4 的多参数或多类型内核（如 `scalar_sum_positive(X, Y, N)`、`masked_offset_copy_f32`）时，自动改调 `entry_codegen.emit_entry(..., with_context=False)` 动态生成匹配签名的 C 入口；到了 [3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 只需把 `with_context` 切到 `True`，一条直线演进，零返工！
+### 工程选型：为什么统一用 `entry_codegen.py`（以及业界标准做法）
+
+裸机 NPU 没有 GPU 驱动那样的硬件 kernarg 启动器（NVIDIA/AMD 后端在设备端直接以 `ptx_kernel`/`amdgpu_kernel` 导出入口，动态 C 胶水只生成在宿主机侧 `driver.py` launcher 中），设备端 ELF 必须暴露固定入口 `_start -> kernel_entry(const NcKernelArgs *args)`。常见的三种设备端包装做法对比如下：
+
+| 方案 | 特点与定位 | 是否采用 |
+| --- | --- | --- |
+| **静态手写 `entry.c` + `--defsym`** | 只能硬编码单一签名（如两指针 `*i32`），且链接期 `--defsym` 绕过 C 类型检查，遇到 2.4 多参数/FP32 或 3.0 `context` 立刻失效。 | 不采用（避免维护废弃分支） |
+| **动态 C 入口生成（`entry_codegen.py`）** | **当前多数 CPU / 裸机 NPU Triton 后端的主流实用标准**：一套代码覆盖 2.1–8.x 所有签名、数据类型、MemRef 描述符与 ABI v2/v3/v4；直接 `#include "task_abi.h"` 配合 `_Static_assert` 锁死布局，可读好调。 | **第 2–8 章统一采用** |
+| **IR 级入口包装（`CoralKernelEntryPass`）** | **成熟 AOT / NPU 编译器的终极标准**：在 MLIR/LLVM IR 层直接生成 `@kernel_entry` 并将原 kernel 标为 `internal` 以便内联，省掉额外 `clang` 调用与调用栈帧（节省 8 KiB ITCM）。 | **进阶优化**：待第 8 章 ABI v2/v3/v4 全部定型后，在 [11.2 节](../ch11-multicore-memory/02-profiling-baseline.md) 配合性能与 ITCM 基线落地（也可先用 `-flto=thin` 过渡） |
+
+> **一条直线演进，零返工**：本节 `make_elf()` 统一调用 `emit_entry(name, kinds, version=2, with_context=False)`；到了 [3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 只需把 `with_context=False` 改成 `with_context=True`（改 1 行），第 4/8 章只需平滑扩展到 ABI v3/v4。
 
 开始前建议先看 [0.4 节：RISC-V RV32 架构、裸机 ABI、链接脚本与 ELF 装载](../ch00-triton-ir/04-riscv-rv32-abi-elf.md) 与 [1.2 节：ABI v2 参数帧](../ch01-skeleton/02-abi-contract.md)。
 
@@ -51,11 +58,12 @@ _start:
   lui a0, 0x10
 
   /* 3. 开启 RV32F 浮点单元状态（mstatus.FS = Dirty/Initial，对应 bit[14:13] = 0x6000）
-   *    并将浮点控制状态寄存器 fcsr 清零（默认舍入模式 RNE，清除异常标志）。
-   *    这样 2.4 节生成的 flw / fadd.s / fsqrt.s 在裸机上不会触发非法指令异常。 */
+   *    并将浮点控制状态寄存器 fcsr（CSR 地址 0x003）清零（默认舍入模式 RNE，清除异常标志）。
+   *    使用通用 Zicsr 指令 csrw 0x003, zero（与 fscsr zero 机器码完全相同 0x00301073），
+   *    兼容后续开启 RVV / Zvt 特征标志的组合编译。 */
   li t0, 0x6000
   csrs mstatus, t0
-  fscsr zero
+  csrw 0x003, zero
 
   /* 4. 跳转到 C 语言入口包装函数。 */
   call kernel_entry
@@ -68,47 +76,9 @@ _start:
 .size _start, .-_start
 ```
 
-### B. 静态两指针 ABI v2 入口：`third_party/coral/backend/runtime/entry.c`
+### B. 动态多类型入口生成器：`third_party/coral/backend/entry_codegen.py`
 
-用于 2.1–2.3 的两指针 `*i32` 标量内核（`empty_kernel` / `scalar_copy` / `scalar_add`）：
-
-```c
-#include <stddef.h>
-#include <stdint.h>
-#include "task_abi.h"
-
-/* 编译期锁死结构体大小与偏移：只要设备端和宿主 Python 打包器出现任何 1 字节偏差，
- * 编译立刻失败，绝不把错误留到硬件运行时。 */
-_Static_assert(sizeof(uintptr_t) == 4, "RV32 only");
-_Static_assert(sizeof(NcKernelArgs) == 68, "unexpected v2 frame size");
-_Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected v2 bindings");
-_Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected v2 done");
-
-/* 声明占位符号 coral_kernel；最终链接时由 ld.lld 的
- * `--defsym=coral_kernel=<实际函数名>` 把它绑定到 Triton 生成的两指针 kernel。 */
-extern void coral_kernel(int32_t *x, int32_t *y);
-
-void kernel_entry(const NcKernelArgs *args) {
-  /* 第二道防线：校验 ABI 版本号与帧长度。
-   * 如果校验失败直接 return，不执行 kernel 也不写 done=1，控制核据此发现异常。 */
-  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
-    return;
-
-  /* 从 ABI v2 帧中取出前两个 32 位设备地址，转为 C 指针后按 ILP32 ABI（a0, a1）传参。 */
-  coral_kernel((int32_t *)(uintptr_t)args->bindings[0],
-               (int32_t *)(uintptr_t)args->bindings[1]);
-
-  /* 内存屏障：保证 kernel 对输出缓冲区的写入在总线上先于下面的完成字对外部可见。 */
-  __asm__ volatile("fence rw,rw" ::: "memory");
-
-  /* 向共享 SRAM 完成槽写 1；volatile 防止编译器把这次访存优化掉。 */
-  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
-}
-```
-
-### C. 动态多类型入口生成器：`third_party/coral/backend/entry_codegen.py`
-
-用于自动承接 2.4 的多参数/多类型标量内核（如 `scalar_sum_positive(X, Y, N)`、`masked_offset_copy_f32`、`scalar_hypot_f32`），并预留了 `with_context` 开关供 3.0 直接启用：
+按 `mod.get_function_signature(fn)` 返回的真实形参列表，为每个 kernel 动态生成严格类型校验的 ABI v2 入口 `entry.c`，同时覆盖 2.1–2.3 的两指针内核与 2.4 的多参数/FP32/标量内核，并预留了 `with_context` 开关供 3.0 一步打开：
 
 > **实测关键细节**：Triton 的 `ASTSource` 签名写 `"*fp32"` / `"fp32"`，但 MLIR `mod.get_function_signature(fn)` 返回的是 **`"*f32"` / `"f32"`**！下面同时兼容两种拼写，避免运行时报 `unsupported argument kind`。
 
@@ -142,7 +112,7 @@ def emit_entry(
 ) -> str:
     """按 TTIR 真实形参顺序生成 ABI v2 C 包装入口。
 
-    - 2.5 节调用时传 with_context=False（与 2.4 标量函数签名一致）；
+    - 2.5 节调用时传 with_context=False（与 2.1–2.4 标量函数签名一致）；
     - 3.0 节接通 program_id 后传 with_context=True，在末尾追加 const NcKernelArgs *args。
     """
     if version != 2:
@@ -201,6 +171,8 @@ def emit_entry(
 #include <stdint.h>
 #include "task_abi.h"
 
+/* 编译期锁死 ABI 结构体大小与偏移：只要设备端和宿主 Python 打包器有 1 字节偏差，
+ * 编译立刻失败，绝不把错误留到硬件运行时。 */
 _Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
 _Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame size");
 _Static_assert(offsetof(NcKernelArgs, program_id) == 8, "unexpected program_id offset");
@@ -211,16 +183,32 @@ _Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected done offset");
 extern void {symbol}({params});
 
 void kernel_entry(const NcKernelArgs *args) {{
+  /* 运行期校验 ABI 版本与帧长；不合法时直接 return，不执行 kernel 也不写 done=1。 */
   if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
     return;
   {symbol}({", ".join(c_args)});
+  /* 内存屏障保证 kernel 写出的结果先于完成字对外部可见。 */
   __asm__ volatile("fence rw,rw" ::: "memory");
   *(volatile uint32_t *)(uintptr_t)args->done = 1u;
 }}
 """
 ```
 
-### D. 静态链接脚本：`third_party/coral/backend/runtime/link.ld`
+以 `scalar_add(X: *i32, Y: *i32)` 为例，`emit_entry("scalar_add", ["*i32", "*i32"])` 生成的 `entry.c` 非常直观：
+
+```c
+extern void scalar_add(int32_t *, int32_t *);
+
+void kernel_entry(const NcKernelArgs *args) {
+  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
+    return;
+  scalar_add((int32_t *)(uintptr_t)args->bindings[0], (int32_t *)(uintptr_t)args->bindings[1]);
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}
+```
+
+### C. 静态链接脚本：`third_party/coral/backend/runtime/link.ld`
 
 ```ld
 OUTPUT_ARCH(riscv)
@@ -265,27 +253,25 @@ SECTIONS {
   /* .bss 标记为 NOLOAD：不占 ELF 文件体积（p_filesz < p_memsz），
    * 加载器在装载 RW 段时把多出的 [p_filesz, p_memsz) 区间补零。 */
   .bss (NOLOAD) : {
-    *(.bss .bss.* .sbss .sbss.*) *(COMMON)
+    *(.bss .bss.* .sbss .sbss.* COMMON)
     . = ALIGN(4);
   } > DATA :data
 
-  /* 保留 RISC-V 属性段供 readelf/objdump 检查 ISA，不加载进设备内存（:NONE）。 */
-  .riscv.attributes 0 : { KEEP(*(.riscv.attributes)) } :NONE
-  /DISCARD/ : { *(.comment .note.* .eh_frame) }
+  /* 裸机不需要异常展开表、RISC-V 属性节和注释节，丢弃以减小 ELF 体积。 */
+  /DISCARD/ : { *(.eh_frame*) *(.riscv.attributes) *(.comment) }
 }
 ```
 
 ## 3. 完整合并版 `third_party/coral/backend/compiler.py`（代入你 1.3–2.3 的已有代码）
 
-下面完整代入了你仓库中已有的 `CoralOptions`、`supports_target`（含 `"coral-rv32"` / `"rv32imf_zve32x"`）、`parse_options`、`load_dialects`、`pack_metadata`、`make_ttir`、`make_llir`、`add_stages`，并在其上增量升级了 `hash()` 与 `make_elf()`。
-
-特别注意两点兼容性处理：
-1. **`_sdk_tool()` 按 `CORAL_LLVM_ROOT` → `LLVM_SYSPATH` → 仓库旁默认路径依次查找**：这样你之前写的 `unittest/L02/2-1.sh~2-3.sh`（使用 `LLVM_SYSPATH` 或默认相对路径）不需要改任何环境变量就能继续通过！
-2. **`metadata["coral_arg_kinds"]` 一步命名到位**：从 2.5 起就叫 `coral_arg_kinds`（与第 3/4 章完全一致），不再在 3.0 改名。
+下面这份文件**直接兼容你 1.3–2.3 已实现的 `CoralBackend`（保留 `CoralOptions`、`supports_target`、`add_stages` 等全部接口）**，并做了三项关键工程对齐：
+1. **SDK 路径兼容**：`_sdk_tool()` 按 `CORAL_LLVM_ROOT` → `LLVM_SYSPATH` → `../coralnpu-compiler/out/llvm-zvt/install` 顺序查找 `clang` / `ld.lld`，你 2.1–2.4 的旧测试脚本（没设 `CORAL_LLVM_ROOT`、只设了 `LLVM_SYSPATH` 或默认相对路径）不需要改任何环境变量就能继续通过！
+2. **统一 `entry_codegen.py` 单一路线**：`make_elf()` 不区分两指针或多参数，所有内核统一走 `emit_entry(name, kinds, version=2, with_context=False)`，无 `--defsym` 特殊分支。
+3. **`metadata["coral_arg_kinds"]` 一步命名到位**：从 2.5 起就叫 `coral_arg_kinds`（与第 3/4 章完全一致），不再在 3.0 改名。
 
 ```python
 ###-----------------------------------------------------------------------------
-## Triton 编译器核心（2.5 完整合并版：沿用 1.3–2.3 骨架 + 静态/动态 ABI v2 ELF 生成）
+## Triton 编译器核心（2.5 完整合并版：沿用 1.3–2.3 骨架 + 统一 ABI v2 ELF 生成）
 ###-----------------------------------------------------------------------------
 import hashlib
 import os
@@ -302,13 +288,13 @@ from triton.backends.compiler import BaseBackend, GPUTarget, Language
 
 from .entry_codegen import emit_entry
 
-# [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / 静态 entry.c / task_abi.h / link.ld。
+# [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
 _BACKEND_DIR = Path(__file__).resolve().parent
 _RUNTIME = _BACKEND_DIR / "runtime"
-_RUNTIME_FILES = ("start.S", "entry.c", "task_abi.h", "link.ld")
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld")
 
 # [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
-# RV32IMF + Zicsr（start.S 用到 csrs/fscsr）+ ILP32 软浮点 ABI。
+# RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。
 _CORAL_TARGET = "--target=riscv32-unknown-elf"
 _CORAL_FLAGS = ("-march=rv32imf_zicsr", "-mabi=ilp32", "-mno-relax")
 
@@ -451,16 +437,12 @@ class CoralBackend(BaseBackend):
   # [2.5 升级：替换第 1 章的占位 dummy_elf]
   @staticmethod
   def make_elf(src, metadata, options):
-    """阶段 3：将文本 LLVM IR 编译并与裸机启动/入口层链接为静态 RV32 ELF（返回 bytes）。"""
+    """阶段 3：将文本 LLVM IR 编译并与动态生成的裸机入口层链接为静态 RV32 ELF（返回 bytes）。"""
     name = metadata["name"]
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
       raise ValueError(f"invalid Coral kernel symbol: {name!r}")
 
     kinds = list(metadata.get("coral_arg_kinds", []))
-    # 2.1~2.3 的两指针 *i32 内核直接走手写静态 runtime/entry.c + --defsym；
-    # 2.4 的多参数/多类型标量内核（如 *f32 / i32 / i1）自动走 entry_codegen.py。
-    use_static_entry = (kinds == ["*i32", "*i32"])
-
     clang = str(_sdk_tool("clang"))
     linker = str(_sdk_tool("ld.lld"))
 
@@ -485,24 +467,19 @@ class CoralBackend(BaseBackend):
       # 2. 汇编裸机启动代码 start.S -> start.o。
       run(clang, *target, "-c", str(_RUNTIME / "start.S"), "-o", str(start_o))
 
-      # 3. 编译 ABI v2 C 入口层 -> entry.o。
-      if use_static_entry:
-        entry_src = _RUNTIME / "entry.c"
-        link_extra = (f"--defsym=coral_kernel={name}",)
-      else:
-        entry_src = work / "entry.c"
-        entry_src.write_text(
-            emit_entry(name, kinds, version=2, with_context=False),
-            encoding="utf-8",
-        )
-        link_extra = ()
-
+      # 3. 统一由 entry_codegen.py 按真实形参签名生成 ABI v2 C 入口 -> entry.o。
+      #    3.0 节只需把下面的 with_context=False 改成 with_context=True。
+      entry_src = work / "entry.c"
+      entry_src.write_text(
+          emit_entry(name, kinds, version=2, with_context=False),
+          encoding="utf-8",
+      )
       run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
           "-I", str(_RUNTIME), "-c", str(entry_src), "-o", str(entry_o))
 
       # 4. 静态链接三个目标文件；--no-undefined 保证零未解析符号。
       run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
-          *link_extra, "-T", str(_RUNTIME / "link.ld"),
+          "-T", str(_RUNTIME / "link.ld"),
           str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
 
       # Triton 规范要求最终二进制阶段返回 bytes。
@@ -515,7 +492,7 @@ class CoralBackend(BaseBackend):
     stages["elf"] = lambda src, metadata: self.make_elf(src, metadata, options)
 ```
 
-## 4. 验证生成的静态 RV32 ELF（同时覆盖静态 `entry.c` 与 2.4 多类型 `entry_codegen.py`）
+## 4. 验证生成的静态 RV32 ELF（覆盖两指针与多类型/控制流内核）
 
 把下面存为 `third_party/coral/unittest/L02/build_elf.py`：
 
@@ -531,13 +508,13 @@ from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
 
 
-# 用例 1：两指针 *i32 -> 走静态 runtime/entry.c + --defsym=coral_kernel=scalar_add
+# 用例 1：两指针 *i32 -> entry_codegen.py 自动生成 scalar_add(int32_t *, int32_t *) 入口
 @triton.jit
 def scalar_add(X, Y, DELTA: tl.constexpr):
     tl.store(Y, tl.load(X) + DELTA)
 
 
-# 用例 2：三参数多类型 -> 自动走 entry_codegen.py（with_context=False）
+# 用例 2：三参数多类型 + scf 循环/分支 -> entry_codegen.py 自动生成 scalar_sum_positive(..., uint32_t) 入口
 @triton.jit(do_not_specialize=("N",))
 def scalar_sum_positive(X, Y, N):
     acc = 0
@@ -558,7 +535,7 @@ add_compiled = triton.compile(
 )
 assert add_compiled.asm["elf"].startswith(b"\x7fELF"), "expected real ELF binary"
 (out_dir / "add7.elf").write_bytes(add_compiled.asm["elf"])
-print(f"PASS: wrote add7.elf via static entry.c ({len(add_compiled.asm['elf'])} bytes)")
+print(f"PASS: wrote add7.elf ({len(add_compiled.asm['elf'])} bytes)")
 
 sum_compiled = triton.compile(
     ASTSource(scalar_sum_positive, {"X": "*i32", "Y": "*i32", "N": "i32"}),
@@ -566,7 +543,7 @@ sum_compiled = triton.compile(
 )
 assert sum_compiled.asm["elf"].startswith(b"\x7fELF"), "expected real ELF binary"
 (out_dir / "sum_positive.elf").write_bytes(sum_compiled.asm["elf"])
-print(f"PASS: wrote sum_positive.elf via entry_codegen.py ({len(sum_compiled.asm['elf'])} bytes)")
+print(f"PASS: wrote sum_positive.elf ({len(sum_compiled.asm['elf'])} bytes)")
 ```
 
 运行验证并检查 ELF 结构与符号表：
@@ -581,7 +558,7 @@ bash third_party/coral/unittest/L02/2-4.sh
 
 # 1. 检查 ELF 头（ELF32 / RISC-V / EXEC / Entry=0x0）与 PT_LOAD 段地址权限
 "$sdk/bin/llvm-readelf" -h -l /tmp/coral-ch02/add7.elf
-# 2. 检查符号表（确认 _start 在 0x0，且 coral_kernel 与 scalar_add 指向同一地址）
+# 2. 检查符号表（确认 _start 在 0x0，kernel_entry 与 scalar_add 均在 .text，无未定义符号）
 "$sdk/bin/llvm-nm" -n /tmp/coral-ch02/add7.elf
 # 3. 反汇编核对启动指令、fence rw,rw 与 addi 7
 "$sdk/bin/llvm-objdump" -d /tmp/coral-ch02/add7.elf
@@ -591,7 +568,7 @@ bash third_party/coral/unittest/L02/2-4.sh
 
 - `llvm-readelf -h` 显示 `ELF32`、小端、`RISC-V`、`EXEC`，入口地址 `0x0`。
 - `llvm-readelf -l` 显示 `R E` 代码段位于 `[0x00000000, 0x00002000)`，无动态段。
-- `llvm-nm -n` 显示 `_start` 在 `00000000`，`coral_kernel` 与 `scalar_add` 地址完全相同，且 `llvm-nm -u` 为空（零未定义符号）。
+- `llvm-nm -n` 显示 `_start` 在 `00000000`，`kernel_entry` 与 `scalar_add`（或 `scalar_sum_positive`）均已静态链接进 `.text`，且 `llvm-nm -u` 为空（零未定义符号）。
 - `2-1.sh` ~ `2-4.sh` 全部无报错回归通过。
 
 下一节直接把生成的 LLVM IR / ELF 放到仿真器里跑通并核对真实内存读回：[2.6 单核标量执行验证闭环](06-single-core-execution.md)。

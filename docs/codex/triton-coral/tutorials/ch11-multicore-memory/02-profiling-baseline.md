@@ -38,4 +38,42 @@ python3 experiments/multicore/tools/ncoral.py op run gemm --rows 7
 
 [同一构建脚本](../../examples/ch11/check_firmware.py) 生成 `controller-1.elf` 与 `controller-2.elf`。两者共享 `tile-add.elf` 和同一份输入，以 `CORAL_LANES` 区分。宿主回调的 `overlap` 计数只验证资源允许重叠。设备对照时用同一仿真器和时钟，分别保存开始和结束周期及读回状态。实际重叠用两个设备执行区间的交集验证。
 
+## 6. 进阶优化：入口层内联与 IR 级包装（ThinLTO 与 CoralKernelEntryPass）
+
+在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 到第 8 章期间，我们一直采用 `backend/entry_codegen.py` 动态生成 C 入口 `entry.c`，原因是这期间 ABI 经历了 v2 → v3 → v4 以及 MemRef 描述符的连续演进，直接 `#include "task_abi.h"` 配合 `_Static_assert` 的改造成本最低、排错最快。
+
+当第 8 章单核 ABI 全部定型并建立起本节的 `mcycle` / `minstret` 与 `.text` 字节数基线后，如果遇到 **8 KiB ITCM 吃紧**（例如 Softmax / LayerNorm 差几十到一两百字节装不进 ITCM）或 **JIT 编译耗时敏感**，可以按两个台阶对入口包装层做进阶优化：
+
+### 台阶 1：零代码改动的 ThinLTO 过渡（立得内联收益）
+
+只需在 `backend/compiler.py` 的 `make_elf()` 中给 `kernel.ll` 和 `entry.c` 的编译命令同时加上 `-flto=thin`（并将 `ld.lld` 的 `--lto-O2` 打开）：
+
+```python
+# 仅在 make_elf() 编译 kernel.ll 与 entry.c 时启用 ThinLTO：
+run(clang, *target, _aot_opt(), "-flto=thin", "-c", str(llir), "-o", str(kernel_o))
+run(clang, *target, "-O2", "-flto=thin", "-ffreestanding", "-fno-stack-protector",
+    "-I", str(_RUNTIME), "-c", str(entry_src), "-o", str(entry_o))
+# ld.lld 会在链接期自动将 Triton kernel 内联进 kernel_entry，消掉一层 call/ret 栈帧。
+```
+
+- **收益**：无需重写 C++ Pass，继续保留 `task_abi.h` 编译期静态断言；链接期直接跨模块内联，减少栈帧压栈/出栈指令与寄存器搬运。
+- **适用场景**：已经满足性能目标，只希望压缩 ITCM 体积与函数调用开销。
+
+### 台阶 2：成熟编译器终极标准——IR 级 `CoralKernelEntryPass`（零 `entry.c`）
+
+如果希望同时**彻底去掉临时 `entry.c` 和第二次 `clang` 进程调用**（降低 JIT 编译延迟），可在 `make_llir()` 末尾（LLVM Dialect / LLVM IR 层）新增一个 `CoralKernelEntryPass`：
+
+1. **内部化原函数**：将原 Triton kernel（如 `@vector_add`）的 linkage 从 `External` 改为 `Internal`，并加上 `alwaysinline` 或交给 `opt -O2/-Os` 内联。
+2. **直接在 IR 生成 `@kernel_entry(ptr %args)`**：
+   - 校验 `%args->abi` 与 `%args->size`（按当前 ABI v2/v3/v4 常量偏移做 `getelementptr` + `load` + `icmp`）；
+   - 按形参顺序从 `bindings[]` / `scalars[]` 解包（Ch05 路线则直接在 IR 中拼装 MemRef 描述符）；
+   - `call` 内部 kernel；
+   - 发射 `fence seq_cst`（RV32 下对应 `fence rw, rw`）并向 `*(volatile uint32_t *)args->done` 写入 `1`。
+3. **验证与基线对照**：
+   - 用 `llvm-size` 对比优化前后的 `.text` 字节数（确认相对 8 KiB ITCM 的余量提升）；
+   - 用本节的 `mcycle` / `minstret` 计数器验证启动与返回指令数下降；
+   - 增加自动化测试把 `task_abi.h` 的 `offsetof` 校验与 C++ Pass 中的字节偏移常量锁定一致，防止 ABI 漂移。
+
+> **为什么不在第 2 章一开始就写 `CoralKernelEntryPass`？** 入口包装属于边界胶水而非核心算法：在 ABI 仍在演化时手写 IR 构造会放大维护成本；等到第 8 章 ABI 定型后，再在本节结合真实 `mcycle`/`minstret` 与 ITCM 数据做“先测量、后优化”才是标准的编译器工程节奏。
+
 下一节引入跨核双缓冲并证明搬运与计算重叠：[11.3 节：证明跨核搬运和计算有实际重叠](03-double-buffering-overlap.md)。

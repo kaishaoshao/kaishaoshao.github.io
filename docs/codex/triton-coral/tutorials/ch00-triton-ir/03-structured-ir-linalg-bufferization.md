@@ -1,6 +1,6 @@
 # 0.3 节：结构化编译：TTS、SCF、Tensor/Linalg 与 Bufferization
 
-> **适用章节**：第 5 章（二维结构化访存与循环）以及后续向量化/矩阵化的通用主线。
+> **适用章节**：第 5 章（结构化编译：TTS / triton-shared / Linalg / Bufferization）以及后续向量化/矩阵化的通用主线。
 
 在第 2–3 章中，标量和一维规则 Block 可以直接从 `tt` 降到 `scf`/`llvm`。但一旦遇到**二维跨步访存（`stride_x != N`）、列广播、静态转置、动态循环携带指针步进**，手写单算子 Pattern 就会组合爆炸。第 5 章引入了一套标准的 MLIR 结构化降级流水线：
 

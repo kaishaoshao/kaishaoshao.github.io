@@ -1,4 +1,4 @@
-# 8.2 节：完成单核语法与指令的累计验收
+# 8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配
 
 ## 1. 入口与出口
 
@@ -152,7 +152,7 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 
 | 固定硬件边界 | 编译器与运行时侧纯软件应对方式 |
 | --- | --- |
-| **ITCM 8 KiB** | `make_elf()` 对 `libcoral_math.a` 开启 `-ffunction-sections` + `ld.lld --gc-sections`，仅链接本次 kernel 实际调用的函数，并控制循环展开。 |
+| **ITCM 8 KiB** | `make_elf()` 对 `libcoral_math.a` 开启 `-ffunction-sections` + `ld.lld --gc-sections`，仅链接本次 kernel 实际调用的函数，并控制循环展开；若仍吃紧，可按 [11.2 节进阶优化](../ch11-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 开启 ThinLTO 或演进为 IR 级 `CoralKernelEntryPass`。 |
 | **DTCM 32 KiB** | 用 `clamp_block_size()` 缩小单块尺寸，大张量交由 [第 9 章 `coral_mem`](../ch09-single-core-memory/03-dma-ordering-visibility.md) 显式 DMA 切块进出 DTCM。 |
 | **无原生 FP16/超越指令** | 超越函数经 `ConvertMathToLibmPass` + `libdevice.py` 收口到 [8.1 节 `libcoral_math.a`](01-type-op-extension.md)；FP16 点积经 [7.2 节 `coral.tile_mma`](../ch07-matrix-zvt/02-tile-representation.md) 路由到 `HalfMatmul.c` 软件基线。 |
 | **9+ 指针形参算子** | `select_abi_version()` 自动切入 `NcKernelArgsV4` 变长参数表；锁式反向若目标不支持跨核原子则拆分为两阶段无锁规约。 |

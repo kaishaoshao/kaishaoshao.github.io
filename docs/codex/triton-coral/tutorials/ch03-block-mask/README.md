@@ -8,7 +8,7 @@
 
 - [3.0 节：在 core0 接通运行时参数与逻辑坐标](00-abi-v2-program-context.md) `[待工程落地]`：按形参顺序生成 v2 入口并追加隐藏 context 参数读取逻辑坐标。
 - [3.1 节：将规则 block、算术与选择降低成有界循环](01-vector-add-loop.md) `[待工程落地]`：将一维规则 block 运算与选择转换为 `scf.for` 循环。
-- [3.2 节：只访问有效 lane，并正确实现显式 other](02-mask-guard.md) `[待工程落地]`：用 `scf.if` 保护访存，确保屏蔽 lane 不触发越界读并正确返回 `other`。
+- [3.2 节：Block 按 Lane 掩码防越界与显式 other 语义](02-mask-guard.md) `[待工程落地]`：用 `scf.if` 保护访存，确保屏蔽 lane 不触发越界读并正确返回 `other`。
 - [3.3 节：让 core0 顺序执行一至三维逻辑 Grid](03-sequential-multi-program.md) `[待工程落地]`：在控制端循环更新 `program_id` 并顺序驱动一至三维逻辑 Grid。
 - [3.4 节：覆盖长度、布局别名和 BLOCK 的正负边界](04-block-boundary.md) `[待工程落地]`：回归空长度、尾块、精确原地别名与非法边界，完成 G2 分层验证。
 

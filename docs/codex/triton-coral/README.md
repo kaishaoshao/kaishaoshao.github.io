@@ -34,14 +34,14 @@
 - [2.1 节：空 Kernel 的 LLVM 降级 Pass 与流水线接入](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md) `[已验证]`
 - [2.2 节：标量访存：无掩码 i32 load/store 转换](tutorials/ch02-scalar-single-core/02-scalar-load-store.md) `[已验证]`
 - [2.3 节：标量算术：constexpr 常量与 i32 整数加法](tutorials/ch02-scalar-single-core/03-scalar-arithmetic.md) `[已验证]`
-- [2.4 节：扩展完整标量语法：多类型、指针偏移、Mask 与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[当前实施]`
+- [2.4 节：扩展完整标量语法：多类型、指针偏移、标量 Mask 与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[当前实施]`
 - [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[待工程落地]`
 - [2.6 节：单核标量执行验证闭环（RTL 仿真器 / QEMU）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[待工程落地]`
 
 ### [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](tutorials/ch03-block-mask/README.md)（阶段 S2）
 - [3.0 节：在 core0 接通运行时参数与逻辑坐标](tutorials/ch03-block-mask/00-abi-v2-program-context.md) `[待工程落地]`
 - [3.1 节：将规则 block、算术与选择降低成有界循环](tutorials/ch03-block-mask/01-vector-add-loop.md) `[待工程落地]`
-- [3.2 节：只访问有效 lane，并正确实现显式 other](tutorials/ch03-block-mask/02-mask-guard.md) `[待工程落地]`
+- [3.2 节：Block 按 Lane 掩码防越界与显式 other 语义](tutorials/ch03-block-mask/02-mask-guard.md) `[待工程落地]`
 - [3.3 节：让 core0 顺序执行一至三维逻辑 Grid](tutorials/ch03-block-mask/03-sequential-multi-program.md) `[待工程落地]`
 - [3.4 节：覆盖长度、布局别名和 BLOCK 的正负边界](tutorials/ch03-block-mask/04-block-boundary.md) `[待工程落地]`
 
@@ -51,13 +51,13 @@
 - [4.3 节：实现可复现的 JIT 特化和缓存](tutorials/ch04-jit-runtime/03-jit-cache.md) `[待工程落地]`
 - [4.4 节：用标准 JIT 验收单核基础能力](tutorials/ch04-jit-runtime/04-jit-acceptance.md) `[待工程落地]`
 
-### [第 5 章：二维结构化访存与循环（TTS / Linalg）](tutorials/ch05-structured-tts/README.md)（阶段 S4）
+### [第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）](tutorials/ch05-structured-tts/README.md)（阶段 S4）
 - [5.1 节：移植 Triton Ascend 的最小 tts 子集](tutorials/ch05-structured-tts/01-tts-subset.md) `[待工程落地]`
 - [5.2 节：分析二维指针的基址、偏移、步长和有效范围](tutorials/ch05-structured-tts/02-stride-layout.md) `[待工程落地]`
 - [5.3 节：让循环状态与运行时分支保持源语义](tutorials/ch05-structured-tts/03-loop-dynamic-branch.md) `[待工程落地]`
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](tutorials/ch05-structured-tts/04-linalg-tensor.md) `[待工程落地]`
 - [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](tutorials/ch05-structured-tts/05-bufferization-llvm.md) `[待工程落地]`
-- [5.6 节：把早期 kernel 收敛到结构化主线](tutorials/ch05-structured-tts/06-converge-structured.md) `[待工程落地]`
+- [5.6 节：收敛到结构化主线（triton-shared + TTS 完整降级路线）](tutorials/ch05-structured-tts/06-converge-structured.md) `[待工程落地]`
 
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) `[待工程落地]`
@@ -71,8 +71,8 @@
 - [7.4 节：验收 core0 矩阵、尾块与指令状态](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) `[待工程落地]`
 
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/README.md)（阶段 S9）
-- [8.1 节：逐项补齐单核类型和算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待工程落地]`
-- [8.2 节：完成单核语法与指令的累计验收](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待工程落地]`
+- [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待工程落地]`
+- [8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待工程落地]`
 - [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](tutorials/ch08-single-core-coverage/03-official-fp32-vector-add.md) `[待工程落地]`
 - [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md) `[待工程落地]`
 - [8.5 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md) `[待工程落地]`

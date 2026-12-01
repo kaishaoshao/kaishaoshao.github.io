@@ -61,4 +61,4 @@ triton="$workspace/triton-coral"
 
 `--triton` 同时编译检查两个原生 C++ pattern。脚本用 [matmul-link.mlir](../../examples/ch07/matmul-link.mlir) 通过标准 Func-to-LLVM 生成真实 RV32 调用，链接 C wrapper 和 Zvt 微内核，预期输出 `PASS RV32 index32 MemRef calls linked to INT8 Zvt and FP16 software leaves`。原始 `tl.dot` 的 TTIR、宿主数值和 Zvt ELF 的编码也分别检查。把 pattern 注册进后端后，正式测试仍须从实际 `tl.dot` 一次编译得到该调用，再上设备验证。
 
-完成单核矩阵验收后，进入第 8 章补齐单核类型与算子覆盖：[8.1 节：逐项补齐单核类型和算子](../ch08-single-core-coverage/01-type-op-extension.md)。
+完成单核矩阵验收后，进入第 8 章补齐单核类型与算子覆盖：[8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](../ch08-single-core-coverage/01-type-op-extension.md)。

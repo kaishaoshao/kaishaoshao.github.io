@@ -8,7 +8,7 @@
 
 | 改动位置 | 相对 2.4/2.5 的增量变动 |
 | --- | --- |
-| `third_party/coral/backend/compiler.py` | `make_elf()` 统一调用 2.5 已写好的 `emit_entry(name, kinds, version=2, with_context=True)`，不再走 2.5 的静态两指针分支（因为现在每个公开 kernel 末尾都会多一个隐藏 context 指针）。 |
+| `third_party/coral/backend/compiler.py` | 把 2.5 `make_elf()` 中 `emit_entry(..., with_context=False)` 的这一行改为 `with_context=True`（把 ABI 帧指针作为隐藏末参传入 kernel）。 |
 | `third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 在 2.4 完整版上新增 `#include "mlir/Interfaces/FunctionInterfaces.h"`、`appendAbiContextArgument()` 与 `ContextFieldLowering`，接通 `tt.get_program_id`（偏移 word 2）与 `tt.get_num_programs`（偏移 word 5）。 |
 
 > **对第 2 章 LLVM IR 签名的预期影响（重要）**：
@@ -18,26 +18,19 @@
 
 ## 2. 在 `backend/compiler.py` 打开 `with_context=True`
 
-因为 2.5 已经写好了 `backend/entry_codegen.py` 并在 `make_ttir()` 记录了 `metadata["coral_arg_kinds"]`，本节在 `backend/compiler.py` 中只需要改 `make_elf()` 的第 3、4 步（约 10 行）：
+因为 2.5 已经统一走 `backend/entry_codegen.py` 并在 `make_ttir()` 记录了 `metadata["coral_arg_kinds"]`，本节在 `backend/compiler.py` 中只需要改 **`make_elf()` 里的 1 行**：
 
 ```python
-      # [3.0 升级] 统一改由 entry_codegen.py 生成带末尾 `const NcKernelArgs *args` 的入口，
-      # 与 C++ Pass 中 appendAbiContextArgument() 追加的隐藏 context 参数严格对齐。
+      # [3.0 升级] 将 2.5 的 with_context=False 切换为 True，
+      # 把 `const NcKernelArgs *args` 作为隐藏末参传给 kernel，与 appendAbiContextArgument() 严格对齐。
       entry_src = work / "entry.c"
       entry_src.write_text(
           emit_entry(name, kinds, version=2, with_context=True),
           encoding="utf-8",
       )
-      run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
-          "-I", str(_RUNTIME), "-c", str(entry_src), "-o", str(entry_o))
-
-      # 入口源码已经直接调用目标函数名 {name}，不再需要 --defsym=coral_kernel=...。
-      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
-          "-T", str(_RUNTIME / "link.ld"),
-          str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
 ```
 
-> 顺便可在 `_RUNTIME_FILES` 中保留或去掉静态 `entry.c`（保留也无害，仍可用于对照阅读）。`entry_codegen.py` 本身无需修改——2.5 已经同时兼容 MLIR `get_function_signature()` 返回的 `'*f32'` / `'f32'` 与 Triton 拼写 `'*fp32'` / `'fp32'`，并预留了 `with_context=True`。
+> `entry_codegen.py` 与链接命令均无需修改——2.5 已经同时兼容 MLIR `get_function_signature()` 返回的 `'*f32'` / `'f32'` 与 Triton 拼写 `'*fp32'` / `'fp32'`，并预留了 `with_context=True`。
 
 ## 3. 完整合并版 `TritonCoralToLLVM.cpp`（2.1–2.4 + 3.0，已通过 LLVM 24 编译验证）
 

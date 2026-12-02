@@ -41,7 +41,7 @@ clang++ --offload-arch=vortex vecadd.hip -o vecadd
 ### [第 0 章 HIP、Vortex 目标机与 LLVM 23 开发背景](chapters/00-hardware-and-boot/README.md)（L00）
 
 - [L00.1 HIP 编程模型、Vortex 支持路线与八级能力阶梯](chapters/00-hardware-and-boot/01-architecture-and-ladder.md)
-- [L00.2 Vortex 执行模型、CUSTOM0/1 编码与硬件 IPDOM 栈](chapters/00-hardware-and-boot/02-isa-csr-and-ipdom.md)
+- [L00.2 Vortex 微架构全景、ISA/CSR 编码与对编译器的八大深层影响](chapters/00-hardware-and-boot/02-isa-csr-and-ipdom.md)
 - [L00.3 引导链源码解剖：vx_start.S、每线程栈与 .vxbin 格式](chapters/00-hardware-and-boot/03-boot-chain-and-vxbin.md)
 - [L00.4 后面开发必备的 LLVM 23 后端背景](chapters/00-hardware-and-boot/04-llvm-backend-primer.md)
 

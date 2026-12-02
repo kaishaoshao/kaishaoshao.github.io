@@ -7,7 +7,7 @@
 | 板块 | 回答的核心问题 | 对应小节 |
 |---|---|---|
 | HIP 与 Vortex 支持全景 | HIP 单源异构程序怎么跑？Vortex 原有 chipStar 路径与本书原生 LLVM RISCV 路径有何区别？怎样才算“做完了”？ | [L00.1](01-architecture-and-ladder.md) |
-| Vortex 硬件微架构 | 4-lane warp 怎么执行标量指令？CUSTOM0/1 全指令位段与 `wctl_unit.cpp` 硬件 IPDOM 栈怎么运作？ | [L00.2](02-isa-csr-and-ipdom.md) |
+| Vortex 硬件微架构与编译器影响 | Cluster/Socket/Core 6 级按序 SIMT 流水线、CUSTOM0 编码、`wctl_unit.cpp` IPDOM 栈，以及架构对 LLVM 后端影响最深的 8 个维度 | [L00.2](02-isa-csr-and-ipdom.md) |
 | Vortex 引导与二进制 | `vx_start.S` 如何切每线程栈与 20B 重入窗口？`link64.ld` 与 `.vxbin`/`VXSYMTAB` 逐字节格式是什么？ | [L00.3](03-boot-chain-and-vxbin.md) |
 | LLVM 23 后端开发背景 | Clang/IR/SelectionDAG/MIR/MC 整条流水线如何衔接？TableGen `.td`、LLVM Pass 开发与 `lit/FileCheck` 怎么上手？ | [L00.4](04-llvm-backend-primer.md) |
 
@@ -26,7 +26,7 @@
 ## 本章目录
 
 - [L00.1 HIP 编程模型、Vortex 支持路线与八级能力阶梯](01-architecture-and-ladder.md)
-- [L00.2 Vortex 执行模型、CUSTOM0/1 编码与硬件 IPDOM 栈](02-isa-csr-and-ipdom.md)
+- [L00.2 Vortex 微架构全景、ISA/CSR 编码与对编译器的八大深层影响](02-isa-csr-and-ipdom.md)
 - [L00.3 引导链源码解剖：vx_start.S、每线程栈与 .vxbin 格式](03-boot-chain-and-vxbin.md)
 - [L00.4 后面开发必备的 LLVM 23 后端背景](04-llvm-backend-primer.md)
 

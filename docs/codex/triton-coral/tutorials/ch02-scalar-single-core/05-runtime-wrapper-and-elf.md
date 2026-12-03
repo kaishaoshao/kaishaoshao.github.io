@@ -554,7 +554,7 @@ sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L02/build_elf.py
 
 # 确认 2.1~2.4 全部旧脚本在接入真实 make_elf() 后依然全部通过！
-bash third_party/coral/unittest/L02/2-4.sh
+bash third_party/coral/unittest/L02/2.4.sh
 
 # 1. 检查 ELF 头（ELF32 / RISC-V / EXEC / Entry=0x0）与 PT_LOAD 段地址权限
 "$sdk/bin/llvm-readelf" -h -l /tmp/coral-ch02/add7.elf
@@ -569,6 +569,6 @@ bash third_party/coral/unittest/L02/2-4.sh
 - `llvm-readelf -h` 显示 `ELF32`、小端、`RISC-V`、`EXEC`，入口地址 `0x0`。
 - `llvm-readelf -l` 显示 `R E` 代码段位于 `[0x00000000, 0x00002000)`，无动态段。
 - `llvm-nm -n` 显示 `_start` 在 `00000000`，`kernel_entry` 与 `scalar_add`（或 `scalar_sum_positive`）均已静态链接进 `.text`，且 `llvm-nm -u` 为空（零未定义符号）。
-- `2-1.sh` ~ `2-4.sh` 全部无报错回归通过。
+- `2-1.sh` ~ `2.4.sh` 全部无报错回归通过。
 
 下一节直接把生成的 LLVM IR / ELF 放到仿真器里跑通并核对真实内存读回：[2.6 单核标量执行验证闭环](06-single-core-execution.md)。

@@ -12,8 +12,8 @@
 | --- | --- | --- | --- |
 | `scalar_copy` | 2.2 | 无掩码 `i32` 读写 | 输入 `-37` → 输出 `-37` |
 | `scalar_add(DELTA=7)` | 2.3 | `constexpr` 特化与 32 位回绕 | `11 + 7 = 18`；`2147483645 + 7 = -2147483644` |
-| `masked_offset_copy_f32` | 2.4 | `tt.addptr` + `mask/other` 防越界 | `cond=0` 传空指针绝不崩溃；`cond=1` 写回目标元素 |
-| `scalar_sum_positive` | 2.4 | 动态 `scf.for` + `scf.if` + `ub.poison` | 输入 `[-3, 4, -1, 9, 5]` → 输出 `18` |
+| `mask_offset_copy_f32` | 2.4 | `tt.addptr` + `mask/other` 防越界 | `cond=0` 传空指针绝不崩溃；`cond=1` 写回目标元素 |
+| `scalar_sum_positive` | 2.4 | 动态 `scf.for` + `scf.if` | 输入 `[-3, 4, -1, 9, 5]` → 输出 `18` |
 | `scalar_hypot_f32` | 2.4 | RV32F 浮点运算与 `fsqrt.s` | 输入 `3.0, 4.0` → 输出 `5.0` |
 
 ## 2. 路径 A：用独立单核 RTL 仿真器 `coral-rtl-sim` 直跑 ELF
@@ -105,7 +105,7 @@ _start:
 
 extern void scalar_copy(int32_t *x, int32_t *y);
 extern void scalar_add(int32_t *x, int32_t *y);
-extern void masked_offset_copy_f32(float *x, float *y, int32_t idx, uint32_t cond);
+extern void mask_offset_copy_f32(float *x, float *y, int32_t idx, uint32_t cond);
 extern void scalar_sum_positive(int32_t *x, int32_t *y, int32_t n);
 extern void scalar_hypot_f32(float *x, float *y, float *out);
 
@@ -127,8 +127,8 @@ int main(void) {
   /* 3. mask=0 时传空指针绝不触发段错误，且目标保持原值；mask=1 时正常拷贝 */
   float f_in[3] = {1.5f, 2.5f, 3.5f};
   float f_out[3] = {-1.0f, -1.0f, -1.0f};
-  masked_offset_copy_f32((float *)0, (float *)0, 100, 0); /* 若误读 NULL 会立刻 SIGSEGV */
-  masked_offset_copy_f32(f_in, f_out, 2, 1);
+  mask_offset_copy_f32((float *)0, (float *)0, 100, 0); /* 若误读 NULL 会立刻 SIGSEGV */
+  mask_offset_copy_f32(f_in, f_out, 2, 1);
   if (f_out[2] != 3.5f || f_out[0] != -1.0f) return 4;
 
   /* 4. 动态 for 循环 + if 条件分支 */
@@ -152,7 +152,7 @@ workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
 sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
 
 for opt in O2 O0; do
-  "$sdk/bin/clang"     --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 -mno-relax     -"$opt" -ffreestanding -nostdlib     --ld-path="$sdk/bin/ld.lld" -Wl,-static,-e,_start     /tmp/coral-ch02/qemu_start.S /tmp/coral-ch02/qemu_main.c     /tmp/coral-ch02/scalar_copy.ll     /tmp/coral-ch02/scalar_add7.ll     /tmp/coral-ch02/masked_offset_copy_f32.ll     /tmp/coral-ch02/scalar_sum_positive.ll     /tmp/coral-ch02/scalar_hypot_f32.ll     -o "/tmp/coral-ch02/scalar-qemu-$opt.elf"
+  "$sdk/bin/clang"     --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 -mno-relax     -"$opt" -ffreestanding -nostdlib     --ld-path="$sdk/bin/ld.lld" -Wl,-static,-e,_start     /tmp/coral-ch02/qemu_start.S /tmp/coral-ch02/qemu_main.c     /tmp/coral-ch02/scalar_copy.ll     /tmp/coral-ch02/scalar_add7.ll     /tmp/coral-ch02/mask_offset_copy_f32.ll     /tmp/coral-ch02/scalar_sum_positive.ll     /tmp/coral-ch02/scalar_hypot_f32.ll     -o "/tmp/coral-ch02/scalar-qemu-$opt.elf"
 
   qemu-riscv32 "/tmp/coral-ch02/scalar-qemu-$opt.elf"
   echo "PASS: scalar full regression ($opt)"

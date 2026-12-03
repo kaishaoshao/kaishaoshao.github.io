@@ -326,4 +326,4 @@ bash third_party/coral/unittest/L02/2-3.sh
 2. **LLIR**：`define void @scalar_add(ptr %0, ptr %1)` 中出现 `add i32 %..., 7`（**无 `nsw`/`nuw`**）。
 3. **RV32 汇编与反汇编**：看到 `lw` → `addi a0, a0, 7` → `sw` → `jalr zero, 0x0(ra)`；若把 `DELTA` 临时改成 `-5`，应看到 `addi a0, a0, -5`。
 
-完成 2.3 后，下一节以这份 2.3 代码为直接基线做增量扩展，覆盖全部标量类型、指针偏移、带 `mask/other` 访存与 `scf` 控制流：[2.4 节：扩展完整标量语法：多类型、指针偏移、标量 Mask 与 SCF 控制流](04-full-scalar-and-scf.md)。
+完成 2.3 后，下一节以这份 2.3 代码为直接基线做增量扩展，扩展标量类型和指针偏移，并接通带掩码的访存与 `scf` 控制流：[2.4 节：多类型标量访存、掩码与 SCF 控制流](04-full-scalar-and-scf.md)。

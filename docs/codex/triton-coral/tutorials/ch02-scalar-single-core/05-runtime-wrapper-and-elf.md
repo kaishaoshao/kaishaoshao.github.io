@@ -78,9 +78,29 @@ _start:
 
 ### B. 动态多类型入口生成器：`third_party/coral/backend/entry_codegen.py`
 
-按 `mod.get_function_signature(fn)` 返回的真实形参列表，为每个 kernel 动态生成严格类型校验的 ABI v2 入口 `entry.c`，同时覆盖 2.1–2.3 的两指针内核与 2.4 的多参数/FP32/标量内核，并预留了 `with_context` 开关供 3.0 一步打开：
+`emit_entry()` 在宿主编译时运行，返回一段 C 源码。后面的 `make_elf()` 把源码保存为 `entry.c`，用 Clang 编译后与 Triton kernel 链接。Coral 启动时，`_start` 把 ABI 参数帧地址传给 `kernel_entry()`，入口从帧里取参数并调用 kernel。
 
-> **实测关键细节**：Triton 的 `ASTSource` 签名写 `"*fp32"` / `"fp32"`，但 MLIR `mod.get_function_signature(fn)` 返回的是 **`"*f32"` / `"f32"`**！下面同时兼容两种拼写，避免运行时报 `unsupported argument kind`。
+先看两个指针的例子。`emit_entry("scalar_add", ["*i32", "*i32"])` 会生成下面的主体，完整输出的开头另有头文件及布局检查。
+
+```c
+extern void scalar_add(int32_t *, int32_t *);
+
+void kernel_entry(const NcKernelArgs *args) {
+  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
+    return;
+
+  int32_t *x = (int32_t *)(uintptr_t)args->bindings[0];
+  int32_t *y = (int32_t *)(uintptr_t)args->bindings[1];
+  scalar_add(x, y);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}
+```
+
+`bindings[0]`、`bindings[1]` 保存的是两个设备地址。指针转换把地址交给 kernel，读写数据由 kernel 执行。`done` 也保存设备地址。最后一行把 1 写到那个地址，`fence` 将 kernel 的访存与完成标记的发布排序。
+
+读完整生成器时，先看循环如何得到两张列表。`parameter_types` 生成 C 声明，`arguments` 生成实际调用。TTIR 中 `*f32` 和 Triton 源签名中的 `*fp32` 映射到同一个 C 类型。
 
 ```python
 import re
@@ -120,8 +140,8 @@ def emit_entry(
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
         raise ValueError(f"invalid Coral kernel symbol: {symbol!r}")
 
-    c_types = []
-    c_args = []
+    parameter_types = []
+    arguments = []
     binding_idx = 0
     scalar_idx = 0
     needs_f32_helper = False
@@ -132,14 +152,14 @@ def emit_entry(
             if binding_idx >= V2_MAX_BINDINGS:
                 raise ValueError("NC_ABI_CAPACITY: v2 allows at most 3 pointer bindings")
             ctype = _PTR_C_TYPES[kind]
-            c_types.append(ctype)
-            c_args.append(f"({ctype})(uintptr_t)args->bindings[{binding_idx}]")
+            parameter_types.append(ctype)
+            arguments.append(f"({ctype})(uintptr_t)args->bindings[{binding_idx}]")
             binding_idx += 1
         elif kind in _INT_SCALARS:
             if scalar_idx >= V2_MAX_SCALARS:
                 raise ValueError("NC_ABI_CAPACITY: v2 allows at most 4 scalar slots")
-            c_types.append("uint32_t")
-            c_args.append(f"args->scalars[{scalar_idx}]")
+            parameter_types.append("uint32_t")
+            arguments.append(f"args->scalars[{scalar_idx}]")
             scalar_idx += 1
         elif kind in _F32_SCALARS:
             if scalar_idx >= V2_MAX_SCALARS:
@@ -147,18 +167,19 @@ def emit_entry(
             # ILP32 软浮点 ABI 下 float 与 uint32_t 按相同 32 位位模式传递，
             # 用 __builtin_memcpy 做类型安全位还原，避免严格别名 UB。
             needs_f32_helper = True
-            c_types.append("float")
-            c_args.append(f"coral_bits_to_f32(args->scalars[{scalar_idx}])")
+            parameter_types.append("float")
+            arguments.append(f"coral_bits_to_f32(args->scalars[{scalar_idx}])")
             scalar_idx += 1
         else:
             raise ValueError(f"unsupported v2 runtime argument kind: {kind!r}")
 
     # 3.0 节打开 with_context=True 后，把整个 ABI 帧指针作为最后一个隐藏参数传给 kernel。
     if with_context:
-        c_types.append("const NcKernelArgs *")
-        c_args.append("args")
+        parameter_types.append("const NcKernelArgs *")
+        arguments.append("args")
 
-    params = ", ".join(c_types) if c_types else "void"
+    parameter_list = ", ".join(parameter_types) or "void"
+    argument_list = ", ".join(arguments)
     helper = (
         "\nstatic inline float coral_bits_to_f32(uint32_t bits) {\n"
         "  float out;\n"
@@ -171,22 +192,22 @@ def emit_entry(
 #include <stdint.h>
 #include "task_abi.h"
 
-/* 编译期锁死 ABI 结构体大小与偏移：只要设备端和宿主 Python 打包器有 1 字节偏差，
- * 编译立刻失败，绝不把错误留到硬件运行时。 */
+/* 编译时对照 ABI v2，检查当前 C 结构体的大小和字段偏移。 */
 _Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
 _Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame size");
 _Static_assert(offsetof(NcKernelArgs, program_id) == 8, "unexpected program_id offset");
 _Static_assert(offsetof(NcKernelArgs, grid) == 20, "unexpected grid offset");
 _Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected bindings offset");
+_Static_assert(offsetof(NcKernelArgs, scalars) == 48, "unexpected scalars offset");
 _Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected done offset");
 {helper}
-extern void {symbol}({params});
+extern void {symbol}({parameter_list});
 
 void kernel_entry(const NcKernelArgs *args) {{
   /* 运行期校验 ABI 版本与帧长；不合法时直接 return，不执行 kernel 也不写 done=1。 */
   if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
     return;
-  {symbol}({", ".join(c_args)});
+  {symbol}({argument_list});
   /* 内存屏障保证 kernel 写出的结果先于完成字对外部可见。 */
   __asm__ volatile("fence rw,rw" ::: "memory");
   *(volatile uint32_t *)(uintptr_t)args->done = 1u;
@@ -194,19 +215,18 @@ void kernel_entry(const NcKernelArgs *args) {{
 """
 ```
 
-以 `scalar_add(X: *i32, Y: *i32)` 为例，`emit_entry("scalar_add", ["*i32", "*i32"])` 生成的 `entry.c` 非常直观：
+混合参数时，两套槽位各自计数，C 调用仍按原始顺序组装。以 `mix(X, scale, Y, N)` 的 TTIR 签名 `["*f32", "f32", "*f32", "i32"]` 为例：
 
-```c
-extern void scalar_add(int32_t *, int32_t *);
+| 形参 | 从哪里取值 | 转成什么 |
+| --- | --- | --- |
+| `X` | `bindings[0]` | `float *` |
+| `scale` | `scalars[0]` | 用位还原得到 `float` |
+| `Y` | `bindings[1]` | `float *` |
+| `N` | `scalars[1]` | 传递 32 位槽值 |
 
-void kernel_entry(const NcKernelArgs *args) {
-  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
-    return;
-  scalar_add((int32_t *)(uintptr_t)args->bindings[0], (int32_t *)(uintptr_t)args->bindings[1]);
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
-}
-```
+`scalars[0]` 若是 `0x3f800000`，`coral_bits_to_f32()` 按 FP32 位模式读出 `1.0f`。`(float)bits` 会进行整数到浮点的数值转换。第 3.0 节的 `with_context=True` 再把 `args` 追加到调用末尾，让 kernel 能读同一个帧中的 Grid 坐标。
+
+最后这段 `return f"""..."""` 是 Python 的 C 源码模板。`{symbol}`、`{parameter_list}` 和 `{argument_list}` 会被替换。模板里的 `{{`、`}}` 各输出一个 C 花括号。`_Static_assert` 只检查 C 头文件是否符合固定偏移。宿主 Python 序列化的实际字节在 [1.2 ABI 测试](../ch01-skeleton/02-abi-contract.md#4-测试与验证代码) 另行核对。
 
 ### C. 静态链接脚本：`third_party/coral/backend/runtime/link.ld`
 

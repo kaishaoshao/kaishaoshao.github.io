@@ -1,0 +1,31 @@
+#include <stddef.h>
+#include <stdint.h>
+#include "task_abi.h"
+
+_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
+_Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame size");
+_Static_assert(offsetof(NcKernelArgs, program_id) == 8, "unexpected program_id offset");
+_Static_assert(offsetof(NcKernelArgs, grid) == 20, "unexpected grid offset");
+_Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected bindings offset");
+_Static_assert(offsetof(NcKernelArgs, scalars) == 48, "unexpected scalars offset");
+_Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected done offset");
+
+#if $needs_f32_helper
+static inline float coral_bits_to_f32(uint32_t bits) {
+  float value;
+  __builtin_memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+#endif
+
+extern void $symbol($parameter_list);
+
+void kernel_entry(const NcKernelArgs *args) {
+  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
+    return;
+
+  $symbol($argument_list);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}

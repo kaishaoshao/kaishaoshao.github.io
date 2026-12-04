@@ -6,7 +6,7 @@
 
 ## 2. 补齐编译器输入文件
 
-先通过 3.1 的 `vector_add` AOT 测试。第 4 章继续使用同一 C++ lowering。保留 2.5 已确认的 `runtime/start.S`、`runtime/link.ld`，使用 4.2 的 `task_abi.h`、`entry_codegen.py` 和参数编解码文件。
+先通过 3.1 的 `vector_add` AOT 测试。第 4 章继续使用同一 C++ lowering。保留 2.5 已确认的 `runtime/start.S`、`runtime/link.ld`，使用 4.2 的 `task_abi.h`、`entry.c.in`、`entry_codegen.py` 和参数编解码文件。
 
 在 `third_party/coral/backend/runtime/` 新建以下三个文件。仅在 `qemu=True` 时链接配套 ELF，Coral ELF 本身仍使用 2.5 的入口与布局。
 
@@ -113,7 +113,8 @@ from .runtime_abi import select_abi
 # [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
 _BACKEND_DIR = Path(__file__).resolve().parent
 _RUNTIME = _BACKEND_DIR / "runtime"
-_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "linux_start.S", "linux_harness.c", "linux_link.ld")
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in",
+                  "linux_start.S", "linux_harness.c", "linux_link.ld")
 
 # [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
 # RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。

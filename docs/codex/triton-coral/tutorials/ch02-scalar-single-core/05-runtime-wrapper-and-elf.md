@@ -102,8 +102,52 @@ void kernel_entry(const NcKernelArgs *args) {
 
 读完整生成器时，先看循环如何得到两张列表。`parameter_types` 生成 C 声明，`arguments` 生成实际调用。TTIR 中 `*f32` 和 Triton 源签名中的 `*fp32` 映射到同一个 C 类型。
 
+#### B.1 保存 C 模板 `third_party/coral/backend/runtime/entry.c.in`
+
+模板保留普通 C 的花括号。前缀为 `$` 的四个名字由 Python 填入。需要 FP32 位还原时，`$needs_f32_helper` 为 1，Clang 会编译这个辅助函数。 [C 模板源码](../../examples/ch02/entry.c.in)
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+#include "task_abi.h"
+
+_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
+_Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame size");
+_Static_assert(offsetof(NcKernelArgs, program_id) == 8, "unexpected program_id offset");
+_Static_assert(offsetof(NcKernelArgs, grid) == 20, "unexpected grid offset");
+_Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected bindings offset");
+_Static_assert(offsetof(NcKernelArgs, scalars) == 48, "unexpected scalars offset");
+_Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected done offset");
+
+#if $needs_f32_helper
+static inline float coral_bits_to_f32(uint32_t bits) {
+  float value;
+  __builtin_memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+#endif
+
+extern void $symbol($parameter_list);
+
+void kernel_entry(const NcKernelArgs *args) {
+  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
+    return;
+
+  $symbol($argument_list);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}
+```
+
+#### B.2 保存参数绑定器 `third_party/coral/backend/entry_codegen.py`
+
 ```python
+from pathlib import Path
 import re
+from string import Template
+
+_ENTRY_TEMPLATE = Path(__file__).with_name("runtime") / "entry.c.in"
 
 # ABI v2 容量上限：最多 3 个 32 位设备指针槽（bindings[0..2]）和 4 个 32 位标量槽（scalars[0..3]）。
 V2_MAX_BINDINGS = 3
@@ -178,41 +222,13 @@ def emit_entry(
         parameter_types.append("const NcKernelArgs *")
         arguments.append("args")
 
-    parameter_list = ", ".join(parameter_types) or "void"
-    argument_list = ", ".join(arguments)
-    helper = (
-        "\nstatic inline float coral_bits_to_f32(uint32_t bits) {\n"
-        "  float out;\n"
-        "  __builtin_memcpy(&out, &bits, sizeof(out));\n"
-        "  return out;\n"
-        "}\n"
-        if needs_f32_helper else ""
+    template = Template(_ENTRY_TEMPLATE.read_text(encoding="utf-8"))
+    return template.substitute(
+        symbol=symbol,
+        parameter_list=", ".join(parameter_types) or "void",
+        argument_list=", ".join(arguments),
+        needs_f32_helper=int(needs_f32_helper),
     )
-    return f"""#include <stddef.h>
-#include <stdint.h>
-#include "task_abi.h"
-
-/* 编译时对照 ABI v2，检查当前 C 结构体的大小和字段偏移。 */
-_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
-_Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame size");
-_Static_assert(offsetof(NcKernelArgs, program_id) == 8, "unexpected program_id offset");
-_Static_assert(offsetof(NcKernelArgs, grid) == 20, "unexpected grid offset");
-_Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected bindings offset");
-_Static_assert(offsetof(NcKernelArgs, scalars) == 48, "unexpected scalars offset");
-_Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected done offset");
-{helper}
-extern void {symbol}({parameter_list});
-
-void kernel_entry(const NcKernelArgs *args) {{
-  /* 运行期校验 ABI 版本与帧长；不合法时直接 return，不执行 kernel 也不写 done=1。 */
-  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args))
-    return;
-  {symbol}({argument_list});
-  /* 内存屏障保证 kernel 写出的结果先于完成字对外部可见。 */
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
-}}
-"""
 ```
 
 混合参数时，两套槽位各自计数，C 调用仍按原始顺序组装。以 `mix(X, scale, Y, N)` 的 TTIR 签名 `["*f32", "f32", "*f32", "i32"]` 为例：
@@ -226,7 +242,7 @@ void kernel_entry(const NcKernelArgs *args) {{
 
 `scalars[0]` 若是 `0x3f800000`，`coral_bits_to_f32()` 按 FP32 位模式读出 `1.0f`。`(float)bits` 会进行整数到浮点的数值转换。第 3.0 节的 `with_context=True` 再把 `args` 追加到调用末尾，让 kernel 能读同一个帧中的 Grid 坐标。
 
-最后这段 `return f"""..."""` 是 Python 的 C 源码模板。`{symbol}`、`{parameter_list}` 和 `{argument_list}` 会被替换。模板里的 `{{`、`}}` 各输出一个 C 花括号。`_Static_assert` 只检查 C 头文件是否符合固定偏移。宿主 Python 序列化的实际字节在 [1.2 ABI 测试](../ch01-skeleton/02-abi-contract.md#4-测试与验证代码) 另行核对。
+Python 用 `Template.substitute()` 填入模板的四个位置，生成的 `entry.c` 与手写 C 采用同样的排版。`_Static_assert` 对照 ABI v2 的固定偏移检查 C 头文件。宿主 Python 序列化的字节在 [1.2 ABI 测试](../ch01-skeleton/02-abi-contract.md#4-测试与验证代码) 核对。
 
 ### C. 静态链接脚本：`third_party/coral/backend/runtime/link.ld`
 
@@ -311,7 +327,7 @@ from .entry_codegen import emit_entry
 # [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
 _BACKEND_DIR = Path(__file__).resolve().parent
 _RUNTIME = _BACKEND_DIR / "runtime"
-_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld")
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in")
 
 # [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
 # RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。

@@ -1,0 +1,46 @@
+#include <stddef.h>
+#include <stdint.h>
+#include "task_abi.h"
+
+#if $abi_version == 3
+typedef NcKernelArgsV3 CoralEntryFrame;
+_Static_assert(sizeof(CoralEntryFrame) == 128, "expected v3 frame size");
+_Static_assert(offsetof(CoralEntryFrame, bindings) == 48, "unexpected v3 bindings offset");
+_Static_assert(offsetof(CoralEntryFrame, scalars) == 80, "unexpected v3 scalars offset");
+_Static_assert(offsetof(CoralEntryFrame, done) == 44, "unexpected v3 done offset");
+#else
+typedef NcKernelArgs CoralEntryFrame;
+_Static_assert(sizeof(CoralEntryFrame) == 68, "expected v2 frame size");
+_Static_assert(offsetof(CoralEntryFrame, bindings) == 36, "unexpected v2 bindings offset");
+_Static_assert(offsetof(CoralEntryFrame, scalars) == 48, "unexpected v2 scalars offset");
+_Static_assert(offsetof(CoralEntryFrame, done) == 64, "unexpected v2 done offset");
+#endif
+
+_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
+_Static_assert(offsetof(CoralEntryFrame, program_id) == 8, "unexpected program_id offset");
+_Static_assert(offsetof(CoralEntryFrame, grid) == 20, "unexpected grid offset");
+
+#if $needs_f32_helper
+static inline float coral_bits_to_f32(uint32_t bits) {
+  float value;
+  __builtin_memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+#endif
+
+extern void $symbol($parameter_list);
+
+void kernel_entry(const void *input) {
+  const CoralEntryFrame *args = input;
+  if (args->abi != $abi_version || args->size != sizeof(*args))
+    return;
+#if $abi_version == 3
+  if (args->binding_count != $binding_count || args->scalar_count != $scalar_count)
+    return;
+#endif
+
+  $symbol($argument_list);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}

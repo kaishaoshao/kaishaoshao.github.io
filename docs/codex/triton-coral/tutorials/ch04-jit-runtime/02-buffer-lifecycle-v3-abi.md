@@ -120,10 +120,67 @@ typedef struct {
 
 直接在 [2.5/3.0 已建好的 `backend/entry_codegen.py`](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中把 `emit_entry()` 扩展为同时支持 v2（68B）和 v3（128B），**完整保留 2.4/2.5 的多标量指针（`*i8`/`*i16`/`*i32`/`*i64`/`*f32`/`*fp32`/`*i1`）与 `f32` 位还原支持**。`_start` 仍用 `a0` 传入帧地址；两个版本的逻辑坐标都在偏移 8/20，所以 3.0 的坐标 lowering 无需改动。
 
-```python
-import re
+先用下面的模板替换 `backend/runtime/entry.c.in`。C 端负责区分帧布局及检查 v3 的参数计数。
 
-from .runtime_abi import FRAME_SIZE, select_abi
+```c
+#include <stddef.h>
+#include <stdint.h>
+#include "task_abi.h"
+
+#if $abi_version == 3
+typedef NcKernelArgsV3 CoralEntryFrame;
+_Static_assert(sizeof(CoralEntryFrame) == 128, "expected v3 frame size");
+_Static_assert(offsetof(CoralEntryFrame, bindings) == 48, "unexpected v3 bindings offset");
+_Static_assert(offsetof(CoralEntryFrame, scalars) == 80, "unexpected v3 scalars offset");
+_Static_assert(offsetof(CoralEntryFrame, done) == 44, "unexpected v3 done offset");
+#else
+typedef NcKernelArgs CoralEntryFrame;
+_Static_assert(sizeof(CoralEntryFrame) == 68, "expected v2 frame size");
+_Static_assert(offsetof(CoralEntryFrame, bindings) == 36, "unexpected v2 bindings offset");
+_Static_assert(offsetof(CoralEntryFrame, scalars) == 48, "unexpected v2 scalars offset");
+_Static_assert(offsetof(CoralEntryFrame, done) == 64, "unexpected v2 done offset");
+#endif
+
+_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
+_Static_assert(offsetof(CoralEntryFrame, program_id) == 8, "unexpected program_id offset");
+_Static_assert(offsetof(CoralEntryFrame, grid) == 20, "unexpected grid offset");
+
+#if $needs_f32_helper
+static inline float coral_bits_to_f32(uint32_t bits) {
+  float value;
+  __builtin_memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+#endif
+
+extern void $symbol($parameter_list);
+
+void kernel_entry(const void *input) {
+  const CoralEntryFrame *args = input;
+  if (args->abi != $abi_version || args->size != sizeof(*args))
+    return;
+#if $abi_version == 3
+  if (args->binding_count != $binding_count || args->scalar_count != $scalar_count)
+    return;
+#endif
+
+  $symbol($argument_list);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}
+```
+
+再替换 `backend/entry_codegen.py`。Python 选择版本、整理形参，并将版本、计数和调用填入模板。
+
+```python
+from pathlib import Path
+import re
+from string import Template
+
+from .runtime_abi import select_abi
+
+_ENTRY_TEMPLATE = Path(__file__).with_name("runtime") / "entry.c.in"
 
 # [沿用 2.5] 同时兼容 MLIR get_function_signature() 拼写（*f32）与 Triton ASTSource 拼写（*fp32）。
 _PTR_C_TYPES = {
@@ -168,42 +225,16 @@ def emit_entry(symbol, kinds, version, with_context=True):
     if with_context:
         types.append(f"const {frame} *")
         arguments.append("args")
-    params = ", ".join(types) if types else "void"
-    expected_counts = (f"\n  if (args->binding_count != {np}u || args->scalar_count != {ns}u)"
-                       "\n    return;" if version == 3 else "")
-    bindings_offset, scalars_offset, done_offset = ((36, 48, 64) if version == 2
-                                                     else (48, 80, 44))
-    helper = (
-        "\nstatic inline float coral_bits_to_f32(uint32_t bits) {\n"
-        "  float out;\n"
-        "  __builtin_memcpy(&out, &bits, sizeof(out));\n"
-        "  return out;\n"
-        "}\n"
-        if needs_f32_helper else ""
+    template = Template(_ENTRY_TEMPLATE.read_text(encoding="utf-8"))
+    return template.substitute(
+        symbol=symbol,
+        parameter_list=", ".join(types) or "void",
+        argument_list=", ".join(arguments),
+        abi_version=version,
+        binding_count=np,
+        scalar_count=ns,
+        needs_f32_helper=int(needs_f32_helper),
     )
-    return f"""#include <stdint.h>
-#include <stddef.h>
-#include "task_abi.h"
-
-_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
-_Static_assert(sizeof({frame}) == {FRAME_SIZE[version]}, "unexpected frame size");
-_Static_assert(offsetof({frame}, program_id) == 8, "unexpected program_id");
-_Static_assert(offsetof({frame}, grid) == 20, "unexpected grid");
-_Static_assert(offsetof({frame}, bindings) == {bindings_offset}, "unexpected bindings");
-_Static_assert(offsetof({frame}, scalars) == {scalars_offset}, "unexpected scalars");
-_Static_assert(offsetof({frame}, done) == {done_offset}, "unexpected done");
-{helper}
-extern void {symbol}({params});
-
-void kernel_entry(const void *input) {{
-  const {frame} *args = input;
-  if (args->abi != {version}u || args->size != sizeof(*args))
-    return;{expected_counts}
-  {symbol}({", ".join(arguments)});
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1;
-}}
-"""
 ```
 
 这个生成器可以放在 `backend/entry_codegen.py`。`make_elf()` 把返回文本写到本次临时目录的 `entry.c`。用 `-I "$rt"` 让 clang 读取 backend runtime 里的头文件。删除固定 `-DCORAL_KERNEL=...` 参数，符号已在生成的源码中。

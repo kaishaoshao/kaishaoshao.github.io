@@ -189,7 +189,8 @@ from . import structured
 # [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
 _BACKEND_DIR = Path(__file__).resolve().parent
 _RUNTIME = _BACKEND_DIR / "runtime"
-_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "linux_start.S", "linux_harness.c", "linux_link.ld")
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in",
+                  "linux_start.S", "linux_harness.c", "linux_link.ld")
 
 # [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
 # RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。

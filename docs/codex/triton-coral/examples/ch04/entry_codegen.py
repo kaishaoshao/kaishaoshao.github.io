@@ -1,8 +1,12 @@
+from pathlib import Path
 import re
+from string import Template
 
-from abi import FRAME_SIZE
 from runtime_abi import select_abi
 
+_ENTRY_TEMPLATE = Path(__file__).with_name("device") / "entry.c.in"
+
+# [沿用 2.5] 同时兼容 MLIR get_function_signature() 拼写（*f32）与 Triton ASTSource 拼写（*fp32）。
 _PTR_C_TYPES = {
     "*i1": "uint8_t *",
     "*i8": "int8_t *",
@@ -12,7 +16,6 @@ _PTR_C_TYPES = {
     "*f32": "float *",
     "*fp32": "float *",
 }
-
 _INT_SCALARS = {"i1", "i8", "i16", "i32"}
 _F32_SCALARS = {"f32", "fp32"}
 
@@ -46,39 +49,13 @@ def emit_entry(symbol, kinds, version, with_context=True):
     if with_context:
         types.append(f"const {frame} *")
         arguments.append("args")
-    params = ", ".join(types) if types else "void"
-    expected_counts = (f"\n  if (args->binding_count != {np}u || args->scalar_count != {ns}u)"
-                       "\n    return;" if version == 3 else "")
-    bindings_offset, scalars_offset, done_offset = ((36, 48, 64) if version == 2
-                                                     else (48, 80, 44))
-    helper = (
-        "\nstatic inline float coral_bits_to_f32(uint32_t bits) {\n"
-        "  float out;\n"
-        "  __builtin_memcpy(&out, &bits, sizeof(out));\n"
-        "  return out;\n"
-        "}\n"
-        if needs_f32_helper else ""
+    template = Template(_ENTRY_TEMPLATE.read_text(encoding="utf-8"))
+    return template.substitute(
+        symbol=symbol,
+        parameter_list=", ".join(types) or "void",
+        argument_list=", ".join(arguments),
+        abi_version=version,
+        binding_count=np,
+        scalar_count=ns,
+        needs_f32_helper=int(needs_f32_helper),
     )
-    return f"""#include <stdint.h>
-#include <stddef.h>
-#include "task_abi.h"
-
-_Static_assert(sizeof(uintptr_t) == 4, "RV32 required");
-_Static_assert(sizeof({frame}) == {FRAME_SIZE[version]}, "unexpected frame size");
-_Static_assert(offsetof({frame}, program_id) == 8, "unexpected program_id");
-_Static_assert(offsetof({frame}, grid) == 20, "unexpected grid");
-_Static_assert(offsetof({frame}, bindings) == {bindings_offset}, "unexpected bindings");
-_Static_assert(offsetof({frame}, scalars) == {scalars_offset}, "unexpected scalars");
-_Static_assert(offsetof({frame}, done) == {done_offset}, "unexpected done");
-{helper}
-extern void {symbol}({params});
-
-void kernel_entry(const void *input) {{
-  const {frame} *args = input;
-  if (args->abi != {version}u || args->size != sizeof(*args))
-    return;{expected_counts}
-  {symbol}({", ".join(arguments)});
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1;
-}}
-"""

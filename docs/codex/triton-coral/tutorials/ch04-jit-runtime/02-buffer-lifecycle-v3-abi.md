@@ -96,12 +96,26 @@ def pack_runtime_args(version, kinds, args, session):
 在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 复制到 `third_party/coral/backend/runtime/task_abi.h` 的头文件里，于 v2 定义之后、头文件保护的 `#endif` 之前加入 v3 定义（无需改动 `coralnpu` 硬件仓源码）。
 
 ```c
+#ifndef CORAL_GUIDE_TASK_ABI_H
+#define CORAL_GUIDE_TASK_ABI_H
+#include <stdint.h>
+
+#define NC_KERNEL_ABI 2u
+#define NC_ARGS_ADDRESS 0x00010000u
+
+typedef struct {
+  uint32_t abi, size, program_id[3], grid[3], core_id;
+  uint32_t bindings[3], scalars[4], done;
+} NcKernelArgs;
+
 #define NC_KERNEL_ABI_V3 3u
 typedef struct {
   uint32_t abi, size, program_id[3], grid[3], core_id;
   uint32_t binding_count, scalar_count, done;
   uint32_t bindings[8], scalars[12];
 } NcKernelArgsV3;
+
+#endif
 ```
 
 直接在 [2.5/3.0 已建好的 `backend/entry_codegen.py`](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中把 `emit_entry()` 扩展为同时支持 v2（68B）和 v3（128B），**完整保留 2.4/2.5 的多标量指针（`*i8`/`*i16`/`*i32`/`*i64`/`*f32`/`*fp32`/`*i1`）与 `f32` 位还原支持**。`_start` 仍用 `a0` 传入帧地址；两个版本的逻辑坐标都在偏移 8/20，所以 3.0 的坐标 lowering 无需改动。
@@ -237,9 +251,79 @@ static unsigned checked_frame_bytes(const uint32_t *words, unsigned word_count,
 
 > **超过 v3 容量上限（>8 指针或 >12 标量）时的平滑扩展**：当第 8 章对接官方 LayerNorm 锁式反向（9 指针）或 FlagGems 复杂多参数算子时，无需再为每次多一个参数去改固定结构体大小——直接升级到 [8.2 节的 ABI v4 变长参数表](../ch08-single-core-coverage/02-single-core-acceptance.md#6-对接-flagtree--flaggems-算子库)（[abi_v4_table.h](../../examples/ch08/abi_v4_table.h)），其 `program_id[0..2]` / `grid[0..2]` 仍保持在字节偏移 8 / 20，Ch03 的坐标 lowering 零修改复用。
 
-## 完整的宿主参数编解码
+## 完整的设备入口依赖
 
-把宿主参数整理和 v2/v3 打包放在 `runtime_abi.py`。JIT launcher 在设备地址确定之后调用它，再按每个逻辑坐标重新打包。4.4 的六参数切片和顺序对照会同时检查这个文件与上文的设备入口。
+保存下面两个 Python 文件到 `third_party/coral/backend/`。使用上文给出的完整 v2/v3 `runtime/task_abi.h`。4.3 编译器会用实际 TTIR 签名选择 ABI，再用上文的 `entry_codegen.py` 生成对应包装。
+
+### `abi.py`
+
+```python
+"""Reference codecs for current v2 and proposed v3; not firmware implementation."""
+
+import struct
+
+CAPACITY = {2: (3, 4), 3: (8, 12)}
+FRAME_SIZE = {2: 68, 3: 128}
+
+
+def unsigned(value, name):
+    if type(value) is not int or not 0 <= value < 1 << 32:
+        raise ValueError(name + " must fit an unsigned device word")
+    return value
+
+
+def word(value):
+    if type(value) is not int or not -(1 << 31) <= value < 1 << 32:
+        raise ValueError("scalar cannot be silently truncated to 32 bits")
+    return value & 0xFFFFFFFF
+
+
+def pack_frame(version, bindings, scalars, *, program_id, grid, core_id, done):
+    if version not in CAPACITY:
+        raise ValueError("unknown ABI version")
+    nb, ns = CAPACITY[version]
+    if len(bindings) > nb or len(scalars) > ns:
+        raise ValueError("argument slots exceed ABI capacity")
+    if len(program_id) != 3 or len(grid) != 3:
+        raise ValueError("program_id/grid must have three axes")
+    for pid, count in zip(program_id, grid):
+        unsigned(pid, "program_id"); unsigned(count, "grid")
+        if count == 0 or pid >= count:
+            raise ValueError("zero grid is not launched; program_id must be inside grid")
+    unsigned(core_id, "core_id"); unsigned(done, "done")
+    if done == 0 or done % 4:
+        raise ValueError("done must be a nonzero word-aligned device address")
+    addresses = [unsigned(p, "binding") for p in bindings] + [0] * (nb - len(bindings))
+    values = [word(v) for v in scalars] + [0] * (ns - len(scalars))
+    prefix = [version, FRAME_SIZE[version], *program_id, *grid, core_id]
+    words = (prefix + addresses + values + [done] if version == 2 else
+             prefix + [len(bindings), len(scalars), done] + addresses + values)
+    return struct.pack("<" + "I" * len(words), *words)
+
+
+def unpack_frame(data):
+    if len(data) < 8:
+        raise ValueError("truncated ABI header")
+    version, size = struct.unpack_from("<II", data)
+    if version not in FRAME_SIZE or size != FRAME_SIZE[version] or len(data) != size:
+        raise ValueError("unknown ABI or incorrect size")
+    words = list(struct.unpack("<" + "I" * (size // 4), data))
+    if version == 2:
+        nb, ns, base, done = 3, 4, 9, words[16]
+    else:
+        nb, ns, base, done = words[9], words[10], 12, words[11]
+        if nb > 8 or ns > 12:
+            raise ValueError("argument counts exceed ABI capacity")
+        if any(words[12 + nb:20]) or any(words[20 + ns:32]):
+            raise ValueError("unused v3 slots must be zero")
+    bindings = words[base:base + CAPACITY[version][0]]
+    scalars = words[base + CAPACITY[version][0]:base + sum(CAPACITY[version])]
+    # Reuse range/grid/completion validation; decoding does not validate target region permissions.
+    pack_frame(version, bindings[:nb], scalars[:ns], program_id=words[2:5], grid=words[5:8],
+               core_id=words[8], done=done)
+    return {"version": version, "size": size, "program_id": words[2:5], "grid": words[5:8],
+            "core_id": words[8], "done": done, "bindings": bindings[:nb], "scalars": scalars[:ns]}
+```
 
 ### `runtime_abi.py`
 
@@ -248,7 +332,7 @@ static unsigned checked_frame_bytes(const uint32_t *words, unsigned word_count,
 from dataclasses import dataclass
 import struct
 
-from abi import CAPACITY, pack_frame, word
+from .abi import FRAME_SIZE, CAPACITY, pack_frame, word
 
 
 

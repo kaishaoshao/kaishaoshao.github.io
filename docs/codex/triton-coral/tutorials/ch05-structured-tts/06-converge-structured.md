@@ -1,251 +1,561 @@
-# 5.6 节：收敛到结构化主线（triton-shared + TTS 完整降级路线）
+# 5.6 节：接通结构化编译与 core0 验收
 
-## 1. 这节课做什么
+## 1. 本节完成什么
 
-`S4-06` 把第 5 章的规则 view、循环和结构化计算接入同一个 Triton 后端。第 2、3 章的标量 load/store 和掩码循环仍是基础 lowering。在同一 pass 中复用这些合法规则，二维和循环状态走本章新增规则。过渡期间用已有实现做数值差分，退出 G4 前删除按用例或 kernel 名选择旧路径的分支。
+在已跑通的 4.4 后端上增加 `structured` 和 `bufferized` 产物。显式传 `use_structured_pipeline=True`，三类 TTIR 模式分别进入列广播、循环累加、转置转换。标量 while 与旧标量、1D Block 继续运行第 2–4 章的 C++ Pass。
 
-## 2. 用 stage 保存中间形态
+本节的 TTIR 匹配通过当前 Triton 的 MLIR Python 绑定读取实际 SSA，再调用锁定 SDK 的 `mlir-opt` 和 `mlir-translate` 执行标准下降。这个顺序与 5.5 的独立实验一致。5.1 的 TTS 注册、5.2–5.4 的 C++ 构造器可用于后续把地址分析扩展为长流水线。本节的三个已验证模式直接生成标准 SCF、Linalg 和 MemRef。
 
-先跑 5.5 的 SDK 实验，确认标准下降链能工作。接通 `make_structured()` 时只开启已验证的模式。先生成 `structured`，再验证 `bufferized` 和 `llir`，最后核对 ABI 入口与 RTL 或 QEMU 运行结果。
+| 文件 | 放在哪 | 用途 |
+| --- | --- | --- |
+| `compiler.py` | `third_party/coral/backend/` | 挂接两段 IR，选择结构化入口。 |
+| `structured.py` | 同目录 | 分派已验证的 TTIR 模式，运行 SDK passes，生成 RV32 MemRef 入口并校验实际缓冲区。 |
+| `strided_lowering.py`、`strided-bias.mlir` | 同目录，来自 5.2 | 用实际 stride、矩形 mask 和 pid 建立二维 subview。 |
+| `loop_lowering.py`、`dynamic-control.mlir` | 同目录，来自 5.3 | 验证并生成带循环状态的 SCF。 |
+| `transpose_lowering.py` | 同目录，来自 5.4 | 生成矩形转置。 |
+| `structured_jit.py` | `third_party/coral/unittest/L05/` | 直接运行正式 Triton JIT。 |
 
-为了在过渡期**完全不破坏第 2–4 章已经跑通的标量/一维 Block 测试**，先在 `CoralOptions` 增加一个显式开关 `use_structured_pipeline: bool = False`（默认继续走第 2–4 章的 `ConvertTritonCoralToLLVM` 3 阶段路径；开启 `use_structured_pipeline=True` 时走第 5 章的 5 阶段结构化主线，待 G4 全部旧用例在结构化主线上回归通过后再切为默认 `True`）。
+## 2. 写入结构化阶段与 ABI 入口
 
-在 `third_party/coral/backend/compiler.py` 中升级 `add_stages()` 与 `make_llir()`：
+保存以下两个完整文件。第 4 章的 driver 会从编译元数据读取布局记录，并在任何设备写入或启动前核对实际 buffer 长度与 alias。支持的结构化路径只用调用方已分配的缓冲，出现尚未规划的 `memref.alloc`、`alloca` 或 `copy` 时明确拒绝。若以后要支持需要设备暂存的算子，从 5.5 的容量分析扩展此边界。
+
+### `structured.py`
 
 ```python
-  # 在 CoralOptions 中新增过渡期开关（第 4 章已有字段全部保留）：
-  #   use_structured_pipeline: bool = False
+"""Coral structured chapter: TTIR matching, SDK lowering, and ABI bridge."""
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
 
-  def add_stages(self, stages, options, language):
-    stages["ttir"] = lambda mod, meta: self.make_ttir(mod, meta, options)
-    if options.use_structured_pipeline:
-      # [5.6 新增] 5 阶段结构化主线：ttir -> structured -> bufferized -> llir -> elf
-      stages["structured"] = lambda mod, meta: self.make_structured(mod)
-      stages["bufferized"] = lambda mod, meta: self.make_bufferized(mod)
-    stages["llir"] = lambda mod, meta: self.make_llir(mod, meta, options)
-    stages["elf"] = lambda ll, meta: self.make_elf(ll, meta, options)
+from .loop_lowering import lower_loop_sum
+from .strided_lowering import lower_strided_bias
+from .transpose_lowering import lower_transpose
 
+
+def make_structured(module, metadata):
+    with TemporaryDirectory(prefix="coral-structured-") as temp:
+        path = Path(temp) / "input.ttir"
+        path.write_text(str(module), encoding="utf-8")
+        kinds = metadata["coral_arg_kinds"]
+        if kinds == ["*i32"] * 3 + ["i32"] * 4:
+            text, tile = lower_strided_bias(path, with_shape=True)
+            metadata["coral_layout"] = ["bias", *tile]
+        elif kinds == ["*i32"] * 2 + ["i32"] * 3:
+            text, width = lower_loop_sum(path)
+            metadata["coral_layout"] = ["loop", width]
+        elif kinds == ["*i32", "*i32"]:
+            text, count = lower_transpose(path, buffer_form=True)
+            metadata["coral_layout"] = ["transpose", count]
+        else:
+            raise ValueError("unsupported structured TTIR signature")
+    # Correlate the new module and the ABI entry with the original public symbol.
+    # The SSA matchers validate the name and preserve it when producing func.func.
+    return ('module attributes {llvm.target_triple = "riscv32-unknown-unknown-elf", '
+            'llvm.data_layout = "e-m:e-p:32:32-i64:64-n32-S128"} {\n' + text + "\n}\n")
+
+
+def run_tool(tool, source, *flags):
+    result = subprocess.run([tool, *flags], input=source, text=True, capture_output=True, check=False)
+    if result.returncode:
+        raise RuntimeError(f"{Path(tool).name} failed:\n{result.stderr}")
+    return result.stdout
+
+
+def make_bufferized(mlir_opt, source):
+    result = run_tool(
+        mlir_opt, source,
+        "--one-shot-bufferize=bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map",
+    )
+    # The supported kernels use only caller-owned buffers and subviews.
+    # Reject storage that has no DTCM placement or runtime allocator.
+    if re.search(r"\bmemref\.(?:alloc|alloca|realloc|copy)\b", result):
+        raise ValueError("NC_UNPLANNED_DTCM_STORAGE")
+    return result
+
+
+def make_llvm(mlir_opt, translate, opt, source):
+    llvm_dialect = run_tool(
+        mlir_opt, source, "--convert-linalg-to-loops", "--convert-scf-to-cf",
+        "--expand-strided-metadata", "--lower-affine",
+        "--finalize-memref-to-llvm=index-bitwidth=32", "--convert-arith-to-llvm=index-bitwidth=32",
+        "--convert-func-to-llvm=index-bitwidth=32", "--convert-cf-to-llvm=index-bitwidth=32",
+        "--reconcile-unrealized-casts",
+    )
+    llvm = run_tool(translate, llvm_dialect, "--mlir-to-llvmir")
+    run_tool(opt, llvm, "-passes=verify", "-disable-output")
+    return llvm
+
+
+def validate_launch(layout, args, indices, grid):
+    values = [args[i] for i in indices]
+    mode, *shape = layout
+    buffers = values[:3] if mode == "bias" else values[:2]
+    if len({buffer.address for buffer in buffers}) != len(buffers):
+        raise ValueError("NC_UNSUPPORTED_ALIAS")
+    sizes = [buffer.length for buffer in buffers]
+    if mode == "bias":
+        m, n, sx, sy = values[3:]
+        bm, bn = shape
+        ok = (0 < m and 0 < n <= bn and n <= sx and n <= sy
+              and grid == ((m + bm - 1) // bm, 1, 1)
+              and (m - 1) * sx + n <= sizes[0] and n <= sizes[1]
+              and (m - 1) * sy + n <= sizes[2])
+    elif mode == "loop":
+        n, rounds, stride = values[2:]
+        active = min(n, shape[0])
+        ok = (n >= 0 and rounds >= 0 and stride >= active and grid == (1, 1, 1)
+              and active <= sizes[1]
+              and (not rounds or not active or (rounds - 1) * stride + active <= sizes[0]))
+    else:
+        ok = grid == (1, 1, 1) and min(sizes) >= shape[0]
+    if not ok:
+        raise ValueError("NC_UNSUPPORTED_LAYOUT")
+
+
+def emit_structured_entry(symbol, layout):
+    mode, *shape = layout
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", symbol):
+        raise ValueError("invalid Coral kernel symbol")
+
+    # A descriptor supplies two pointers, offset, sizes and strides.
+    def desc(ptr, size, stride):
+        return (["int32_t *", "int32_t *", "int32_t"] + ["int32_t"] * (2 * len(size)),
+                [ptr, ptr, "0", *size, *stride])
+
+    if mode == "bias":
+        declarations = """  int32_t m = args->scalars[0], n = args->scalars[1];
+  int32_t sx = args->scalars[2], sy = args->scalars[3], pid = args->program_id[0];
+  int32_t *y = (int32_t *)(uintptr_t)args->bindings[2];"""
+        descriptors = [desc("x", ["m", "n"], ["sx", "1"]), desc("b", ["n"], ["1"]),
+                       desc("y", ["m", "n"], ["sy", "1"])]
+        tail = ["m", "n", "pid"]
+    elif mode == "loop":
+        declarations = f"""  int32_t n = args->scalars[0], rounds = args->scalars[1];
+  int32_t stride = args->scalars[2];
+  int32_t active = n < {shape[0]} ? n : {shape[0]};
+  int32_t count = (rounds && active) ? (rounds - 1) * stride + active : 0;"""
+        descriptors = [desc("x", ["count"], ["1"]), desc("b", ["active"], ["1"])]
+        tail = ["n", "rounds", "stride"]
+    else:
+        declarations = ""
+        descriptors = [desc("x", [str(shape[0])], ["1"]), desc("b", [str(shape[0])], ["1"])]
+        tail = []
+    types = [ty for desc_types, _ in descriptors for ty in desc_types] + ["int32_t"] * len(tail)
+    values = [value for _, desc_values in descriptors for value in desc_values] + tail
+
+    return f"""#include <stdint.h>
+#include "task_abi.h"
+_Static_assert(sizeof(NcKernelArgs) == 68 && sizeof(uintptr_t) == 4, "RV32 ABI v2");
+extern void {symbol}({", ".join(types)});
+void kernel_entry(const void *frame) {{
+  const NcKernelArgs *args = frame;
+  if (args->abi != 2 || args->size != sizeof(*args) || args->core_id != 0 || !args->done)
+    return;
+  int32_t *x = (int32_t *)(uintptr_t)args->bindings[0];
+  int32_t *b = (int32_t *)(uintptr_t)args->bindings[1];
+{declarations}
+  {symbol}({", ".join(values)});
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1;
+}}
+"""
+```
+
+
+### `compiler.py`
+
+下方合并了 4.3 和本节的完整改动。标准 Linalg、MemRef、Bufferization 和转换 pass 由 SDK 工具注册，下面的运行路径可以直接使用已构建的第 3 章 C++ 插件。只修改这些 Python 文件时，重启测试进程即可。改动第 3 章的 C++ Pass 时，执行 `cmake --build build/coral-llvm24 --target triton --parallel 4`。
+
+```python
+from base64 import b64encode
+import hashlib
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import ModuleType
+from typing import Dict
+
+from triton._C.libtriton import coral, ir, llvm, passes
+from triton.backends.compiler import BaseBackend, GPUTarget, Language
+
+from .entry_codegen import emit_entry
+from .runtime_abi import select_abi
+from . import structured
+
+# [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
+_BACKEND_DIR = Path(__file__).resolve().parent
+_RUNTIME = _BACKEND_DIR / "runtime"
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "linux_start.S", "linux_harness.c", "linux_link.ld")
+
+# [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
+# RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。
+_CORAL_TARGET = "--target=riscv32-unknown-elf"
+_CORAL_FLAGS = ("-march=rv32imf_zicsr", "-mabi=ilp32", "-mno-relax")
+
+
+def _aot_opt() -> str:
+  # 默认用 -O2，允许通过 CORAL_AOT_OPT=0 切到 -O0 核对未优化指令。
+  level = os.environ.get("CORAL_AOT_OPT", "2")
+  if level not in ("0", "2"):
+    raise ValueError("CORAL_AOT_OPT must be 0 or 2")
+  return f"-O{level}"
+
+
+def _sdk_tool(name: str) -> Path:
+  # 优先读取 CORAL_LLVM_ROOT，其次兼容你 2.1~2.3 脚本里的 LLVM_SYSPATH，
+  # 最后回退到 triton-coral 同级目录下的锁定 SDK 路径，避免打坏旧测试脚本。
+  root = os.environ.get("CORAL_LLVM_ROOT") or os.environ.get("LLVM_SYSPATH")
+  if root:
+    sdk_root = Path(root).resolve()
+  else:
+    repo_root = _BACKEND_DIR.parents[2]  # third_party/coral/backend -> triton-coral
+    sdk_root = (repo_root.parent / "coralnpu-compiler/out/llvm-zvt/install").resolve()
+  tool = sdk_root / "bin" / name
+  if not tool.is_file() or not os.access(tool, os.X_OK):
+    raise RuntimeError(
+        f"Coral LLVM tool unavailable: {tool} "
+        "(set CORAL_LLVM_ROOT or LLVM_SYSPATH to the pinned Coral LLVM SDK)"
+    )
+  return tool
+
+
+# [沿用 1.3–2.3] 编译选项数据类
+@dataclass(frozen=True)
+class CoralOptions:
+  arch: str = "coral-rv32"
+  num_warps: int = 1
+  num_stages: int = 1
+  debug: bool = False
+  sanitize_overflow: bool = False
+  abi_version: int = 0
+  qemu: bool = False
+  use_structured_pipeline: bool = False
+  num_ctas: int = 1
+  enable_fp_fusion: bool = False
+  extern_libs: tuple = ()
+  launch_cooperative_grid: bool = False
+  instrumentation_mode: str = ""
+  fpsan_homomorphic_casts: bool = False
+
+  def hash(self):
+    key = "_".join([f"{k}-{v}" for k, v in self.__dict__.items()])
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+class CoralBackend(BaseBackend):
+
+  # [沿用 1.3–2.3] 同时兼容教学 target "coral-rv32" 与硬件 ISA 名 "rv32imf_zve32x"
   @staticmethod
-  def make_structured(src):
-    pm = ir.pass_manager(src.context)
-    pm.enable_debug()
-    # 封装 5.1–5.4 的结构化组件（StructuredBuilders / ResolveStructuredState /
-    # StaticTransposeLowering，以及第 7 章追加的 DotToLinalg），退出时消除 TTS 占位。
-    coral.passes.add_to_structured(pm)
-    pm.run(src, "coral_make_structured")
-    return src
+  def supports_target(target: GPUTarget) -> bool:
+    return (
+        target.backend == "coral"
+        and target.arch in ("coral-rv32", "rv32imf_zve32x")
+        and target.warp_size == 1
+    )
 
+  def __init__(self, target: GPUTarget) -> None:
+    super().__init__(target)
+    self.binary_ext = "elf"
+
+  # [2.5 升级] 将工具链、runtime 文件与 entry_codegen.py 纳入缓存键，改脚本后自动失效旧缓存
+  def hash(self) -> str:
+    digest = hashlib.sha256(
+        repr((self.target, _CORAL_TARGET, _CORAL_FLAGS, _aot_opt())).encode()
+    )
+    for name in _RUNTIME_FILES:
+      digest.update(name.encode())
+      digest.update(hashlib.sha256((_RUNTIME / name).read_bytes()).digest())
+    for name in ("compiler.py", "entry_codegen.py", "runtime_abi.py", "abi.py"):
+      digest.update(hashlib.sha256((_BACKEND_DIR / name).read_bytes()).digest())
+    for name in ("structured.py", "strided_lowering.py", "transpose_lowering.py", "loop_lowering.py",
+                 "strided-bias.mlir", "dynamic-control.mlir"):
+      digest.update(hashlib.sha256((_BACKEND_DIR / name).read_bytes()).digest())
+    for name in ("clang", "ld.lld", "mlir-opt", "mlir-translate", "opt"):
+      tool = _sdk_tool(name)
+      stat = tool.stat()
+      digest.update(repr((str(tool), stat.st_size, stat.st_mtime_ns)).encode())
+    return digest.hexdigest()
+
+  # [沿用 1.3–2.3]
+  def parse_options(self, options: dict) -> CoralOptions:
+    opts = {
+        k: options[k]
+        for k in CoralOptions.__dataclass_fields__.keys()
+        if k in options and options[k] is not None
+    }
+    result = CoralOptions(**opts)
+    if type(result.abi_version) is not int or result.abi_version not in (0, 2, 3):
+      raise ValueError("NC_ABI_VERSION")
+    if not (result.num_warps == result.num_ctas == 1
+            and not result.launch_cooperative_grid and not result.extern_libs
+            and not result.instrumentation_mode and not result.fpsan_homomorphic_casts):
+      raise ValueError("NC_UNSUPPORTED_OPTIONS")
+    return result
+
+  def load_dialects(self, context) -> None:
+    pass
+
+  def pack_metadata(self, metadata):
+    return (
+        metadata.num_warps,
+        getattr(metadata, "num_ctas", 1),
+        getattr(metadata, "shared", 0),
+    )
+
+  def get_codegen_implementation(self, options):
+    return {}
+
+  def get_module_map(self) -> Dict[str, ModuleType]:
+    return {}
+
+  # =========================================================================
+  # Stage 流水线处理函数
+  # =========================================================================
   @staticmethod
-  def make_bufferized(src):
-    pm = ir.pass_manager(src.context)
+  def make_ttir(mod, metadata, options):
+    """阶段 1：TTIR 优化（内联）并提取函数名与运行时参数签名。"""
+    pm = ir.pass_manager(mod.context)
     pm.enable_debug()
-    coral.passes.add_bufferize(pm)
-    pm.run(src, "coral_make_bufferized")
-    return src
+    passes.common.add_inliner(pm)
+    pm.run(mod, "coral_make_ttir")
 
+    name = mod.get_entry_func_name()
+    if not name:
+      raise ValueError("expected a Coral kernel entry")
+    kinds = list(mod.get_function_signature(mod.get_function(name)))
+    metadata.update(name=name, coral_arg_kinds=kinds, abi_version=select_abi(kinds, options.abi_version),
+                    num_warps=options.num_warps, shared=0, warp_size=1)
+    return mod
+
+  # [沿用 2.1–2.4]
   @staticmethod
   def make_llir(src, metadata, options):
+    """阶段 2：将 TTIR 降级为 LLVM 方言并导出文本 LLVM IR。"""
     pm = ir.pass_manager(src.context)
     pm.enable_debug()
-    if options.use_structured_pipeline:
-      # [5.6 新增] 结构化路径：输入已是 bufferized IR，先挂 RV32 target 再跑标准 LLVM 降级。
-      coral.set_structured_target(src)
-      coral.passes.add_standard_llvm(pm)
-      pm.run(src, "coral_make_structured_llir")
-    else:
-      # [沿用 2.1–4.3] 标量 + 1D Block 直接降级路径（含 BlockLowering 与 ContextFieldLowering）。
-      coral.passes.add_to_llvmir(pm)
-      pm.run(src, "coral_make_llir")
+    coral.passes.add_to_llvmir(pm)
+    pm.run(src, "coral_make_llir")
+
     context = llvm.context()
     return str(llvm.to_module(src, context))
+
+  # [2.5 升级：替换第 1 章的占位 dummy_elf]
+  def entry_source(self, metadata):
+    if "coral_layout" in metadata:
+      return structured.emit_structured_entry(metadata["name"], metadata["coral_layout"])
+    return emit_entry(metadata["name"], metadata["coral_arg_kinds"], metadata["abi_version"])
+
+  def make_elf(self, src, metadata, options):
+    """阶段 3：将文本 LLVM IR 编译并与动态生成的裸机入口层链接为静态 RV32 ELF（返回 bytes）。"""
+    name = metadata["name"]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+      raise ValueError(f"invalid Coral kernel symbol: {name!r}")
+
+    kinds = list(metadata.get("coral_arg_kinds", []))
+    clang = str(_sdk_tool("clang"))
+    linker = str(_sdk_tool("ld.lld"))
+
+    def run(*command):
+      result = subprocess.run(command, capture_output=True, text=True)
+      if result.returncode:
+        raise RuntimeError(f"Coral ELF build failed for {name}:\n{result.stderr}")
+
+    with TemporaryDirectory(prefix="triton-coral-elf-") as directory:
+      work = Path(directory)
+      llir = work / "kernel.ll"
+      llir.write_text(src, encoding="utf-8")
+
+      target = (_CORAL_TARGET, *_CORAL_FLAGS)
+      kernel_o = work / "kernel.o"
+      start_o = work / "start.o"
+      entry_o = work / "entry.o"
+      elf = work / "kernel.elf"
+
+      # 1. 把 Triton 导出的 LLVM IR 编译成可重定位目标文件 kernel.o。
+      run(clang, *target, _aot_opt(), "-c", str(llir), "-o", str(kernel_o))
+      # 2. 汇编裸机启动代码 start.S -> start.o。
+      run(clang, *target, "-c", str(_RUNTIME / "start.S"), "-o", str(start_o))
+
+      entry_src = work / "entry.c"
+      entry_src.write_text(self.entry_source(metadata), encoding="utf-8")
+      run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
+          "-I", str(_RUNTIME), "-c", str(entry_src), "-o", str(entry_o))
+
+      # 4. 静态链接三个目标文件；--no-undefined 保证零未解析符号。
+      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+          "-T", str(_RUNTIME / "link.ld"),
+          str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
+
+      if options.qemu:
+        linux_start = work / "linux_start.o"
+        harness = work / "linux_harness.o"
+        linux_elf = work / "linux.elf"
+        run(clang, *target, "-c", str(_RUNTIME / "linux_start.S"), "-o", str(linux_start))
+        run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
+            "-c", str(_RUNTIME / "linux_harness.c"), "-o", str(harness))
+        run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+            "-T", str(_RUNTIME / "linux_link.ld"),
+            str(linux_start), str(harness), str(entry_o), str(kernel_o), "-o", str(linux_elf))
+        # Keep the optional paired ELF in Triton's cache metadata.
+        metadata["qemu_elf"] = b64encode(linux_elf.read_bytes()).decode("ascii")
+
+      # Triton 规范要求最终二进制阶段返回 bytes。
+      return elf.read_bytes()
+
+  # [沿用 1.3–2.3]
+  def add_stages(self, stages: dict, options: CoralOptions, language: Language) -> None:
+    stages["ttir"] = lambda src, metadata: self.make_ttir(src, metadata, options)
+    if options.use_structured_pipeline:
+      if options.abi_version not in (0, 2):
+        raise ValueError("structured kernels in Chapter 5 require ABI v2")
+      stages["structured"] = structured.make_structured
+      stages["bufferized"] = lambda src, metadata: structured.make_bufferized(_sdk_tool("mlir-opt"), src)
+      stages["llir"] = lambda src, metadata: structured.make_llvm(
+          _sdk_tool("mlir-opt"), _sdk_tool("mlir-translate"), _sdk_tool("opt"), src)
+    else:
+      stages["llir"] = lambda src, metadata: self.make_llir(src, metadata, options)
+    stages["elf"] = lambda src, metadata: self.make_elf(src, metadata, options)
 ```
 
-`add_to_structured` 在 `lib/TritonCoralToLLVM/` 中把 5.1–5.4 组件（[StructuredBuilders.cpp](../../examples/ch05/StructuredBuilders.cpp)、[ResolveStructuredState.cpp](../../examples/ch05/ResolveStructuredState.cpp)、[StaticTransposeLowering.cpp](../../examples/ch05/StaticTransposeLowering.cpp)）汇总成单个 `ModuleOp` Pass 并暴露的正式 binding，做法沿用 2.1 的 `m.def_submodule("passes")` 与 TableGen Pass Factory。下方的 `createConvertTritonToStructured()` 需要由这个转换 pass 提供。当前构造器和参考 runner 已能验证代表模式，仍需由该 pass 识别实际 TTIR 并接到正式后端。
+## 3. 运行单核 JIT 测试
 
-### 注册、生成和链接是三个插入点
+把下面文件保存为 `third_party/coral/unittest/L05/structured_jit.py`。它从标准 `@triton.jit` kernel 开始，分别读取 `compiled.asm["structured"]`、`["bufferized"]` 与最终 ELF。QEMU 使用第 4 章相同对象链接出的测试 ELF。核对二维尾块、padding、越界 stride 拒绝、0/1/3 轮循环、转置和标量 while。
 
-在 `third_party/coral/triton_coral.cc` 的结构化上下文加载函数中注册 Linalg 和 MemRef。在 CMake 给实际编译这段 C++ 的目标链接 `MLIRLinalgDialect`、`MLIRMemRefDialect`，并保留下节列出的转换库。注册方言后，结构化 pass 仍须读取真实 TTIR 的 shape、stride 和 mask，才有信息生成相应操作。
+```python
+import os
 
-```cpp
-#include "mlir/Dialect/Linalg/IR/Linalg.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
 
-// 放入 loadCoralStructuredDialects(mlir::MLIRContext &context) 函数体。
-context.getOrLoadDialect<mlir::linalg::LinalgDialect>();
-context.getOrLoadDialect<mlir::memref::MemRefDialect>();
+"""S4 structured addressing, layout changes and control flow."""
+
+import triton
+import triton.language as tl
+
+
+@triton.jit(do_not_specialize=("M", "N", "SX", "SY"))
+def strided_bias(X, Bias, Y, M, N, SX, SY, BM: tl.constexpr, BN: tl.constexpr):
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    cols = tl.arange(0, BN)
+    valid = (rows[:, None] < M) & (cols[None, :] < N)
+    value = tl.load(X + rows[:, None] * SX + cols[None, :], valid, other=0)
+    bias = tl.load(Bias + cols, cols < N, other=0)
+    tl.store(Y + rows[:, None] * SY + cols[None, :], value + bias[None, :], valid)
+
+
+@triton.jit(do_not_specialize=("N", "R", "STRIDE"))
+def loop_sum(X, Y, N, R, STRIDE, BLOCK: tl.constexpr):
+    cols = tl.arange(0, BLOCK)
+    acc = tl.full((BLOCK,), 0, tl.int32)
+    pointer = X + cols
+    for _ in range(R):
+        acc += tl.load(pointer, cols < N, other=0)
+        pointer += STRIDE
+    tl.store(Y + cols, acc, cols < N)
+
+
+@triton.jit
+def transpose_tile(X, Y):
+    offsets = tl.arange(0, 8)
+    tile = tl.reshape(tl.load(X + offsets), (2, 4))
+    tl.store(Y + offsets, tl.reshape(tl.trans(tile), (8,)))
+
+
+@triton.jit(do_not_specialize=("R", "FLAG"))
+def scalar_while(X, Y, R, FLAG):
+    value = tl.load(X)
+    index = 0
+    while index < R:
+        if FLAG:
+            value += 2
+        else:
+            value -= 1
+        index += 1
+    tl.store(Y, value)
+
+@triton.jit(do_not_specialize=("M", "N", "SX", "SY"))
+def invalid_bias_mask(X, Bias, Y, M, N, SX, SY, BM: tl.constexpr, BN: tl.constexpr):
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    cols = tl.arange(0, BN)
+    valid = (rows[:, None] < M) & (cols[None, :] >= N)
+    value = tl.load(X + rows[:, None] * SX + cols[None, :], valid, other=0)
+    bias = tl.load(Bias + cols, cols < N, other=0)
+    tl.store(Y + rows[:, None] * SY + cols[None, :], value + bias[None, :], valid)
+
+
+from triton.backends.coral.driver import activate_coral
+from triton.backends.coral.qemu_transport import Core0QemuTransport
+from triton.backends.coral.runtime_abi import allocate_i32
+
+transport = Core0QemuTransport()
+session = activate_coral(transport)
+options = {"use_structured_pipeline": True, "qemu": True}
+
+m, n, sx, sy = 5, 5, 11, 9
+x_values = list(range(m * sx))
+bias_values = [4, -3, 10, 2, 17]
+x = allocate_i32(session, x_values)
+bias = allocate_i32(session, bias_values)
+y = allocate_i32(session, [-999] * (m * sy))
+compiled = strided_bias[(2,)](x, bias, y, m, n, sx, sy, BM=4, BN=8, **options)
+assert "linalg.generic" in compiled.asm["structured"]
+assert "memref.subview" in compiled.asm["bufferized"]
+assert compiled.asm["elf"].startswith(b"\x7fELF")
+assert [a["program_id"] for a in transport.launches] == [[0, 0, 0], [1, 0, 0]]
+assert y.read_i32() == [
+    x_values[row * sx + col] + bias_values[col] if col < n else -999
+    for row in range(m) for col in range(sy)
+]
+before = len(transport.launches)
+try:
+    strided_bias[(2,)](x, bias, y, m, n, 1000, sy, BM=4, BN=8, **options)
+except ValueError as error:
+    assert str(error) == "NC_UNSUPPORTED_LAYOUT"
+else:
+    raise AssertionError("out-of-range stride accepted")
+assert len(transport.launches) == before
+
+try:
+    invalid_bias_mask[(2,)](x, bias, y, m, n, sx, sy, BM=4, BN=8, **options)
+except ValueError as error:
+    assert "expected the signed rectangular mask" in str(error), error
+else:
+    raise AssertionError("wrong TTIR mask accepted")
+assert len(transport.launches) == before
+
+src = allocate_i32(session, range(21))
+for count in (0, 1, 3):
+    out = allocate_i32(session, [-7] * 8)
+    compiled = loop_sum[(1,)](src, out, 5, count, 7, BLOCK=8, **options)
+    assert "iter_args" in compiled.asm["structured"]
+    assert out.read_i32() == [sum(col + row * 7 for row in range(count)) for col in range(5)] + [-7] * 3
+
+src = allocate_i32(session, range(8))
+out = allocate_i32(session, [-7] * 8)
+compiled = transpose_tile[(1,)](src, out, **options)
+assert "linalg.transpose" in compiled.asm["structured"]
+assert out.read_i32() == [0, 4, 1, 5, 2, 6, 3, 7]
+
+src = allocate_i32(session, [10])
+for flag, expected in ((0, 7), (1, 16)):
+    out = allocate_i32(session, [-7])
+    compiled = scalar_while[(1,)](src, out, 3, flag, qemu=True)
+    assert out.read_i32() == [expected]
+print("PASS native structured core0: strided bias, padding, range rejection, recurrence, transpose and while")
 ```
 
-使用 TableGen 定义结构化 pass 时，把它会生成的 Linalg 和 MemRef dialect 写入 `dependentDialects`，保证独立运行 pass 时也会加载。构造操作的代码放在转换组件。Python 的 `make_structured()` 调用 pass，`make_bufferized()` 保存内存化结果。先按 5.5 对照三个 IR 产物，再把同一个实际 Triton 输入接进这条链。
+从 `triton-coral` 根目录执行：
 
-## 3. 把 5.5 的标准 pass 接到 C++ binding
-
-在 `triton_coral.cc` 的 include 区添加下列头文件。若把 pass 批次定义移入现有转换库，在对应 CMake 链接它们的库。`MLIRBufferizationTransforms`、`MLIRLinalgTransforms`、`MLIRMathToLibm`、`MLIRMathToLLVM`、`MLIRSCFToControlFlow`、`MLIRMemRefToLLVM`、`MLIRArithToLLVM`、`MLIRFuncToLLVM`、`MLIRControlFlowToLLVM`、`MLIRUBToLLVM`、`MLIRReconcileUnrealizedCasts`、`MLIRAffineToStandard`、`MLIRMemRefTransforms`、`MLIRArithTransforms`、`MLIRTensorTransforms`、`MLIRSCFTransforms` 应由该组件链接。
-
-```cpp
-#include "mlir/Conversion/Passes.h"
-#include "mlir/Dialect/Arith/Transforms/BufferizableOpInterfaceImpl.h"
-#include "mlir/Dialect/Bufferization/Transforms/FuncBufferizableOpInterfaceImpl.h"
-#include "mlir/Dialect/Bufferization/Transforms/Passes.h"
-#include "mlir/Dialect/Linalg/Passes.h"
-#include "mlir/Dialect/Linalg/Transforms/BufferizableOpInterfaceImpl.h"
-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
-#include "mlir/Dialect/MemRef/Transforms/Passes.h"
-#include "mlir/IR/BuiltinOps.h"
-#include "mlir/Dialect/SCF/Transforms/BufferizableOpInterfaceImpl.h"
-#include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
-#include "mlir/IR/DialectRegistry.h"
-#include "mlir/Pass/PassManager.h"
+```bash
+export CORAL_LLVM_ROOT="$PWD/../coralnpu-compiler/out/llvm-zvt/install"
+TRITON_CACHE_DIR="$(mktemp -d /tmp/coral-ch05-cache-XXXXXX)" \
+  .venv/bin/python third_party/coral/unittest/L05/structured_jit.py
 ```
 
-把下面的函数放在同一个编译单元的匿名命名空间。当前只给所需 op 注册 Bufferizable 接口。`func` 边界采用标准描述符，公开 kernel 的 ABI 适配由已有入口与内部函数的桥接负责。
-
-```cpp
-void registerCoralBufferization(mlir::MLIRContext &context) {
-  mlir::DialectRegistry registry;
-  mlir::arith::registerBufferizableOpInterfaceExternalModels(registry);
-  mlir::bufferization::func_ext::registerBufferizableOpInterfaceExternalModels(registry);
-  mlir::linalg::registerBufferizableOpInterfaceExternalModels(registry);
-  mlir::scf::registerBufferizableOpInterfaceExternalModels(registry);
-  mlir::tensor::registerBufferizableOpInterfaceExternalModels(registry);
-  context.appendDialectRegistry(registry);
-}
-
-void addCoralBufferize(mlir::PassManager &pm) {
-  mlir::bufferization::OneShotBufferizePassOptions options;
-  options.bufferizeFunctionBoundaries = true;
-  pm.addPass(mlir::bufferization::createOneShotBufferizePass(options));
-}
-
-void addCoralStandardLLVM(mlir::PassManager &pm) {
-  // [第 7 章挂接位] 启用 coral 方言后在此行之前插入 createLowerCoralTilePass()。
-  pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
-
-  // [衔接第 8 章数学库] 超越函数（math.exp/log/erf/sin/cos/tanh 等）先降为标准 C99 调用
-  // （expf/logf/...），不触碰 math.sqrt/absf/fma，留给下方 MathToLLVM 生成硬件指令。
-  pm.addPass(mlir::createConvertMathToLibmPass());
-
-  // [第 6 章挂接位] 启用 RVV 向量化后在此处追加 createConvertVectorToLLVMPass()。
-  pm.addPass(mlir::createSCFToControlFlowPass());
-  pm.addPass(mlir::memref::createExpandStridedMetadataPass());
-  pm.addPass(mlir::createLowerAffinePass());
-
-  // 所有使用 index 的转换统一用 RV32 位宽，避免描述符和地址运算变成 i64。
-  mlir::FinalizeMemRefToLLVMConversionPassOptions memrefOptions;
-  mlir::ArithToLLVMConversionPassOptions arithOptions;
-  mlir::ConvertFuncToLLVMPassOptions funcOptions;
-  mlir::ConvertControlFlowToLLVMPassOptions cfOptions;
-  memrefOptions.indexBitwidth = arithOptions.indexBitwidth = 32;
-  funcOptions.indexBitwidth = cfOptions.indexBitwidth = 32;
-  pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass(memrefOptions));
-  pm.addPass(mlir::createArithToLLVMConversionPass(arithOptions));
-  pm.addPass(mlir::createConvertMathToLLVMPass());
-  pm.addPass(mlir::createConvertFuncToLLVMPass(funcOptions));
-  pm.addPass(mlir::createConvertControlFlowToLLVMPass(cfOptions));
-  pm.addPass(mlir::createUBToLLVMConversionPass());
-  pm.addPass(mlir::createReconcileUnrealizedCastsPass());
-}
-```
-
-下面是 **5.6 收口时的 `init_triton_coral()` 完整注册视图**（完整沿用 2.1 的 `hello` / `add_to_llvmir`、5.1 的 `load_structured_dialects`，并追加 5.6 的结构化 Pass 绑定）：
-
-```cpp
-void init_triton_coral(py::module_ &m) {
-  m.doc() = "Python bindings to the Coral Triton backend";
-
-  // [沿用 2.1]
-  m.def("hello", []() { return "Hello from Coral backend!"; });
-
-  // [5.1 + 5.6] 加载 TTS/Linalg/Tensor/Bufferization 方言并注册 BufferizableOpInterface 外部模型。
-  m.def("load_structured_dialects", [](mlir::MLIRContext &context) {
-    loadCoralStructuredDialects(context);
-    registerCoralBufferization(context);
-  });
-
-  // [5.6 新增] 给结构化模块挂载 RV32 target triple 与 data layout。
-  m.def("set_structured_target", &setCoralStructuredTarget);
-
-  auto passBindings = m.def_submodule("passes");
-  // [沿用 2.1–4.3] 标量 + 1D Block 直接降级 Pass。
-  passBindings.def("add_to_llvmir", [](mlir::PassManager &pm) {
-    pm.addPass(mlir::triton::coral::createConvertTritonCoralToLLVM());
-  });
-  // [5.6 新增] 结构化 3 段 Pass 入口（第 6/7 章将直接在 addCoralStandardLLVM 中插入向量化与 coral.tile_mma）。
-  passBindings.def("add_to_structured", [](mlir::PassManager &pm) {
-    pm.addPass(mlir::triton::coral::createConvertTritonToStructured());
-  });
-  passBindings.def("add_bufferize", &addCoralBufferize);
-  passBindings.def("add_standard_llvm", &addCoralStandardLLVM);
-}
-```
-将下面的函数和上面的 pass helper 放到同一个编译单元，确保声明位于注册函数之前。完整 C++ 可直接对照 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp)。
-
-```cpp
-void setCoralStructuredTarget(mlir::ModuleOp module) {
-  // Same RV32/ILP32 target as the scalar conversion in Chapter 2.
-  auto *context = module.getContext();
-  module->setAttr(mlir::LLVM::LLVMDialect::getTargetTripleAttrName(),
-                  mlir::StringAttr::get(context, "riscv32-unknown-unknown-elf"));
-  module->setAttr(mlir::LLVM::LLVMDialect::getDataLayoutAttrName(),
-                  mlir::StringAttr::get(context, "e-m:e-p:32:32-i64:64-n32-S128"));
-}
-```
-
-在上面的 `make_llir()` 新路径分支中，输入已经是 `bufferized` 模块；在调用 `coral.passes.add_standard_llvm(pm)` 之前插入 5.5 的 DTCM scratch 预算与生命周期检查，随后导出文本 LLVM IR。
-
-保留 `make_elf()` 的静态链接流程。MemRef 内部函数由 5.5 的 wrapper 桥接，逐 kernel 核对描述符和公开 ABI。开始替换前可保留旧 AOT/JIT 路径做数值差分。切换后用累计用例验证旧语法也能走结构化主线。
-
-## 3.5 融合路线指南：采用 `triton-shared`（`TritonToLinalg`）+ `triton-ascend`（`tts`）
-
-如果你希望以最小工程量一次性覆盖 FlagTree / FlagGems 中大量标准 Triton 算子（而非逐个手写降级），推荐将 **`triton-ascend` 的最小 `tts` 方言**与 **微软 `triton-shared` 的通用 `TritonToLinalg`** 融合进同一个结构化主线——统一检查指针布局、mask、shape 和转换后的合法操作，再接入 Coral 目标降级。
-
-### 完整 6 步融合流水线
-
-```text
-[Step 1] TTIR 规范化 (inliner + canonicalize + cse)
-  │
-[Step 2] 指针结构化（triton-ascend 最小 tts + triton-shared PtrAnalysis）
-  │  - 规则 1D/2D/ND 指针与 scf.for 跨迭代指针 ──▶ tts.make_tensor_ptr / tts.load / tts.store
-  │  - 经 CoralTTSToMemRef 转为 memref.reinterpret_cast / memref.subview + tensor slice
-  │  - 非规则间接访存（gather/scatter，如 ptr + loaded_idx）──▶ 走 scf.for 逐元素回退，不强求 tts
-  │
-[Step 3] 通用计算降级（triton-shared TritonArithToLinalg + Coral 扩展）
-  │  - 张量 arith/math/broadcast/reduce/scan/trans ──▶ linalg.generic / reduce / transpose
-  │  - tt.extern_elementwise（来自 Ch08 libdevice.py）──▶ linalg.generic { func.call @asinf/... }
-  │  - tt.dot ──▶ linalg.matmul（带 cast_signed，直接对接 Ch07 coral.tile_mma）
-  │  - tt.get_program_id / num_programs ──▶ 沿用 Ch03 的末尾隐藏 NcKernelArgs* 指针！
-  │
-[Step 4] One-Shot Bufferize + DTCM 资源检查
-  │  - tensor ──▶ memref；小静态 memref.alloc 转为 memref.alloca / DTCM arena，严禁调宿主 malloc
-  │
-[Step 5] Coral 专属方言优化与向量化（零冲突直接复用！）
-  │  ├─ [Ch07 coral 方言]     linalg.matmul ──▶ coral.tile_mma ──▶ Zvt / FP16 微内核
-  │  ├─ [Ch06 RVV 向量化]     linalg.generic / reduce ──▶ vector.*
-  │  └─ [Ch09 单核存储]     依布局生成串行 DMA 计划 ──▶ core0
-  │
-[Step 6] Standard MLIR → RV32 LLVM IR (indexBitwidth = 32) → make_elf()
-     ConvertLinalgToLoops ──▶ ConvertMathToLibm (超越函数 -> C99 expf/logf/erff/...)
-     ──▶ ConvertVectorToLLVM ──▶ SCF/Affine/MemRef(32)/Arith(32)/MathToLLVM(硬件 sqrt/fma)/Func(32)/CF(32)/UB
-     ──▶ make_elf(): clang + ld.lld --gc-sections + start.S + entry_codegen + link.ld + libcoral_math.a
-```
-
-### 移植 `triton-shared` 到 Coral RV32 的 4 处必做本地化改造
-
-| 改造项 | `triton-shared` 默认行为（64 位 CPU 假设） | Coral RV32 裸机本地化改造（确保 Ch02–Ch10 连续） |
-| --- | --- | --- |
-| **1. 函数签名与坐标 ABI** | 把公开函数改成 64 位展开 MemRef 描述符，并在末尾追加 6 个 `i32`（`grid_x/y/z, pid_x/y/z`）。 | **沿用 3.0 的末尾隐藏 `const NcKernelArgs *args`**，公开入口仍走 Ch02–Ch04 的裸指针 `entry_codegen.py`（或薄 C MemRef 桥接），不占用 ABI v2/v3 的 `scalars[]` 槽位。 |
-| **2. `index` 位宽** | 默认 64 位（`i64` 描述符 offset/size/stride）。 | 所有 `*ToLLVM` Pass 统一设 **`indexBitwidth = 32`**，与 RV32 寄存器和 `uint32_t` ABI 帧一致。 |
-| **3. 动态堆分配拦截** | 允许 `memref.alloc` 降成外部宿主 `malloc()` / `free()`。 | Coral 裸机无堆分配器：Bufferize 后将小静态分配转为 `memref.alloca` 或 5.5 的 DTCM 静态 arena，超预算直接报 `NC_DTCM_CAPACITY`（交由 Ch09 DMA 切小 tile）。 |
-| **4. 数学函数两级顺序** | 依赖宿主 glibc/libm，未区分裸机硬件指令与超越函数。 | **先跑 `ConvertMathToLibmPass`**（把 `exp`/`log`/`erf`/`sin`/`cos`/`tanh` 降成 C99 `expf`/`logf`/...），**再跑 `ConvertMathToLLVMPass`**（把 `sqrt`/`absf`/`fma` 降成 RV32F 硬件指令），最后在 `make_elf()` 静态链接 `libcoral_math.a --gc-sections`（详见 [8.1 节](../ch08-single-core-coverage/01-type-op-extension.md)）。 |
-
-### 对四个方言的影响核对
-
-| 方言 | 在 `triton-shared + tts` 主线中的影响 | 唯一需对齐的接口契约 |
-| --- | --- | --- |
-| **`tts`（移植）** | **原生互补**：作为 `TritonToLinalg` 前置指针状态层，补强 `scf.for` 迭代指针分析。 | 退出 `structured` 阶段前清除全部 `tts` 占位。 |
-| **`coral`（Ch07）** | **零冲突直接复用**：工作在 `OneShotBufferize` 之后、`ConvertLinalgToLoops` 之前。 | 确认 `tt.dot -> linalg.matmul` 保留 `cast_signed` 属性（或继续由 7.1 的 `DotToLinalg.cpp` 接管 `tt.dot`）。 |
-| **`coral_mem`（Ch09）** | **零冲突直接复用**：工作在 `bufferized` 后的控制面/DMA 计划分支。 | 不依赖前端采用哪种 TTIR→Linalg 转换器。 |
-
-> **LLVM 24 适配提示**：上游 `triton-shared` / `triton-ascend` 多基于较旧版本的 LLVM/Triton，移植时不要整仓照搬，只抽最小 `TritonStructured (tts)` 方言 + `TritonToLinalg` 核心 Pass 适配到锁定 LLVM 24 API（如 `Op::create(rewriter, ...)`）。
+预期打印 `PASS native structured core0: strided bias, padding, range rejection, recurrence, transpose and while`。若标准 IR 出现 `NC_UNPLANNED_DTCM_STORAGE`，检查 bufferization 后是否引入了调用方工作区之外的分配或拷贝。真实 Coral 设备的装载和执行按本节 G4 验收。
 
 ## 4. 运行完整参考测试
 

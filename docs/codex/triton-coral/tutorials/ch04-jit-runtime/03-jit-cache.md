@@ -4,78 +4,332 @@
 
 `S3-03` 沿用 Triton 自带的进程内 kernel cache 和编译产物 cache。把 Coral ABI 与 wrapper 身份接进现有键，随后用 `S3.cache` 的三次标准 JIT 调用验证 miss、hit、miss。
 
-## 2. 在 compiler.py 生成签名和 ABI 元数据
+## 2. 补齐编译器输入文件
 
-引入 `from .runtime_abi import select_abi`。在现有 `CoralOptions` 加入下列字段，并在 `parse_options()` 拒绝现阶段没有实现的 instrumentation 模式。`abi_version=0` 表示根据运行时形参自动选择。
+先通过 3.1 的 `vector_add` AOT 测试。第 4 章继续使用同一 C++ lowering。保留 2.5 已确认的 `runtime/start.S`、`runtime/link.ld`，使用 4.2 的 `task_abi.h`、`entry_codegen.py` 和参数编解码文件。
 
-```python
-    abi_version: int = 0
-    num_ctas: int = 1
-    enable_fp_fusion: bool = False
-    launch_cooperative_grid: bool = False
-    extern_libs: tuple = ()
-    instrumentation_mode: str = ""
-    fpsan_homomorphic_casts: bool = False
+在 `third_party/coral/backend/runtime/` 新建以下三个文件。仅在 `qemu=True` 时链接配套 ELF，Coral ELF 本身仍使用 2.5 的入口与布局。
+
+### `linux_start.S`
+
+```asm
+.section .text.start,"ax",@progbits
+.globl _start
+_start:
+  # Linux already set sp. Run the exact ABI wrapper, then exit using Linux ecall.
+  call run_fixture
+  li a7, 93
+  ecall
 ```
 
-在 `parse_options()` 里构造 `CoralOptions` 后检查：
+### `linux_harness.c`
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+
+__attribute__((section(".shared"), aligned(16)))
+static unsigned char shared[0x4000];
+
+extern void kernel_entry(const void *frame);
+
+static long io(long syscall_id, long fd, void *buffer, size_t size) {
+  register long a0 __asm__("a0") = fd;
+  register void *a1 __asm__("a1") = buffer;
+  register long a2 __asm__("a2") = size;
+  register long a7 __asm__("a7") = syscall_id;
+  __asm__ volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a2), "r"(a7) : "memory");
+  return a0;
+}
+
+static int transfer(long syscall_id, long fd, void *buffer, size_t size) {
+  unsigned char *current = buffer;
+  while (size) {
+    long bytes = io(syscall_id, fd, current, size);
+    if (bytes <= 0)
+      return 1;
+    current += bytes;
+    size -= (size_t)bytes;
+  }
+  return 0;
+}
+
+int run_fixture(void) {
+  uint32_t frame[32];
+  if (transfer(63, 0, frame, sizeof(frame)) || transfer(63, 0, shared, sizeof(shared)))
+    return 2;
+  // The fixed-address buffer above makes frame addresses usable by RV32 code.
+  kernel_entry(frame);
+  return transfer(64, 1, shared, sizeof(shared)) ? 3 : 0;
+}
+```
+
+### `linux_link.ld`
+
+```ld
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+PHDRS {
+  text PT_LOAD FLAGS(5);
+  local PT_LOAD FLAGS(6);
+  shared PT_LOAD FLAGS(6);
+}
+SECTIONS {
+  . = 0x10000;
+  .text : { *(.text.start) *(.text .text.*) *(.rodata .rodata.*) } :text
+  . = ALIGN(4096);
+  .data : { *(.data .data.* .sdata .sdata.*) } :local
+  .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.*) } :local
+  . = 0x20000000;
+  .shared (NOLOAD) : { KEEP(*(.shared)) } :shared
+  /DISCARD/ : { *(.comment .note.* .eh_frame) }
+}
+```
+
+## 3. 完整替换 `backend/compiler.py`
+
+生成真实 TTIR 后读取函数的运行时参数类型，以选定 v2 或 v3。C++ Pass 生成 LLVM IR 后，先编译 kernel 与 ABI 包装的两个对象。两种 ELF 复用这两个对象。Coral ELF 返回给 Triton，QEMU 配套 ELF 存入编译元数据，随同一个编译缓存条目持久化。
+
+缓存身份涵盖目标、SDK 工具、启动代码、ABI 生成器和测试启动文件。`qemu` 与 `abi_version` 都属于编译选项。改变这些选项会生成不同缓存条目。
 
 ```python
+from base64 import b64encode
+import hashlib
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import ModuleType
+from typing import Dict
+
+from triton._C.libtriton import coral, ir, llvm, passes
+from triton.backends.compiler import BaseBackend, GPUTarget, Language
+
+from .entry_codegen import emit_entry
+from .runtime_abi import select_abi
+
+# [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
+_BACKEND_DIR = Path(__file__).resolve().parent
+_RUNTIME = _BACKEND_DIR / "runtime"
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "linux_start.S", "linux_harness.c", "linux_link.ld")
+
+# [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
+# RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。
+_CORAL_TARGET = "--target=riscv32-unknown-elf"
+_CORAL_FLAGS = ("-march=rv32imf_zicsr", "-mabi=ilp32", "-mno-relax")
+
+
+def _aot_opt() -> str:
+  # 默认用 -O2，允许通过 CORAL_AOT_OPT=0 切到 -O0 核对未优化指令。
+  level = os.environ.get("CORAL_AOT_OPT", "2")
+  if level not in ("0", "2"):
+    raise ValueError("CORAL_AOT_OPT must be 0 or 2")
+  return f"-O{level}"
+
+
+def _sdk_tool(name: str) -> Path:
+  # 优先读取 CORAL_LLVM_ROOT，其次兼容你 2.1~2.3 脚本里的 LLVM_SYSPATH，
+  # 最后回退到 triton-coral 同级目录下的锁定 SDK 路径，避免打坏旧测试脚本。
+  root = os.environ.get("CORAL_LLVM_ROOT") or os.environ.get("LLVM_SYSPATH")
+  if root:
+    sdk_root = Path(root).resolve()
+  else:
+    repo_root = _BACKEND_DIR.parents[2]  # third_party/coral/backend -> triton-coral
+    sdk_root = (repo_root.parent / "coralnpu-compiler/out/llvm-zvt/install").resolve()
+  tool = sdk_root / "bin" / name
+  if not tool.is_file() or not os.access(tool, os.X_OK):
+    raise RuntimeError(
+        f"Coral LLVM tool unavailable: {tool} "
+        "(set CORAL_LLVM_ROOT or LLVM_SYSPATH to the pinned Coral LLVM SDK)"
+    )
+  return tool
+
+
+# [沿用 1.3–2.3] 编译选项数据类
+@dataclass(frozen=True)
+class CoralOptions:
+  arch: str = "coral-rv32"
+  num_warps: int = 1
+  num_stages: int = 1
+  debug: bool = False
+  sanitize_overflow: bool = False
+  abi_version: int = 0
+  qemu: bool = False
+  num_ctas: int = 1
+  enable_fp_fusion: bool = False
+  extern_libs: tuple = ()
+  launch_cooperative_grid: bool = False
+  instrumentation_mode: str = ""
+  fpsan_homomorphic_casts: bool = False
+
+  def hash(self):
+    key = "_".join([f"{k}-{v}" for k, v in self.__dict__.items()])
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+class CoralBackend(BaseBackend):
+
+  # [沿用 1.3–2.3] 同时兼容教学 target "coral-rv32" 与硬件 ISA 名 "rv32imf_zve32x"
+  @staticmethod
+  def supports_target(target: GPUTarget) -> bool:
+    return (
+        target.backend == "coral"
+        and target.arch in ("coral-rv32", "rv32imf_zve32x")
+        and target.warp_size == 1
+    )
+
+  def __init__(self, target: GPUTarget) -> None:
+    super().__init__(target)
+    self.binary_ext = "elf"
+
+  # [2.5 升级] 将工具链、runtime 文件与 entry_codegen.py 纳入缓存键，改脚本后自动失效旧缓存
+  def hash(self) -> str:
+    digest = hashlib.sha256(
+        repr((self.target, _CORAL_TARGET, _CORAL_FLAGS, _aot_opt())).encode()
+    )
+    for name in _RUNTIME_FILES:
+      digest.update(name.encode())
+      digest.update(hashlib.sha256((_RUNTIME / name).read_bytes()).digest())
+    for name in ("compiler.py", "entry_codegen.py", "runtime_abi.py", "abi.py"):
+      digest.update(hashlib.sha256((_BACKEND_DIR / name).read_bytes()).digest())
+    for name in ("clang", "ld.lld"):
+      tool = _sdk_tool(name)
+      stat = tool.stat()
+      digest.update(repr((str(tool), stat.st_size, stat.st_mtime_ns)).encode())
+    return digest.hexdigest()
+
+  # [沿用 1.3–2.3]
+  def parse_options(self, options: dict) -> CoralOptions:
+    opts = {
+        k: options[k]
+        for k in CoralOptions.__dataclass_fields__.keys()
+        if k in options and options[k] is not None
+    }
     result = CoralOptions(**opts)
     if type(result.abi_version) is not int or result.abi_version not in (0, 2, 3):
       raise ValueError("NC_ABI_VERSION")
-    if (result.num_warps != 1 or result.num_ctas != 1 or result.launch_cooperative_grid
-        or result.enable_fp_fusion or result.extern_libs
-        or result.instrumentation_mode or result.fpsan_homomorphic_casts):
-      raise ValueError("NC_UNSUPPORTED_INSTRUMENTATION")
+    if not (result.num_warps == result.num_ctas == 1
+            and not result.launch_cooperative_grid and not result.extern_libs
+            and not result.instrumentation_mode and not result.fpsan_homomorphic_casts):
+      raise ValueError("NC_UNSUPPORTED_OPTIONS")
     return result
-```
 
-在 `make_ttir()` 的 inliner 之后，用实际 IR 函数的调用顺序替换原来的字符串正则和默认名字。`get_function_signature()` 返回去掉 constexpr 之后的类型。C++ lowering 仍负责核对指针空间和所用操作。
+  def load_dialects(self, context) -> None:
+    pass
 
-```python
+  def pack_metadata(self, metadata):
+    return (
+        metadata.num_warps,
+        getattr(metadata, "num_ctas", 1),
+        getattr(metadata, "shared", 0),
+    )
+
+  def get_codegen_implementation(self, options):
+    return {}
+
+  def get_module_map(self) -> Dict[str, ModuleType]:
+    return {}
+
+  # =========================================================================
+  # Stage 流水线处理函数
+  # =========================================================================
+  @staticmethod
+  def make_ttir(mod, metadata, options):
+    """阶段 1：TTIR 优化（内联）并提取函数名与运行时参数签名。"""
+    pm = ir.pass_manager(mod.context)
+    pm.enable_debug()
+    passes.common.add_inliner(pm)
+    pm.run(mod, "coral_make_ttir")
+
     name = mod.get_entry_func_name()
     if not name:
-      raise ValueError("expected one Coral kernel entry")
-    kinds = mod.get_function_signature(mod.get_function(name))
-    metadata["name"] = name
-    metadata["coral_arg_kinds"] = list(kinds)
-    metadata["abi_version"] = select_abi(kinds, options.abi_version)
-    metadata["shared"] = 0
-    metadata["warp_size"] = 1
-    metadata["num_warps"] = 1
+      raise ValueError("expected a Coral kernel entry")
+    kinds = list(mod.get_function_signature(mod.get_function(name)))
+    metadata.update(name=name, coral_arg_kinds=kinds, abi_version=select_abi(kinds, options.abi_version),
+                    num_warps=options.num_warps, shared=0, warp_size=1)
     return mod
+
+  # [沿用 2.1–2.4]
+  @staticmethod
+  def make_llir(src, metadata, options):
+    """阶段 2：将 TTIR 降级为 LLVM 方言并导出文本 LLVM IR。"""
+    pm = ir.pass_manager(src.context)
+    pm.enable_debug()
+    coral.passes.add_to_llvmir(pm)
+    pm.run(src, "coral_make_llir")
+
+    context = llvm.context()
+    return str(llvm.to_module(src, context))
+
+  # [2.5 升级：替换第 1 章的占位 dummy_elf]
+  def entry_source(self, metadata):
+    return emit_entry(metadata["name"], metadata["coral_arg_kinds"], metadata["abi_version"])
+
+  def make_elf(self, src, metadata, options):
+    """阶段 3：将文本 LLVM IR 编译并与动态生成的裸机入口层链接为静态 RV32 ELF（返回 bytes）。"""
+    name = metadata["name"]
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+      raise ValueError(f"invalid Coral kernel symbol: {name!r}")
+
+    kinds = list(metadata.get("coral_arg_kinds", []))
+    clang = str(_sdk_tool("clang"))
+    linker = str(_sdk_tool("ld.lld"))
+
+    def run(*command):
+      result = subprocess.run(command, capture_output=True, text=True)
+      if result.returncode:
+        raise RuntimeError(f"Coral ELF build failed for {name}:\n{result.stderr}")
+
+    with TemporaryDirectory(prefix="triton-coral-elf-") as directory:
+      work = Path(directory)
+      llir = work / "kernel.ll"
+      llir.write_text(src, encoding="utf-8")
+
+      target = (_CORAL_TARGET, *_CORAL_FLAGS)
+      kernel_o = work / "kernel.o"
+      start_o = work / "start.o"
+      entry_o = work / "entry.o"
+      elf = work / "kernel.elf"
+
+      # 1. 把 Triton 导出的 LLVM IR 编译成可重定位目标文件 kernel.o。
+      run(clang, *target, _aot_opt(), "-c", str(llir), "-o", str(kernel_o))
+      # 2. 汇编裸机启动代码 start.S -> start.o。
+      run(clang, *target, "-c", str(_RUNTIME / "start.S"), "-o", str(start_o))
+
+      entry_src = work / "entry.c"
+      entry_src.write_text(self.entry_source(metadata), encoding="utf-8")
+      run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
+          "-I", str(_RUNTIME), "-c", str(entry_src), "-o", str(entry_o))
+
+      # 4. 静态链接三个目标文件；--no-undefined 保证零未解析符号。
+      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+          "-T", str(_RUNTIME / "link.ld"),
+          str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
+
+      if options.qemu:
+        linux_start = work / "linux_start.o"
+        harness = work / "linux_harness.o"
+        linux_elf = work / "linux.elf"
+        run(clang, *target, "-c", str(_RUNTIME / "linux_start.S"), "-o", str(linux_start))
+        run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
+            "-c", str(_RUNTIME / "linux_harness.c"), "-o", str(harness))
+        run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+            "-T", str(_RUNTIME / "linux_link.ld"),
+            str(linux_start), str(harness), str(entry_o), str(kernel_o), "-o", str(linux_elf))
+        # Keep the optional paired ELF in Triton's cache metadata.
+        metadata["qemu_elf"] = b64encode(linux_elf.read_bytes()).decode("ascii")
+
+      # Triton 规范要求最终二进制阶段返回 bytes。
+      return elf.read_bytes()
+
+  # [沿用 1.3–2.3]
+  def add_stages(self, stages: dict, options: CoralOptions, language: Language) -> None:
+    stages["ttir"] = lambda src, metadata: self.make_ttir(src, metadata, options)
+    stages["llir"] = lambda src, metadata: self.make_llir(src, metadata, options)
+    stages["elf"] = lambda src, metadata: self.make_elf(src, metadata, options)
 ```
-
-> **衔接说明**：3.0 节已经统一使用了 `metadata["coral_arg_kinds"]` 与 `emit_entry()`；接入本节后只需把 `abi_version` 一并写入 `metadata` 并在 `make_elf()` 中传入 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])`，无需重命名旧字段。
-
-六个运行时 i32 默认需要 v3，显式 `abi_version=2` 的 AOT 要报 `NC_ABI_CAPACITY`。
-
-这些默认字段也供锁定 Triton 的 `JITFunction._call_hook()` 读取。缺少 `num_ctas` 或 `extern_libs` 时，产物可能已经编译成功，缓存事件 hook 仍会因 `AttributeError` 中断。完整设置见 [参考编译器](../../examples/ch04/compiler.py)。
-
-## 3. 在既有键上加入 Coral 代码身份
-
-保留 [2.5 的缓存身份](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 和 `CoralOptions.hash()`。先从仓库根目录将 LLVM 锁定文件同步到 backend 目录，避免运行时 `hash()` 报 `FileNotFoundError`：
-
-```bash
-cp cmake/llvm-info.json third_party/coral/backend/llvm-info.json
-```
-
-然后把 [2.5 节 `CoralBackend.hash()`](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中单独哈希 `entry_codegen.py` 的 3 行，统一升级为下面这段（把 `compiler.py`、`entry_codegen.py`、`runtime_abi.py` 和 `llvm-info.json` 一次性纳入缓存键，避免重复哈希 `entry_codegen.py`）：
-
-```python
-    # [4.3 升级：替代 2.5 单独的 entry_codegen.py 摘要]
-    for name in ("compiler.py", "entry_codegen.py", "runtime_abi.py"):
-      # 生成入口或参数选择规则改变，旧 ELF 就可能不再满足调用契约。
-      digest.update(name.encode("utf-8"))
-      digest.update(hashlib.sha256((_BACKEND_DIR / name).read_bytes()).digest())
-    sdk_lock = _BACKEND_DIR / "llvm-info.json"
-    digest.update(hashlib.sha256(sdk_lock.read_bytes()).digest())
-```
-
-至此，第 4 章收口时的 `backend/compiler.py` 流水线契约完全稳定：`make_ttir()` 写入 `name` / `coral_arg_kinds` / `abi_version`，`make_llir()` 调用 3.1 的 `coral.passes.add_to_llvmir(pm)`，`make_elf()` 调用 4.2 的 `emit_entry(name, metadata["coral_arg_kinds"], metadata["abi_version"])`——第 5 章将在此基线上无痛追加结构化阶段。
-
-把根目录 `cmake/llvm-info.json` 的锁定信息包含进已安装的 backend 包资源，并随 SDK 更新同步。目标及修订号的校验沿用项目中的 LLVM SDK 锁定规则。`CoralOptions.hash()` 会纳入 `abi_version`，因此强制 v2 和自动选择不会混用缓存。`N` 的普通运行时值和输入数据字节不应该进入这个层的缓存键。Triton 仍可能按值 1、类型或对齐做特化，确需保证动态 ABI 的形参用 `do_not_specialize` 标记。
 
 ## 4. 验证三次调用
 

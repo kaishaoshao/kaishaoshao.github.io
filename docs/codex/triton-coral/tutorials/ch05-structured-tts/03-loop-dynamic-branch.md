@@ -126,3 +126,188 @@ static mlir::LogicalResult resolveStructuredState(
   return mlir::success();
 }
 ```
+
+## 正式结构化阶段的循环匹配器
+
+将下面两个文件存入 `third_party/coral/backend/`。循环匹配器检查上下界、初始累加、指针步进和实际 store，随后用标准 SCF 与 MemRef 表达。5.6 用零轮、一轮、三轮逐项核对结果。标量 while 和动态 if 沿用第 2 章 C++ Pass 并单独回归。
+
+### `loop_lowering.py`
+
+```python
+"""Match a masked additive SCF recurrence at the TTIR boundary."""
+from pathlib import Path
+import re
+
+from triton._C.libtriton import ir
+
+
+def lower_loop_sum(path):
+    context = ir.context()
+    ir.load_dialects(context)
+    module = ir.parse_mlir_module(str(path), context)
+    name = module.get_entry_func_name()
+    if not module.verify() or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise ValueError("expected a verified loop kernel")
+    if module.get_function_signature(module.get_function(name)) != ["*i32", "*i32", "i32", "i32", "i32"]:
+        raise ValueError("expected X, Y, N, R, STRIDE")
+    ops = []
+    module.walk(lambda op: ops.append(op))
+    by_value = {op.get_result(i).id(): op for op in ops for i in range(op.get_num_results())}
+    used = set()
+
+    def expect(condition, reason):
+        if not condition:
+            raise ValueError(reason)
+
+    def unique(tag):
+        selected = [op for op in ops if op.get_name() == tag]
+        expect(len(selected) == 1, f"expected exactly one {tag}")
+        return selected[0]
+
+    def mark(op):
+        used.add(tuple(op.get_result(i).id() for i in range(op.get_num_results())))
+        return op
+
+    def producer(value, tag, count):
+        op = by_value.get(value.id())
+        expect(op is not None and op.get_name() == tag and op.get_num_operands() == count, f"expected {tag}")
+        return mark(op)
+
+    def unary(value, tag):
+        return producer(value, tag, 1).get_operand(0)
+
+    def same(value, other):
+        expect(value.id() == other.id(), "mismatched loop SSA operand")
+
+    def constant(value, expected):
+        op = producer(value, "arith.constant", 0)
+        expect(op.get_constant_value() == expected, "unexpected recurrence constant")
+
+    def check_memory(op):
+        expect(not op.get_bool_attr("isVolatile") and not op.get_bool_attr("ignore_cta")
+               and all(op.get_int_attr(key) in (None, 0) for key in ("cache", "evict")),
+               "unsupported loop memory options")
+
+    unique("tt.func")
+    store = unique("tt.store")
+    ret = unique("tt.return")
+    loop = mark(unique("scf.for"))
+    yld = unique("scf.yield")
+    block, body = store.get_block(), yld.get_block()
+    expect(ret.get_block().id() == block.id() == loop.get_block().id(), "expected straight-line entry")
+    expect(loop.get_num_operands() == 5 and loop.get_num_results() == 2
+           and yld.get_num_operands() == 2 and store.get_num_operands() == 3, "unexpected loop signature")
+    x, y, n, rounds, stride = (block.get_argument(i) for i in range(5))
+    def bound(value):
+        op = by_value.get(value.id())
+        if op is not None and op.get_name() == "arith.bitcast":
+            source = mark(op).get_operand(0)
+            expect(str(source.get_type()) == str(value.get_type()) == "i32", "unexpected cast")
+            return source
+        return value
+
+    constant(bound(loop.get_operand(0)), 0)
+    same(bound(loop.get_operand(1)), rounds)
+    constant(bound(loop.get_operand(2)), 1)
+    constant(loop.get_operand(3), 0)
+
+    init = producer(loop.get_operand(4), "tt.addptr", 2)
+    same(unary(init.get_operand(0), "tt.splat"), x)
+    cols = init.get_operand(1)
+    range_op = producer(cols, "tt.make_range", 0)
+    width = range_op.get_int_attr("end")
+    expect(range_op.get_int_attr("start") == 0 and width is not None and 1 <= width <= 64,
+           "expected a bounded zero-based range")
+
+    def mask(value):
+        cmp = producer(value, "arith.cmpi", 2)
+        expect(cmp.get_int_attr("predicate") == 2, "expected signed less-than")
+        same(cmp.get_operand(0), cols)
+        same(unary(cmp.get_operand(1), "tt.splat"), n)
+
+    acc, pointer = body.get_argument(1), body.get_argument(2)
+    total = producer(yld.get_operand(0), "arith.addi", 2)
+    same(total.get_operand(0), acc)
+    load = producer(total.get_operand(1), "tt.load", 3)
+    check_memory(load)
+    same(load.get_operand(0), pointer)
+    mask(load.get_operand(1))
+    constant(load.get_operand(2), 0)
+    advance = producer(yld.get_operand(1), "tt.addptr", 2)
+    same(advance.get_operand(0), pointer)
+    same(unary(advance.get_operand(1), "tt.splat"), stride)
+    out = producer(store.get_operand(0), "tt.addptr", 2)
+    check_memory(store)
+    same(unary(out.get_operand(0), "tt.splat"), y)
+    same(out.get_operand(1), cols)
+    same(store.get_operand(1), loop.get_result(0))
+    mask(store.get_operand(2))
+
+    for op in ops:
+        tag = op.get_name()
+        if tag in {"builtin.module", "tt.func", "tt.return", "tt.store", "scf.yield"}:
+            continue
+        expect(op.get_num_results() > 0, f"unexpected side effect {tag}")
+        values = tuple(op.get_result(i).id() for i in range(op.get_num_results()))
+        if values in used:
+            continue
+        if (str(op.get_result(0).get_type()) == "i32" and
+                (tag == "ub.poison" or tag == "arith.constant" and op.get_constant_value() == 0)):
+            continue
+        raise ValueError(f"unexpected loop operation {tag}")
+
+    source = Path(__file__).with_name("dynamic-control.mlir").read_text()
+    source = source.split("func.func @scalar_while", 1)[0]
+    return (source.replace("@loop_sum(", f"@{name}(", 1)
+            .replace("%eight = arith.constant 8", f"%eight = arith.constant {width}", 1), width)
+```
+
+### `dynamic-control.mlir`
+
+```mlir
+func.func @loop_sum(%x: memref<?xi32>, %y: memref<?xi32>,
+                    %n: index, %rounds: index, %stride: index) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %eight = arith.constant 8 : index
+  %init = arith.constant 0 : i32
+  %active = arith.minsi %n, %eight : index
+  scf.for %col = %zero to %active step %one {
+    // 第 r 轮的 offset 为 col+r*stride。第 0 轮从 col 开始。
+    %last, %total = scf.for %r = %zero to %rounds step %one
+        iter_args(%offset = %col, %sum = %init) -> (index, i32) {
+      %value = memref.load %x[%offset] : memref<?xi32>
+      %next_sum = arith.addi %sum, %value : i32
+      %next_offset = arith.addi %offset, %stride : index
+      scf.yield %next_offset, %next_sum : index, i32
+    }
+    memref.store %total, %y[%col] : memref<?xi32>
+  }
+  return
+}
+
+func.func @scalar_while(%initial: i32, %rounds: i32, %flag: i32) -> i32 {
+  %zero = arith.constant 0 : i32
+  %one = arith.constant 1 : i32
+  %two = arith.constant 2 : i32
+  %flag_set = arith.cmpi ne, %flag, %zero : i32
+  %final_i, %final_value = scf.while (%i = %zero, %value = %initial)
+      : (i32, i32) -> (i32, i32) {
+    %more = arith.cmpi slt, %i, %rounds : i32
+    scf.condition(%more) %i, %value : i32, i32
+  } do {
+  ^bb0(%i: i32, %value: i32):
+    // if 的两个分支都交回一个新值，供 while 回边使用。
+    %next_value = scf.if %flag_set -> i32 {
+      %increased = arith.addi %value, %two : i32
+      scf.yield %increased : i32
+    } else {
+      %decreased = arith.subi %value, %one : i32
+      scf.yield %decreased : i32
+    }
+    %next_i = arith.addi %i, %one : i32
+    scf.yield %next_i, %next_value : i32, i32
+  }
+  return %final_value : i32
+}
+```

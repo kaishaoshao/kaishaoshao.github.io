@@ -2,11 +2,11 @@
 
 ## 1. 这节课做什么
 
-任务 `S4-01` 从 `strided_bias` 的二维 stride 和 `loop_sum` 的循环访存出发，分析地址如何从 TTIR 转到 SCF、Tensor 和 Linalg。`tts` 在这里承担结构化指针分析与下一步 IR 重写之间的状态交接。
+本节是独立的 TTS 移植练习。5.6 的首批正式结构化模式使用标准 SCF、Linalg 和 MemRef。任务 `S4-01` 从 `strided_bias` 的二维 stride 和 `loop_sum` 的循环访存出发，分析地址如何从 TTIR 转到 SCF、Tensor 和 Linalg。`tts` 在这里承担结构化指针分析与下一步 IR 重写之间的状态交接。
 
 `TritonStructured` 定义在 **Triton Ascend** 的 `third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td`，注册名为 `tts`，C++ 命名空间为 `mlir::tts`。`tts.get_structured_state` 是指针分析用的占位操作，携带结构化值以及 offset、stride。AscendNPU-IR 的架构文档另列 HFusion、HIVM、HACC、Annotation 和 Scope。 [Triton Ascend 的 tts 定义](https://github.com/triton-lang/triton-ascend/blob/main/third_party/ascend/include/Dialect/TritonStructured/IR/TritonStructuredDialect.td) · [AscendNPU-IR 架构](https://github.com/Ascend/AscendNPU-IR/blob/master/docs/source/zh_cn/introduction/architecture.md)
 
-在 Coral 工程中可以把移植代码放在 `third_party/coral/include/Dialect/TritonStructured/` 和配套的 `lib/Dialect/TritonStructured/`。目录归 Coral 后端维护，方言名由 TableGen 的 `let name = "tts"` 决定。Ch05 的转换 pass 加载独立的 `tts`。`tts.get_structured_state` 与后续 `coral.tile_mma` 各属自己的命名空间。如果按计划把两者都注册，`tts` 计作移植进来的方言，`coral` 计作 Coral 自研目标方言。
+在 Coral 工程中可以把移植代码放在 `third_party/coral/include/Dialect/TritonStructured/` 和配套的 `lib/Dialect/TritonStructured/`。目录归 Coral 后端维护，方言名由 TableGen 的 `let name = "tts"` 决定。在本节独立练习中由加载接口注册 `tts`。`tts.get_structured_state` 与后续 `coral.tile_mma` 各属自己的命名空间。如果按计划把两者都注册，`tts` 计作移植进来的方言，`coral` 计作 Coral 自研目标方言。
 
 ## 2. 先定位完整代码与测试
 
@@ -46,7 +46,7 @@ add_subdirectory(lib/Dialect/TritonStructured/IR)
 #   TritonStructuredIR
 ```
 
-在 `triton_coral.cc` 增加头文件，然后在初始化 Coral 模块的函数里暴露加载接口。`backend/compiler.py` 的 `load_dialects()` 调用 `coral.load_structured_dialects(context)`。增量编译后启用这个方法。在 `CoralBackend` 中替换原来的空实现。
+在 `triton_coral.cc` 增加头文件，然后在初始化 Coral 模块的函数里暴露加载接口。验证这一条 TTS 移植路线时，`backend/compiler.py` 的 `load_dialects()` 调用 `coral.load_structured_dialects(context)`。增量编译后启用这个方法。在 `CoralBackend` 中替换原来的空实现。
 
 ```python
   def load_dialects(self, context):
@@ -66,7 +66,7 @@ m.def("load_structured_dialects", [](mlir::MLIRContext &context) {
 移植头里若带有全局 `using namespace`，可改用局部限定名，避免污染其他 conversion 头文件。先检查 TableGen、库与绑定，再接指针重写。
 
 ```bash
-./scripts/build-coral.sh
+cmake --build build/coral-llvm24 --target triton --parallel 4
 .venv/bin/python - <<'PY'
 from triton._C.libtriton import coral, ir
 

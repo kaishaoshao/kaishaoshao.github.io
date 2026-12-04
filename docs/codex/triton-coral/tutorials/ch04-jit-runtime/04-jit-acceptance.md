@@ -4,6 +4,94 @@
 
 `S3-04` 从现有 `kernel[grid](...)` 进入，验证回读、零 Grid 和特化缓存，再连接协议 2 runner。G3 通过依赖真实设备或 RTL 的启动证据。
 
+## 验证正式后端的单核 JIT
+
+完成 4.1–4.3 后，把下面的测试保存为 `third_party/coral/unittest/L04/core0_jit.py`。测试直接导入正式 `triton.backends.coral` 模块，由第 3 章 C++ Pass 生成 LLVM IR。使用核心参数和运行时 ABI，核对尾块、防越界写、两次编译、零 Grid 和 v3 六标量。
+
+```python
+import os
+
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+
+import triton
+import triton.language as tl
+from triton import knobs
+from triton.compiler import ASTSource
+
+from triton.backends.coral.driver import activate_coral
+from triton.backends.coral.qemu_transport import Core0QemuTransport
+from triton.backends.coral.runtime_abi import DeviceBuffer, allocate_i32
+
+
+@triton.jit(do_not_specialize=("N",))
+def vector_add(X, Y, Z, N, BLOCK: tl.constexpr, DELTA: tl.constexpr):
+    ids = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    valid = ids < N
+    a = tl.load(X + ids, mask=valid, other=0)
+    b = tl.load(Y + ids, mask=valid, other=0)
+    tl.store(Z + ids, a + b + DELTA, mask=valid)
+
+
+@triton.jit(do_not_specialize=("A", "B", "C", "D", "E", "F"))
+def six_scalars(X, Y, A, B, C, D, E, F):
+    tl.store(Y, tl.load(X) + A + B + C + D + E + F)
+
+
+transport = Core0QemuTransport()
+session = activate_coral(transport)
+x = allocate_i32(session, range(37))
+y = allocate_i32(session, [7] * 37)
+z = allocate_i32(session, [-999] * 40)
+hits = []
+knobs.runtime.jit_post_compile_hook = lambda **event: hits.append(event["key"])
+
+for delta in (1, 1, 7):
+    before = len(transport.launches)
+    kernel = vector_add[(3,)](x, y, z, 37, BLOCK=16, DELTA=delta, qemu=True)
+    assert kernel.asm["elf"].startswith(b"\x7fELF")
+    assert [a["program_id"] for a in transport.launches[before:]] == [[0, 0, 0], [1, 0, 0], [2, 0, 0]]
+    assert z.read_i32() == [i + 7 + delta for i in range(37)] + [-999] * 3
+assert len(hits) == 2, hits
+
+before = len(transport.launches)
+vector_add[(0,)](x, y, z, 37, BLOCK=16, DELTA=7, qemu=True)
+assert len(transport.launches) == before
+small_in = allocate_i32(session, [12])
+small_out = allocate_i32(session, [-1])
+six_scalars[(1,)](small_in, small_out, -2, 3, 5, 9, 3, 4, qemu=True)
+assert small_out.read_i32() == [34]
+assert transport.launches[-1]["version"] == 3
+assert len(transport.launches[-1]["scalars"]) == 6
+before = len(transport.launches)
+try:
+    bad = DeviceBuffer(session, x.address, x.length)
+    vector_add[(3,)](bad, y, z, 37, BLOCK=16, DELTA=7, qemu=True)
+except ValueError as error:
+    assert str(error) == "NC_INVALID_BUFFER"
+else:
+    raise AssertionError("unowned buffer accepted")
+assert len(transport.launches) == before
+
+source = ASTSource(six_scalars, {"X": "*i32", "Y": "*i32", **dict.fromkeys("ABCDEF", "i32")})
+try:
+    triton.compile(source, target=triton.runtime.driver.active.get_current_target(), options={"abi_version": 2})
+except ValueError as error:
+    assert str(error) == "NC_ABI_CAPACITY"
+else:
+    raise AssertionError("ABI v2 accepted six runtime scalars")
+print("PASS native core0: JIT grid, output guards, cache, zero grid and ABI v3")
+```
+
+在 `triton-coral` 根目录运行。首次执行使用独立缓存目录，以便观察编译数字。
+
+```bash
+export CORAL_LLVM_ROOT="$PWD/../coralnpu-compiler/out/llvm-zvt/install"
+TRITON_CACHE_DIR="$(mktemp -d /tmp/coral-ch04-cache-XXXXXX)" \
+  .venv/bin/python third_party/coral/unittest/L04/core0_jit.py
+```
+
+预期打印 `PASS native core0: JIT grid, output guards, cache, zero grid and ABI v3`。QEMU 执行的是同一 kernel 对象和 ABI 入口对象链接成的 Linux 测试镜像。Coral ELF 的 RTL 装载、时序和硬件完成证据由本节 G3 设备门禁验证。
+
 ## 2. 先跑可执行的参考测试
 
 从教程仓库根目录执行。要求当前 Triton venv、锁定的 LLVM SDK 和 `qemu-riscv32`。Ubuntu/WSL 可从 `qemu-user` 包获得该命令。已有 QEMU 路径时也可给脚本传 `--qemu /path/to/qemu-riscv32`。

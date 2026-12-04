@@ -9,7 +9,7 @@
 > **关于阶段代号与状态标签**：
 > - **状态标签含义**：目录中的 `[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]` 反映的是 `triton-coral` 后端工程主线的落地进度，而非教程是否已撰写。
 > - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–10 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = S7`、`第 10 章 = S6`、`第 11 章 = S10`（含历史任务号 `S7-05`、`S9-01`、`S9-02`）。
-> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式主线接入并辅以独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
+> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式后端的单核 QEMU 练习，并保留独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
 
 ---
 
@@ -73,7 +73,7 @@
 - [5.3 节：让循环状态与运行时分支保持源语义](tutorials/ch05-structured-tts/03-loop-dynamic-branch.md) `[待工程落地]`
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](tutorials/ch05-structured-tts/04-linalg-tensor.md) `[待工程落地]`
 - [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](tutorials/ch05-structured-tts/05-bufferization-llvm.md) `[待工程落地]`
-- [5.6 节：收敛到结构化主线（triton-shared + TTS 完整降级路线）](tutorials/ch05-structured-tts/06-converge-structured.md) `[待工程落地]`
+- [5.6 节：接通结构化编译与 core0 验收](tutorials/ch05-structured-tts/06-converge-structured.md) `[待工程落地]`
 
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) `[待工程落地]`

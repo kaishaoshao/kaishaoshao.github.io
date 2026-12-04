@@ -13,7 +13,7 @@
 
 ## 2. 先运行完整参考源码
 
-[examples/ch04/run.py](../../examples/ch04/run.py) 是从导入到执行都能运行的一套独立参考原型，按 [4.4 的命令](04-jit-acceptance.md#2-先跑可执行的参考测试) 直接启动。注意其中 [lower.py](../../examples/ch04/lower.py) 是为了解耦 JIT 运行时调试而写的受限 Python `TTIR → C` 转译原型，仅用于参考验证；移入正式 backend 时，kernel 降级仍走第 2–3 章和第 5 章的 C++ MLIR 流水线，本节只迁入 driver、launcher、ABI 和缓存逻辑。
+[examples/ch04/run.py](../../examples/ch04/run.py) 是从导入到执行都能运行的一套独立参考原型，按 [4.4 的命令](04-jit-acceptance.md#2-先跑可执行的参考测试) 直接启动。注意其中 [lower.py](../../examples/ch04/lower.py) 是为了解耦 JIT 运行时调试而写的受限 Python `TTIR → C` 转译原型，仅用于参考验证；本章下方的正式驱动和 4.3 编译器会复用第 2–3 章的 C++ Pass，4.4 给出直接验证步骤。
 
 | 文件 | 负责什么 |
 | --- | --- |
@@ -101,209 +101,24 @@ def decode_elf(elf: bytes):
     return entry, segments
 ```
 
-## 3. 在 driver.py 添加 loader 与 launcher
+## 3. 写入正式后端的 driver
 
-保留现有 `GPUTarget` 与 `DriverBase` 的 import，在 import 区补：
+用下方整份代码替换 `third_party/coral/backend/driver.py`。保留上一节的 `runtime_elf.py`，随后在 4.2 写好 `abi.py` 和 `runtime_abi.py`。这三个依赖齐全后再导入 driver。
 
-```python
-from hashlib import sha256
-from itertools import count
-from threading import Lock
-
-from .runtime_abi import pack_frame, pack_runtime_args
-from .runtime_elf import decode_elf
-```
-
-在 `CoralDriver` 类前添加下列实现。`transport` 由适配器传入，提供 `online()`、`write(address, bytes)`、`read(address, size)`、`load_core0(segments)` 和 `run_core0(entry, frame)`。`load_core0` 在停核状态写入并验证 ELF 段；`run_core0` 按 [3.3 节](../ch03-block-mask/03-sequential-multi-program.md) 清空完成字、写本次参数帧、启动 core0，等待 done 加 WFI，失败时抛出异常且终止本次会话。适配器应从控制端收集真实装载、启动和完成日志。
-
-```python
-_session_ids = count()
-_session = None
-_DONE = 0x20000C00
-
-
-class CoralUtils:
-    """实现 Triton DriverBase.utils 接口：向运行时汇报设备属性并解析编译好的 ELF。"""
-
-    def __init__(self, session):
-        self.session = session
-
-    def get_device_properties(self, device):
-        if device != self.session.device:
-            raise ValueError("NC_INVALID_DEVICE")
-        # 当前单核同步驱动不开放 GPU 风格的动态 shared memory。
-        return {"max_shared_mem": 0}
-
-    def load_binary(self, name, elf, shared, device):
-        """Triton 编译完 ELF 后调用的装载钩子。
-
-        Triton 上游 CompiledKernel._init_handles() 强约定必须返回 5 元组：
-          (module_handle, function_handle, n_regs, n_spills, n_max_threads)
-        - module/function：这里均返回宿主解析后的不可变 image 元组（含入口、加载段和 SHA256），
-          真正写入硬件 ITCM/DTCM 延迟到非空 Grid 启动时执行，确保零 Grid 零硬件副作用；
-        - n_regs / n_spills：静态估计值，单核标量/RVV 暂填 0；
-        - n_max_threads：Coral 单核 warp_size=1，固定填 1。
-        """
-        self.get_device_properties(device)
-        if shared:
-            raise ValueError("NC_UNSUPPORTED_SHARED")
-        entry, segments = decode_elf(elf)
-        image = (self.session, entry, segments, sha256(elf).hexdigest())
-        return image, image, 0, 0, 1
-
-    def unload_module(self, module):
-        # 宿主侧 image 由 Python GC 回收，无需额外设备释放调用。
-        return None
-
-
-class CoralLauncher:
-    """实现 Triton kernel[grid](*args) 的实际运行时分派器。"""
-
-    def __init__(self, src, metadata):
-        # 记录源码所有形参名，并筛出去掉 constexpr 后的运行时参数下标与类型，
-        # 与编译期写入的 metadata.coral_arg_kinds 核对一致，防止 ABI 错位。
-        self.names = tuple(src.fn.arg_names)
-        self.runtime_indices = tuple(i for i, name in enumerate(self.names)
-                                     if src.signature[name] != "constexpr")
-        self.kinds = tuple(src.signature[self.names[i]] for i in self.runtime_indices)
-        if self.kinds != tuple(metadata.coral_arg_kinds):
-            raise ValueError("launcher and generated wrapper disagree")
-        self.abi = metadata.abi_version
-
-    def __call__(self, nx, ny, nz, stream, image, packed_metadata,
-                 launch_metadata, enter, exit, *args):
-        """Triton JITFunction.run() 固定传入 9 个框架前置参数 + 用户实参 *args：
-          - nx, ny, nz      : 逻辑 Grid 三个维度的大小（任一维 <= 0 表示零 Grid）
-          - stream          : 异步流句柄（Coral 单核同步驱动暂忽略）
-          - image           : load_binary() 返回的 function_handle（即我们的 image 元组）
-          - packed_metadata : CoralBackend.pack_metadata() 返回的元组
-          - launch_metadata : 供性能钩子读取的启动元数据
-          - enter / exit    : Triton 运行时 launch 前后钩子回调（可能为 None）
-          - *args           : 用户传给 kernel[grid](...) 的全部原始实参（含 constexpr）
-        """
-        session, entry, segments, identity = image
-        grid = (nx, ny, nz)
-        if _session is not session or stream != 0 or session.failed:
-            raise RuntimeError("NC_INVALID_SESSION")
-        if len(args) != len(self.names) or any(type(n) is not int or not 0 <= n < 2**31
-                                               for n in grid):
-            raise ValueError("NC_INVALID_GRID_OR_ARGS")
-        if 0 in grid:
-            # 这里甚至不写共享完成字。JIT 允许提前完成编译与宿主侧解析。
-            return
-
-        with session.lock:
-            if _session is not session or session.failed:
-                raise RuntimeError("NC_INVALID_SESSION")
-            bindings, scalars = pack_runtime_args(
-                self.abi, self.kinds, [args[i] for i in self.runtime_indices], session)
-            if enter is not None:
-                enter(launch_metadata)
-            session.last_elf_sha256 = None
-            try:
-                session.transport.load_core0(segments)
-                for z in range(nz):
-                    for y in range(ny):
-                        for x in range(nx):
-                            frame = pack_frame(
-                                self.abi, bindings, scalars, program_id=(x, y, z),
-                                grid=grid, core_id=0, done=_DONE)
-                            session.transport.run_core0(entry, frame)
-            except Exception:
-                # 传输异常可能留下部分写入。新会话应在硬件恢复后另行建立。
-                session.failed = True
-                raise
-            session.last_elf_sha256 = identity
-            if exit is not None:
-                exit(launch_metadata)
-
-
-class Core0Session:
-    def __init__(self, transport):
-        self.transport = transport
-        self.device = next(_session_ids)
-        self.lock = Lock()
-        self.failed = False
-        self.last_elf_sha256 = None
-        self.allocations = {}
-        # 避开 0xc00 的 done、观测区和其他固件保留区。窗口由实际平台配置。
-        self.free_windows = [(0x20000000, 0x20000C00), (0x20002000, 0x20004000)]
-
-
-def activate_coral(transport):
-    from triton.runtime import driver
-
-    global _session
-    if not transport.online():
-        raise RuntimeError("Coral transport is offline")
-    if _session is not None:
-        # 切换激活会话前，等待同步提交退出，再让旧 buffer 句柄失效。
-        with _session.lock:
-            _session.failed = True
-    _session = Core0Session(transport)
-    active = CoralDriver()
-    driver.set_active(active)
-    return active.session
-```
-
-替换 `CoralDriver` 中的 `__init__`、`is_active` 和占位方法，保留 `map_python_to_cpp_type`、`get_current_target`。
-
-```python
-    def __init__(self):
-        super().__init__()
-        if not self.is_active():
-            raise RuntimeError("activate the Coral transport first")
-        self.session = _session
-        self.utils = CoralUtils(self.session)
-        self.launcher_cls = CoralLauncher
-
-    @classmethod
-    def is_active(cls):
-        return (_session is not None and not _session.failed
-                and _session.transport.online())
-
-    def get_current_device(self):
-        return self.session.device
-
-    def get_current_stream(self, device):
-        if device != self.session.device:
-            raise ValueError("NC_INVALID_DEVICE")
-        return 0  # 首版只有一条串行流。
-
-    def get_active_torch_device(self):
-        raise NotImplementedError("Torch device integration is outside G3")
-
-    def get_benchmarker(self):
-        raise NotImplementedError("Core0 G3 uses explicit execution measurements")
-```
-
-设备侧在执行每个正例前还须从当前分配的缓冲区检查访问范围。`pack_runtime_args()` 校验句柄、dtype 和 slot，语义访问范围由 G2 的检查结合 kernel 和 Grid 计算。串行样例由一个宿主线程激活、读写和提交。需要并发或异步 stream 时再扩展会话、加载状态和资源回收协议。
-
-### 本地无硬件时如何立刻跑通 `kernel[grid](...)`？
-
-你不必等到接好真实 RTL 硬件才验证 `CoralDriver`。参考 [examples/ch04/transport.py](../../examples/ch04/transport.py) 的 `QemuTransport` 实现：它在宿主维护一块模拟共享 SRAM 字节数组，把 `load_core0` 和 `run_core0` 映射到 `qemu-riscv32` 执行同一份 `kernel.o` + `entry.o`，只需在启动会话时传入 `activate_coral_session(QemuTransport(...))`，就能在本机直接跑通标准 Triton `vector_add[(3,)](x, y, z, 37, BLOCK=16)`！
-
-## 4. 移入正式后端后的测试入口
-
-先用 [4.2](02-buffer-lifecycle-v3-abi.md) 的代码补齐 `runtime_abi.py`。以上是纯 Python 改动，重启解释器即可。修改 C++ 降级时才重建插件。用 [4.4](04-jit-acceptance.md) 的 `S1.copy.jit` 核对实际装载的 ELF 哈希与 `compiled.asm["elf"]` 一致，再查输出和 launch 计数。运行时的底层传输层需要按项目所选 RTL 或设备接入。
-
-## 完整的单核驱动与传输示例
-
-下方是 4.4 QEMU 测试实际使用的两个文件。参考目录使用同级模块导入，`driver.py` 依赖 4.2 的 `runtime_abi.py` 和本节的 ELF 解析器。接入 `third_party/coral/backend/` 时，沿用上文的包内导入和现有后端注册，由运行时会话提供设备传输。先通过 4.4 的 11 项参考测试，再让相同的标准 Triton 调用走正式后端。
-
-### `examples/ch04/driver.py`
+`CoralUtils.load_binary()` 解码真实 Coral ELF。`CoralLauncher` 校验设备 buffer，按 x 变化最快的顺序执行每个逻辑 program。每次都把 `core_id` 写成 0。普通模式调用设备适配器的 `load_core0()`，QEMU 验证模式由 4.3 生成配套 ELF，再由本节的传输类运行。
 
 ```python
 """Single synchronous core0 driver for the chapter reference."""
 from triton.backends.compiler import GPUTarget
 from triton.backends.driver import DriverBase
 
+from base64 import b64decode
 from hashlib import sha256
 from itertools import count
 from threading import Lock
 
-from runtime_abi import pack_frame, pack_runtime_args
-from runtime_elf import decode_elf
+from .runtime_abi import pack_frame, pack_runtime_args
+from .runtime_elf import decode_elf
 
 _session_ids = count()
 _session = None
@@ -344,6 +159,9 @@ class CoralLauncher:
         if self.kinds != tuple(metadata.coral_arg_kinds):
             raise ValueError("launcher and generated wrapper disagree")
         self.abi = metadata.abi_version
+        companion = getattr(metadata, "qemu_elf", None)
+        self.qemu_elf = b64decode(companion, validate=True) if companion else None
+        self.layout = getattr(metadata, "coral_layout", None)
 
     def __call__(self, nx, ny, nz, stream, image, packed_metadata,
                  launch_metadata, enter, exit, *args):
@@ -363,11 +181,17 @@ class CoralLauncher:
                 raise RuntimeError("NC_INVALID_SESSION")
             bindings, scalars = pack_runtime_args(
                 self.abi, self.kinds, [args[i] for i in self.runtime_indices], session)
+            if self.layout is not None:
+                from .structured import validate_launch
+                validate_launch(self.layout, args, self.runtime_indices, grid)
             if enter is not None:
                 enter(launch_metadata)
             session.last_elf_sha256 = None
             try:
-                session.transport.load_core0(segments)
+                if self.qemu_elf is not None:
+                    session.transport.load_companion(self.qemu_elf)
+                else:
+                    session.transport.load_core0(segments)
                 for z in range(nz):
                     for y in range(ny):
                         for x in range(nx):
@@ -446,28 +270,29 @@ class CoralDriver(DriverBase):
         return {"i32": "int32_t", "*i32": "int32_t *"}[ty]
 ```
 
-### `examples/ch04/transport.py`
+## 4. 移入正式后端后的测试入口
+
+先用 [4.2](02-buffer-lifecycle-v3-abi.md) 的代码补齐 `runtime_abi.py`。以上是纯 Python 改动，重启解释器即可。修改 C++ 降级时才重建插件。用 [4.4](04-jit-acceptance.md) 的 `S1.copy.jit` 核对实际装载的 ELF 哈希与 `compiled.asm["elf"]` 一致，再查输出和 launch 计数。运行时的底层传输层需要按项目所选 RTL 或设备接入。
+
+## 5. 写入 QEMU 单核传输
+
+创建 `third_party/coral/backend/qemu_transport.py`。运行时把 ABI 帧和共享区字节交给配套 ELF，退出后读回同一份共享区并核对完成字。真实 RTL 适配器也可复用这个 driver 的会话接口，自行实现共享区读写、ELF 段装载、运行和完成等待。
 
 ```python
-"""Execute RV32 instructions under QEMU user mode and inspect ABI-visible memory."""
-import hashlib
 import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from abi import unpack_frame
+from .abi import unpack_frame
 
 SHARED = 0x20000000
 DONE = 0x20000C00
 SIZE = 0x4000
 
 
-def segment_key(segments):
-    return tuple((s["address"], hashlib.sha256(s["data"]).hexdigest()) for s in segments)
-
-
-class QemuTransport:
-    def __init__(self, executable, images):
+class Core0QemuTransport:
+    def __init__(self, executable="qemu-riscv32"):
         self.executable = executable
-        self.images = images
         self.memory = bytearray(SIZE)
         self.launches = []
         self.loaded = None
@@ -488,19 +313,26 @@ class QemuTransport:
     def read(self, address, size):
         return bytes(self.memory[self.region(address, size)])
 
+    def load_companion(self, program):
+        self.loaded = program
+
     def load_core0(self, segments):
-        # The paired Linux ELF was linked from the same kernel.o and entry.o.
-        # Key lookup ensures the request belongs to the corresponding Coral ELF.
-        self.loaded = self.images[segment_key(segments)]
+        raise ValueError("compile with qemu=True for Core0QemuTransport")
 
     def run_core0(self, entry, frame):
         args = unpack_frame(frame)
         if entry != 0 or args["core_id"] != 0 or args["done"] != DONE:
             raise ValueError("unexpected core0 entry / completion address")
         self.write(DONE, bytes(4))
-        result = subprocess.run([self.executable, str(self.loaded)], check=True, timeout=15,
-                                input=frame.ljust(128, b"\0") + self.memory,
-                                capture_output=True)
+        if self.loaded is None:
+            raise ValueError("no QEMU companion has been loaded")
+        with TemporaryDirectory(prefix="coral-core0-qemu-") as directory:
+            executable = Path(directory) / "core0.elf"
+            executable.write_bytes(self.loaded)
+            executable.chmod(0o700)
+            result = subprocess.run([self.executable, str(executable)], check=True, timeout=15,
+                                    input=frame.ljust(128, b"\0") + self.memory,
+                                    capture_output=True)
         if len(result.stdout) != SIZE or result.stdout[DONE-SHARED:DONE-SHARED+4] != b"\1\0\0\0":
             raise ValueError("RV32 program did not write done")
         self.memory[:] = result.stdout

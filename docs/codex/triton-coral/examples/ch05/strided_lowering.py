@@ -8,7 +8,7 @@ RUNTIME_SIGNATURE = ("*i32", "*i32", "*i32", "i32", "i32", "i32", "i32")
 SIGNED_LT = 2
 
 
-def lower_strided_bias(path):
+def lower_strided_bias(path, *, with_shape=False):
     context = ir.context()
     ir.load_dialects(context)
     module = ir.parse_mlir_module(str(path), context)
@@ -133,6 +133,7 @@ def lower_strided_bias(path):
 
     # Use the lesson's result shape, with sizes obtained from matched TTIR SSA.
     template = Path(__file__).with_name("strided-bias.mlir").read_text()
-    return (template.replace("@strided_bias(", f"@{name}(", 1)
+    source = (template.replace("@strided_bias(", f"@{name}(", 1)
             .replace("%c4 = arith.constant 4", f"%c4 = arith.constant {bm}", 1)
             .replace("%c8 = arith.constant 8", f"%c8 = arith.constant {bn}", 1))
+    return (source, (bm, bn)) if with_shape else source

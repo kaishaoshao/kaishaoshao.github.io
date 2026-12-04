@@ -5,7 +5,7 @@ import re
 from triton._C.libtriton import ir
 
 
-def lower_transpose(path):
+def lower_transpose(path, *, buffer_form=False):
     context = ir.context()
     ir.load_dialects(context)
     module = ir.parse_mlir_module(str(path), context)
@@ -72,6 +72,17 @@ def lower_transpose(path):
         raise ValueError("unused TTIR on reference transpose path")
 
     rows, cols = src_shape
+    if buffer_form:
+        return f"""func.func @{name}(%src: memref<{count}xi32>, %out: memref<{count}xi32>) {{
+  %matrix = memref.expand_shape %src [[0, 1]] output_shape [{rows}, {cols}]
+      : memref<{count}xi32> into memref<{rows}x{cols}xi32>
+  %target = memref.expand_shape %out [[0, 1]] output_shape [{cols}, {rows}]
+      : memref<{count}xi32> into memref<{cols}x{rows}xi32>
+  linalg.transpose ins(%matrix : memref<{rows}x{cols}xi32>)
+      outs(%target : memref<{cols}x{rows}xi32>) permutation = [1, 0]
+  return
+}}
+""", count
     return f"""func.func @{name}(%src: tensor<{count}xi32>, %out: tensor<{cols}x{rows}xi32>)
     -> tensor<{count}xi32> {{
   %matrix = tensor.expand_shape %src [[0, 1]] output_shape [{rows}, {cols}]

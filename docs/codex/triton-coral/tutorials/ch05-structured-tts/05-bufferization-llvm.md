@@ -7,16 +7,48 @@
 - **阶段标记**：`S4-05`（所属章节：第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization））
 - **实现注意**：临时 buffer 必须在 DTCM 容量内，并能证明释放或复用。降低后的 LLVM IR 要通过目标 verifier。
 
-## 2. 观察 tensor 如何映射到 memref
+## 2. 从 Linalg tensor 跑到 MemRef
 
-使用 [5.4 的列广播示例](04-linalg-tensor.md)，在锁定的 LLVM SDK 上运行 One-Shot Bufferize。这个实验把函数边界也一起转换，便于观察计算结果复用哪个实参。
+本节只用锁定 SDK，就能观察 5.4 的输出怎样进入 5.5。先把下方完整输入保存为 `/tmp/coral-ch05/column-bias.mlir`。保存前执行 `mkdir -p /tmp/coral-ch05`。
+
+```mlir
+func.func @column_bias(%x: tensor<2x3xi32>, %bias: tensor<3xi32>,
+                       %out: tensor<2x3xi32>) -> tensor<2x3xi32> {
+  %result = linalg.generic {
+    indexing_maps = [
+      affine_map<(i, j) -> (i, j)>,
+      affine_map<(i, j) -> (j)>,  // 两行共享同一列的 bias。
+      affine_map<(i, j) -> (i, j)>
+    ],
+    iterator_types = ["parallel", "parallel"]
+  } ins(%x, %bias : tensor<2x3xi32>, tensor<3xi32>)
+    outs(%out : tensor<2x3xi32>) {
+  ^bb0(%value: i32, %offset: i32, %old: i32):
+    // 每个逻辑坐标重新计算。%old 不参与这一算子的结果。
+    %sum = arith.addi %value, %offset : i32
+    linalg.yield %sum : i32
+  } -> tensor<2x3xi32>
+  return %result : tensor<2x3xi32>
+}
+```
+
+从 `triton-coral` 根目录执行。一次只运行一组 pass，将中间结果各自保存。
 
 ```bash
-"$CORAL_LLVM_BUILD/bin/mlir-opt" "$CORAL_TEST_OUT/column-bias.mlir" \
-  --one-shot-bufferize='bufferize-function-boundaries' \
-  -o "$CORAL_TEST_OUT/column-bias-bufferized.mlir"
-cat "$CORAL_TEST_OUT/column-bias-bufferized.mlir"
+tools=../coralnpu-compiler/out/llvm-zvt/install/bin
+out=/tmp/coral-ch05
+
+"$tools/mlir-opt" "$out/column-bias.mlir" \
+  --one-shot-bufferize='bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map' \
+  -o "$out/column-bias-bufferized.mlir"
+rg 'linalg.generic|memref<' "$out/column-bias-bufferized.mlir"
+
+"$tools/mlir-opt" "$out/column-bias-bufferized.mlir" \
+  --convert-linalg-to-loops -o "$out/column-bias-loops.mlir"
+rg 'scf.for|memref.load|memref.store' "$out/column-bias-loops.mlir"
 ```
+
+第一份输出的 `linalg.generic` 还保留二维迭代域，但 `ins` 和 `outs` 已引用 MemRef。第二份输出的两层循环从输入和 bias 读取标量，再写入输出。这个固定连续数组实验使用 identity layout。5.2 的带 stride 输入需要保留真实布局与 offset。 [One-Shot Bufferize](https://mlir.llvm.org/docs/Bufferization/)
 
 ## 3. 审查别名与容量
 
@@ -54,8 +86,8 @@ else:
 可用预算先扣除 ABI 参数、栈和已分配的静态 DTCM 范围。需要动态内存或出现 copy 时，先落实设备侧分配、生命周期及预算，避免把宿主 `malloc` 和 `memrefCopy` 直接链接进固件。接下来的练习观察 memref 描述符怎样经过标准 pass 变成 LLVM 参数。列广播可复用输出。转置后展平要求连续内存，默认动态布局的结果可能插入 `alloc/copy`。可用 `rg 'memref\.(alloc|copy)'` 定位，再核对 copy 的来源及大小。对于本课明确连续的静态实验，可另试 `--one-shot-bufferize='bufferize-function-boundaries function-boundary-type-conversion=identity-layout-map'`。真实的 stride=11/9 视图仍要保留布局。
 
 ```bash
-tools="$CORAL_LLVM_BUILD/bin"
-out="$CORAL_TEST_OUT"
+tools=../coralnpu-compiler/out/llvm-zvt/install/bin
+out=/tmp/coral-ch05
 "$tools/mlir-opt" "$out/column-bias-bufferized.mlir" \
   --convert-linalg-to-loops --convert-scf-to-cf \
   --expand-strided-metadata --lower-affine \
@@ -67,9 +99,12 @@ out="$CORAL_TEST_OUT"
 "$tools/mlir-translate" --mlir-to-llvmir "$out/column-bias-llvm.mlir" \
   -o "$out/column-bias.ll"
 "$tools/opt" -passes=verify -disable-output "$out/column-bias.ll"
+"$tools/llc" -mtriple=riscv32 -filetype=obj "$out/column-bias.ll" \
+  -o "$out/column-bias.o"
+"$tools/llvm-readelf" -h "$out/column-bias.o"
 ```
 
-描述符包含分配指针、访问指针、offset、各维 size 与 stride。正式 kernel 入口仍走第 4 章 ABI，先在内部构造描述符或明确建立同样的调用签名。这个实验中的 memref 函数默认采用标准 MLIR 描述符约定。
+预期得到 `ELF32`、`RISC-V` 目标对象。描述符包含分配指针、访问指针、offset、各维 size 与 stride。正式 kernel 入口仍走第 4 章 ABI，先在内部构造描述符或明确建立同样的调用签名。这个实验中的 memref 函数默认采用标准 MLIR 描述符约定。
 
 ## 4. 从 Coral ABI 调用 MemRef 计算（桥接 Ch02–Ch04 裸指针入口）
 
@@ -103,3 +138,51 @@ out="$CORAL_TEST_OUT"
 对 `S4.stride-broadcast.jit` 查看结构化 IR、bufferized IR、LLVM IR 和 ELF。对照输入行步长 11、输出行步长 9 及 padding 的初值，检查 bufferization 前后逻辑视图与写回位置。再用 `S2.inplace.jit` 回归已有原地路径。每个案例同时核对真实数值和 scratch 预算。 [S4 测试入口](06-converge-structured.md)
 
 手写示例中的静态 shape 只用于观察基本行为。生产 lowering 仍需传递运行时布局和读写范围，并在目标 verifier 与镜像装载前发现容量超限。
+
+## 完整的 Coral ABI 到 MemRef 包装
+
+下方代码用于 5.6 的 stride 回读实验。该实验的内部函数是 `strided_bias`，由 5.6 runner 生成，具有与此包装一致的 MemRef 参数和 void 返回类型。用 runner 生成的 RV32 对象链接，即可验证裸机帧、内部描述符与返回数据。文件依赖第 4 章已验证的 `task_abi.h`。
+
+### `strided_entry.c`
+
+```c
+#include <stdint.h>
+#include "task_abi.h"
+
+_Static_assert(sizeof(uintptr_t) == 4, "expected RV32 addresses");
+_Static_assert(sizeof(NcKernelArgs) == 68, "expected Coral ABI v2");
+
+// These are the flattened MemRef-to-LLVM arguments, in descriptor order.
+extern void strided_bias(const int32_t *x_alloc, const int32_t *x_data,
+                         int32_t x_offset, int32_t x_rows, int32_t x_cols,
+                         int32_t x_row_stride, int32_t x_col_stride,
+                         const int32_t *b_alloc, const int32_t *b_data,
+                         int32_t b_offset, int32_t b_cols, int32_t b_stride,
+                         int32_t *y_alloc, int32_t *y_data, int32_t y_offset,
+                         int32_t y_rows, int32_t y_cols, int32_t y_row_stride,
+                         int32_t y_col_stride, int32_t m, int32_t n, int32_t pid);
+
+void kernel_entry(const void *frame) {
+  const NcKernelArgs *args = frame;
+  if (args->abi != 2u || args->size != sizeof(*args) || args->core_id != 0u)
+    return;
+
+  const uint32_t m = args->scalars[0], n = args->scalars[1];
+  const uint32_t sx = args->scalars[2], sy = args->scalars[3];
+  const uint32_t pid = args->program_id[0];
+  if (!m || !n || sx < n || sy < n || m > INT32_MAX / sx || m > INT32_MAX / sy
+      || pid > INT32_MAX / 4u || !args->done
+      || ((args->bindings[0] | args->bindings[1] | args->bindings[2] | args->done) & 3u))
+    return;
+
+  // The host verifies allocations, disjoint ranges and buffer lifetimes before launch.
+  const int32_t *x = (const int32_t *)(uintptr_t)args->bindings[0];
+  const int32_t *bias = (const int32_t *)(uintptr_t)args->bindings[1];
+  int32_t *y = (int32_t *)(uintptr_t)args->bindings[2];
+  strided_bias(x, x, 0, m, n, sx, 1, bias, bias, 0, n, 1,
+               y, y, 0, m, n, sy, 1, m, n, pid);
+
+  __asm__ volatile("fence rw,rw" ::: "memory");
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
+}
+```

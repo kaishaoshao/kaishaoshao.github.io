@@ -66,3 +66,28 @@ c[row * sc + col] = acc;
 复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 9 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
 
 完成单核覆盖后，进入第 9 章单核多级存储与显式 DMA：[9.1 节：定义存储区域、权限、owner 及容量](../ch09-single-core-memory/01-region-resource-model.md)。
+
+## 完整的 FP16 矩阵调用包装
+
+将文件加入第 7 章的设备 runtime，并和 [8.4](04-softmax-dropout-layernorm.md) 的叶函数一起链接。先验证定形 dot 在 core0 的累加和写回，再扩展 attention 的 mask、归一化和尾块。
+
+### `HalfMatmul.c`
+
+```c
+#include "../ch07/MatrixDescriptor.h"
+
+void coral_dot_f16_f32(const uint16_t *a, const uint16_t *b, float *c,
+                       uint32_t m, uint32_t n, uint32_t k,
+                       uint32_t sa, uint32_t sb, uint32_t sc);
+
+// Selection checks static layouts and types. Read f16 storage as raw bits.
+// Only f32 values reach arithmetic, so no target f16 instructions are required.
+void _mlir_ciface_coral_accumulate_f16(const MatrixDescriptor *a_desc,
+                                     const MatrixDescriptor *b_desc,
+                                     const MatrixDescriptor *c_desc) {
+  const uint16_t *a = (const uint16_t *)a_desc->aligned + a_desc->offset;
+  const uint16_t *b = (const uint16_t *)b_desc->aligned + b_desc->offset;
+  float *c = (float *)c_desc->aligned + c_desc->offset;
+  coral_dot_f16_f32(a, b, c, 16, 16, 16, 16, 16, 16);
+}
+```

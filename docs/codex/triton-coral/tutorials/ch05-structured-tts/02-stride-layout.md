@@ -104,3 +104,49 @@ Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
 ```
 
 运行 [5.6 参考测试](06-converge-structured.md#4-运行完整参考测试) 后，打开 `strided-from-ttir.mlir` 查动态 stride 和 X/Y 的 `memref.subview`。将第一个 `arith.cmpi slt` 换成 `sge` 的合法 TTIR 会被矩形匹配拒绝。带 `--qemu` 运行时，从 RV32 执行结果核对所有 45 个物理输出位置。正式 pass 用同一输入与断言检查自己的产物。保留 `S4.stride-broadcast` 的 AOT/JIT 读回及 padding 断言。 [独立参考](../../examples/stage_cases/s4_structured.py)
+
+## 完整的 MemRef 视图构造代码
+
+下面的构造器放在公开 ABI 到内部计算的桥接之后使用。转换 pass 先从 TTIR 证明父缓冲区、行起点和有效矩形，再把这些值交给构造器。5.3 用同一个编译单元中的循环构造器保留动态迭代。
+
+### `StructuredBuilders.cpp`
+
+```cpp
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+
+namespace mlir::triton::coral {
+
+Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
+                         Value row, Value rows, Value cols) {
+  // Called inside the nonempty branch. Relative strides of 1 keep the
+  // base descriptor's physical row stride, which may be dynamic.
+  const auto zero = builder.getIndexAttr(0);
+  const auto one = builder.getIndexAttr(1);
+  return memref::SubViewOp::create(builder, loc, base,
+                                  ArrayRef<OpFoldResult>{row, zero},
+                                  ArrayRef<OpFoldResult>{rows, cols},
+                                  ArrayRef<OpFoldResult>{one, one})
+      .getResult();
+}
+
+Value emitColumnSum(OpBuilder &builder, Location loc, Value input,
+                    Value col, Value rounds, Value rowStride) {
+  Value zero = arith::ConstantIndexOp::create(builder, loc, 0);
+  Value one = arith::ConstantIndexOp::create(builder, loc, 1);
+  Value initial = arith::ConstantIntOp::create(builder, loc, 0, 32);
+  // Carry both the element offset and the value; zero rounds return initial.
+  auto loop = scf::ForOp::create(
+      builder, loc, zero, rounds, one, ValueRange{col, initial},
+      [&](OpBuilder &body, Location at, Value, ValueRange state) {
+        Value data = memref::LoadOp::create(body, at, input, ValueRange{state[0]});
+        Value offset = arith::AddIOp::create(body, at, state[0], rowStride);
+        Value sum = arith::AddIOp::create(body, at, state[1], data);
+        scf::YieldOp::create(body, at, ValueRange{offset, sum});
+      });
+  return loop.getResult(1);
+}
+
+} // namespace mlir::triton::coral
+```

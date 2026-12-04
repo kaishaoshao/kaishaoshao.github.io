@@ -2,7 +2,7 @@
 
 ## 1. 这节课做什么
 
-任务 `S6-02` 将标准 Triton 的逻辑 Grid 变成可由 PicoRV32 控制核提交的任务。用 `coral_rt.launch` 描述 kernel 符号、设备参数、逻辑 Grid、允许的物理核与前驱。`wait` 消费完成事件，`join` 可以汇总多个事件。
+任务 `S6-02` 将标准 Triton 的逻辑 Grid 变成设备运行时可提交的任务。用 `coral_rt.launch` 描述 kernel 符号、设备参数、逻辑 Grid、允许的物理核与前驱。`wait` 消费完成事件，`join` 可以汇总多个事件。
 
 ## 2. 实现控制方言和串行 lowering
 
@@ -11,7 +11,7 @@
 | `include/Dialect/CoralRT/` 与 `lib/Dialect/CoralRT/` | [CoralRT.td](../../examples/ch10/CoralRT.td)、[CoralRT.h](../../examples/ch10/CoralRT.h)、[CoralRT.cpp](../../examples/ch10/CoralRT.cpp) 定义启动、等待、合流和事件类型。 |
 | `include/Dialect/CoralMem/` 与 `lib/Dialect/CoralMem/` | [CoralMem.td](../../examples/ch09/CoralMem.td)、[CoralMem.h](../../examples/ch09/CoralMem.h)、[CoralMem.cpp](../../examples/ch09/CoralMem.cpp) 定义 DMA 并复用 RT 的事件类型。 |
 | 现有 Coral 转换库 | [LowerControlPlan.h](../../examples/ch10/LowerControlPlan.h)、[LowerControlPlan.cpp](../../examples/ch10/LowerControlPlan.cpp) 从单 block 的 plan 生成两种控制固件调用。 |
-| PicoRV32 控制固件 | [control_abi.h](../../examples/ch10/control_abi.h)、[control_abi.c](../../examples/ch10/control_abi.c) 实现实际调用，用 [dispatch.c](../../examples/ch10/dispatch.c) 分派任务。 |
+| 设备分派接口 | [control_abi.h](../../examples/ch10/control_abi.h)、[control_abi.c](../../examples/ch10/control_abi.c) 实现实际调用，用 [dispatch.c](../../examples/ch10/dispatch.c) 分派任务。 |
 
 TableGen 的输入、输出命名和各个开关见 [check_dialects.py](../../examples/ch10/check_dialects.py)。采用项目 CMake 时沿用 [第 5.1 节](../ch05-structured-tts/01-tts-subset.md) 的 `mlir_tablegen` 和生成目标依赖模式。把两个 dialect 注册进控制侧 pass 的 registry。若要直接用 `triton-opt` 测试，也要将注册和库链接加到该工具。
 

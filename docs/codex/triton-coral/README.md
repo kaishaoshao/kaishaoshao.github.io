@@ -9,7 +9,7 @@
 > **关于阶段代号与状态标签**：
 > - **状态标签含义**：目录中的 `[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]` 反映的是 `triton-coral` 后端工程主线的落地进度，而非教程是否已撰写。
 > - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–10 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = S7`、`第 10 章 = S6`、`第 11 章 = S10`（含历史任务号 `S7-05`、`S9-01`、`S9-02`）。
-> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式主线接入并辅以独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt/PicoRV32 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
+> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式主线接入并辅以独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
 
 ---
 
@@ -25,9 +25,25 @@
 - [0.5 节：RVV 1.0 向量扩展、Zvt 矩阵扩展与数值语义基础](tutorials/ch00-triton-ir/05-rvv-zvt-and-numerics.md)
 - [0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](tutorials/ch00-triton-ir/06-coral-memory-dma-multicore.md)
 
+### 第 1–9 章的产物如何衔接
+
+| 学完 | 手上应有的产物 | 下一章怎样使用 |
+| --- | --- | --- |
+| 1 | 能发现 `coral` 后端，能生成 TTIR，知道 RV32 参数帧的字段偏移。 | 第 2 章以 TTIR 作为标量 lowering 的输入。 |
+| 2 | Coral 标量 LLVM IR、静态 RV32 ELF 和 2.6 的单核数值验证。 | 第 3 章复用标量运算和 guarded load/store。 |
+| 3 | 一维 Block、掩码、隐藏 ABI 上下文，以及 core0 顺序执行的 Grid。 | 第 4 章把同一个 ELF 和 Grid 语义接到标准 Triton JIT。 |
+| 4 | 同步 core0 launcher、参数编解码和带目标身份的 JIT 缓存。 | 第 5 章增加编译端的 IR 阶段，宿主调用仍使用已有 ABI。 |
+| 5 | `structured` 保留 Linalg 运算，`bufferized` 带 MemRef 布局；标准下降流生成 RV32 对象。 | 第 6–7 章在运算展开前分别接向量与矩阵转换。 |
+| 6 | 一维归约和扫描的 RVV 指令及跨 VLEN 的数值检查。 | 第 7 章复用已有向量基线，分别校验向量和矩阵状态。 |
+| 7 | 单核 dot 的形状/类型契约、内部 MemRef 设备调用和 Zvt ELF。 | 第 8 章补足数学函数与 FP16 等工作负载，运行单核累计用例。 |
+| 8 | 固定版本的单核用例清单、支持边界和 G9 验收结果。 | 第 9 章以已通过的 kernel 为计算阶段，加入存储搬运。 |
+| 9 | core0 的串行 DMA 计划、Coral ELF、写回及失败恢复证据。 | 第 10 章才开始物理核分派。 |
+
+示例的参考运行用于比较 IR、ABI、指令和数值。正式阶段通过条件以同一份主线编译产物的设备验证为准。
+
 ### [第 1 章：验证 Triton 后端发现与 C++ 插件骨架](tutorials/ch01-skeleton/README.md)（阶段 S0）
 - [1.1 节：从零接入 Triton Coral 后端骨架](tutorials/ch01-skeleton/01-toolchain-discovery.md) `[已验证]`
-- [1.2 节：RV32 v2 参数帧从固件到设备](tutorials/ch01-skeleton/02-abi-contract.md) `[已验证]`
+- [1.2 节：Coral RV32 v2 参数帧与设备入口](tutorials/ch01-skeleton/02-abi-contract.md) `[已验证]`
 - [1.3 节：让正式 Coral 前端生成整数加法 TTIR](tutorials/ch01-skeleton/03-frontend-options.md) `[本地已验证]`
 
 ### [第 2 章：完整标量语法降级与单核 ELF 执行闭环](tutorials/ch02-scalar-single-core/README.md)（阶段 S1）
@@ -141,13 +157,13 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/03-rvv-instructions.md#2-编译运行并检查指令) 核对两个 VLEN 与反汇编。 |
 | 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF 并核对两组矩阵。 |
 | 8 | [扩展算子 C 实现](examples/ch08/extended.c)、[runner](examples/ch08/run.py)、[G9 设备汇总](examples/run_stage.py) | [8.1](tutorials/ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |
-| 9 | [DMA 计划](examples/ch09/plan.py)、[PicoRV32 控制器](examples/ch09/controller.c)、[镜像生成器](examples/ch09/images.py) | [9.4](tutorials/ch09-single-core-memory/04-single-core-tiered.md#2-生成计划与设备镜像) 出 Triton ELF、启动镜像和 68 项串行计划。硬件 DMA 用 G7 验收。 |
+| 9 | [DMA 计划](examples/ch09/plan.py)、[Coral ELF 生成器](examples/ch09/images.py) | [9.4](tutorials/ch09-single-core-memory/04-single-core-tiered.md#2-生成计划与-coral-elf) 生成 Coral ELF 和 68 项串行计划。硬件 DMA 用 G7 验收。 |
 
 ---
 
 ## 第 6 到 9 章参考测试
 
-从教程仓库根目录运行。示例用锁定的 LLVM 24 SDK 和 Triton venv。第 7/9 章要求芯片仓库中有 `f9ab975c`。第 6 章需要支持 RVV 1.0 的 QEMU，第 8 章可以用普通 `qemu-riscv32`。
+从教程仓库根目录运行。示例用锁定的 LLVM 24 SDK 和 Triton venv。第 7 章要求芯片仓库中有 `f9ab975c`。第 6 章需要支持 RVV 1.0 的 QEMU，第 8 章可以用普通 `qemu-riscv32`。
 
 ```bash
 cd "${CORAL_DOCS:-$PWD}"
@@ -172,7 +188,7 @@ chmod +x "$qemu_rvv"
 "$py" -B "$examples/ch06/run.py" --sdk "$sdk" --out "$out" --qemu "$qemu_rvv"
 "$py" -B "$examples/ch07/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"
 "$py" -B "$examples/ch08/run.py" --sdk "$sdk" --out "$out"
-"$py" -B "$examples/ch09/run.py" --sdk "$sdk" --coralnpu "$workspace/coralnpu" --out "$out"
+"$py" -B "$examples/ch09/run.py" --sdk "$sdk" --out "$out"
 ```
 
 | 章节 | 预期与证据 | 对应设备验收 |
@@ -180,7 +196,7 @@ chmod +x "$qemu_rvv"
 | ch06 | 22 项通过。同一份 RVV 参考 ELF 在两种 VLEN 的 QEMU 上执行，保存反汇编与 TTIR。 | G5 检查正式 lowering 和真机/RTL 指令轨迹。 |
 | ch07 | 2 组矩阵通过宿主打包、尾块与数值核对。生成含实际 Zvt opcode 的 ELF，静态栈合计须小于等于 4096 B。 | G8 检查真实 Zvt 数值及同会话 RVV/Zvt/RVV 切换。 |
 | ch08 | 19 项通过。QEMU 数值参考涵盖 FP32、索引、排序和新增形状、扫描、直方图、descriptor、CAS 及非法输入。 | G9 需要正式编译器、AOT/JIT 与全量覆盖表。 |
-| ch09 | 模型通过 68 个任务和负例，生成真实 Triton 输入的 `block-add.elf` 以及 PicoRV32 启动镜像。 | G7 验证单核物理 DMA、回写及故障恢复。 |
+| ch09 | 用 68 项 core0 串行任务核对数值和故障恢复，并从 Triton 输入生成 `block-add.elf`。 | G7 验证单核物理 DMA、回写及故障恢复。 |
 
 每个脚本打印临时产物目录和测试结论。`summary.json` 标记本次验证环境。生成 ELF 后可以核对目标指令；确认一个语法项可用，还要用同一份编译产物完成设备执行和独立数值对照。
 
@@ -227,7 +243,7 @@ ISA 规定软件可见的指令语义。假设 CPU 与 Coral 支持完全相同�
 | --- | --- | --- |
 | 计算 | 资源为通用指令流和多种任务平衡，可实现相同标量、向量或定制指令。 | 标量执行地址、控制和小运算，RVV 执行向量计算，Zvt 执行所选配置支持的矩阵指令。 |
 | 存储 | 应用常经地址转换和缓存访问内存，也可使用片上暂存和 DMA。 | kernel 链接到 ITCM/DTCM；本项目的运行时显式管理工作区、共享内存和分层 DMA。 |
-| 启动 | 常由进程/线程及 OS ABI 运行。 | [2.5](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 用裸机入口和版本化参数帧。多核 SoC 模型的 PicoRV32 执行控制固件，Triton kernel 在 Coral 计算核执行。 |
+| 启动 | 常由进程/线程及 OS ABI 运行。 | [2.5](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 用裸机入口和版本化参数帧。Triton kernel 的标量算术、访存和分支都在 Coral 计算核执行。 |
 
 Google 公开的 Coral 架构包含标量、向量和矩阵组件。多核控制及分层存储按本项目的模型和分支配置验证。 [Coral NPU 数据手册](https://developers.google.com/coral/guides/hardware/datasheet)
 

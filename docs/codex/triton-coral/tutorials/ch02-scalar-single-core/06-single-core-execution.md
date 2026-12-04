@@ -4,7 +4,7 @@
 
 把 2.2–2.4 节生成的标量 LLVM IR 真正跑起来，检查设备内存读回的数值是否正确，完成第 2 章的端到端闭环。
 
-本节提供**两条轻量级验证路径**，都不需要改动芯片仓库的 PicoRV32 固件或 Verilator testbench：
+本节提供两条验证路径，用同一组标量 kernel 检查 RV32 代码生成和结果。
 - **路径 A（推荐，真实单核 RTL）**：用 `coralnpu` 的独立单核仿真器 `coral-rtl-sim` 直接加载并执行 ELF。
 - **路径 B（纯软件快测，无需 RTL 构建）**：用 `qemu-riscv32` 在 Linux user-mode 下直接运行同一份 RV32 目标代码（与第 4/5/8 章参考测试保持一致），1 秒内回归全部标量算例。
 
@@ -167,6 +167,6 @@ done
 
 关于原本分散在底层集成中的两部分内容，已按职责归位到更合适的章节：
 - **ELF32 `PT_LOAD` 段解析与 `.bss` 清零加载器**：放在 [第 4 章 4.1 节](../ch04-jit-runtime/01-driver-dispatch.md)（`runtime_elf.py`），随 `CoralUtils.load_binary()` 一起实现。
-- **PicoRV32 控制核装载、多级存储 DMA 与整机队列联调**：放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)；已有宿主 AOT 打包与整机核验脚本仍保留在 [examples/ch02/check_pack.py](../../examples/ch02/check_pack.py) 与 [examples/ch02/check.py](../../examples/ch02/check.py) 供查阅。
+- **多级存储 DMA 与多核队列联调**：放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)；已有宿主 AOT 打包与整机核验脚本仍保留在 [examples/ch02/check_pack.py](../../examples/ch02/check_pack.py) 与 [examples/ch02/check.py](../../examples/ch02/check.py) 供查阅。
 
 下一步进入 [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](../ch03-block-mask/00-abi-v2-program-context.md)，把单标量扩展到一维规则张量 Block 与三维逻辑 Grid。

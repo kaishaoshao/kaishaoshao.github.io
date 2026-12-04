@@ -1,10 +1,10 @@
 # 第 2 章：完整标量语法降级与单核 ELF 执行闭环（阶段 S1）
 
-本章聚焦**纯粹的编译器主线**：先按最小步长打通空函数、无掩码 `i32` 访存和 `i32` 常量加法（2.1–2.3），再在 2.4 节增加多类型指针、`tt.addptr`、带掩码访存、标量算术、部分数学操作和动态控制流，接着在 2.5 节接通裸机入口与静态 RV32 ELF，最后在 2.6 节用独立仿真器（`coral-rtl-sim` / `qemu-riscv32`）完成闭环验证。
+Coral 计算核执行 RV32 标量指令。本章实现 Triton 标量语法到这些指令的编译路径。先按最小步长打通空函数、无掩码 `i32` 访存和 `i32` 常量加法（2.1–2.3），再在 2.4 节增加多类型指针、`tt.addptr`、带掩码访存、标量算术、部分数学操作和动态控制流，接着在 2.5 节接通裸机入口与静态 RV32 ELF，最后在 2.6 节用独立仿真器（`coral-rtl-sim` / `qemu-riscv32`）完成闭环验证。
 
 > **本章边界说明**：
 > - 正式后端主线实现：所有改动直接落入 `triton-coral/third_party/coral/`。
-> - ELF32 `PT_LOAD` 段解析器放在 [第 4 章 4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 随运行时装载器一起实现；PicoRV32 控制核与多级存储/队列联调放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)。
+> - ELF32 `PT_LOAD` 段解析器放在 [第 4 章 4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 随运行时装载器一起实现；单核多级存储与后续多核队列放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)。
 
 ## 本章小节目录
 

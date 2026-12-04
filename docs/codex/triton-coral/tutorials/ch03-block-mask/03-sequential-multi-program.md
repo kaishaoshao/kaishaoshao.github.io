@@ -9,7 +9,7 @@ Triton 的 Grid 描述一次启动要执行多少个逻辑 program。每个 prog
 | `N=37, BLOCK=16, grid=(3,)` | 依次执行 pid 0、1、2，最后一个 program 处理 5 项。 | core0 |
 | `grid=(3, 5, 5)` | 按 z、y、x 的嵌套顺序遍历 75 个坐标，x 变化最快。 | core0 |
 
-本节用下面的 C 驱动在 QEMU 上检查数值。需要接真实硬件时，再参考第 3 节的单核启动顺序。物理核分派与核间同步从第 10 章开始。
+本节用下面的 C 驱动在 QEMU 上检查数值。接入设备时，宿主运行时按同一顺序更新 ABI 帧并调用 Coral core0。物理核分派与核间同步从第 10 章开始。
 
 ## 2. 轻量仿真驱动：直接验证 1D/3D Grid 数值闭环
 
@@ -123,55 +123,7 @@ qemu-riscv32 /tmp/coral-ch03/grid-qemu.elf &&
 echo "PASS: 1D tail (37) and 3D grid (3x5x5=75) verified on RV32"
 ```
 
-## 3. 可选参考：PicoRV32 如何顺序启动 core0
-
-PicoRV32 负责写 DTCM 参数帧、清零完成字并启动 Coral 计算核。每一次都使用物理核掩码 `0b0001`，等待 core0 完成后才写下一帧。下方函数依赖板级固件已有的寄存器接口，供接硬件时对照。QEMU 练习直接调用上面的 C 驱动。
-
-```c
-static uint32_t run_core0_grid(const NcKernelArgs *args, uint32_t entry) {
-  const uint32_t csr = coral_address(0, CLUSTER_CSR_ADDRESS);
-  const uint32_t done = SHARED_BASE + 0xc00u;
-
-  /* 启动前校验帧版本、长度、core0 与非空三维 Grid。 */
-  if (args->abi != NC_KERNEL_ABI || args->size != sizeof(*args) ||
-      args->core_id != 0u || args->done != done ||
-      !args->grid[0] || !args->grid[1] || !args->grid[2])
-    return DIE_BAD_CONFIG;
-
-  /* x 轴变化最快；代码段和输入缓冲区只装载一次，每轮只重写 68B 参数帧。 */
-  for (uint32_t z = 0; z < args->grid[2]; ++z) {
-    for (uint32_t y = 0; y < args->grid[1]; ++y) {
-      for (uint32_t x = 0; x < args->grid[0]; ++x) {
-        const uint32_t words[17] = {
-          NC_KERNEL_ABI, sizeof(*args), x, y, z,
-          args->grid[0], args->grid[1], args->grid[2], 0u,
-          args->bindings[0], args->bindings[1], args->bindings[2],
-          args->scalars[0], args->scalars[1], args->scalars[2], args->scalars[3], done
-        };
-        _Static_assert(sizeof(words) == sizeof(NcKernelArgs), "expected v2 frame");
-
-        /* 1. 先复位并门控 core0，确保写 DTCM 帧时核处于静止状态。 */
-        write32(csr, 3u);
-        write32(csr + 4u, entry);
-        /* 2. 清掉上一个 program 留下的完成字 1，再写入新帧。 */
-        write32(done, 0u);
-        for (unsigned i = 0; i < 17u; ++i)
-          write32(coral_address(0, NC_ARGS_ADDRESS + 4u * i), words[i]);
-        /* 3. 开核（内部含内存屏障）并等待 done==1 且进入 WFI。 */
-        coral_start_mask(1u);
-        const uint32_t status = coral_wait_mask(1u, 100000u);
-        if (status) {
-          write32(csr, 3u);
-          return status;
-        }
-      }
-    }
-  }
-  return 0u;
-}
-```
-
-## 4. 验证 TTIR 与进入边界回归
+## 3. 验证 TTIR 与进入边界回归
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py"   --stage S2 --case S2.grid.2d --case S2.grid.3d --output "$CORAL_TEST_OUT/ch03/grid-ir"

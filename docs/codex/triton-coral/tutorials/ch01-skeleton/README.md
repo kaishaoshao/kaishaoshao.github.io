@@ -7,7 +7,7 @@
 ## 本章小节目录
 
 - [1.1 节：从零接入 Triton Coral 后端骨架](01-toolchain-discovery.md) `[已验证]`：按八步复现后端骨架，包含完整源码、CMake 与 Python 注册链、缓存实测和排错。
-- [1.2 节：RV32 v2 参数帧从固件到设备](02-abi-contract.md) `[已验证]`：沿实际固件调用核对 v2 参数帧，用 RV32 对象和宿主打包器逐字节对照。
+- [1.2 节：Coral RV32 v2 参数帧与设备入口](02-abi-contract.md) `[已验证]`：沿实际固件调用核对 v2 参数帧，用 RV32 对象和宿主打包器逐字节对照。
 - [1.3 节：让正式 Coral 前端生成整数加法 TTIR](03-frontend-options.md) `[本地已验证]`：让拷贝和加法通过正式 CoralOptions，并拒绝未知目标。
 
 ## 导航

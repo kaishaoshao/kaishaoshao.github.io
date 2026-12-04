@@ -9,7 +9,7 @@
 
 ## 2. 生成单核串行计划
 
-单核 fixture 的执行路径是 HBF 搬到 3D DRAM，再搬到 core0 的 DTCM。PicoRV32 等两次 DMA 完成后启动 core0，等计算完成后把结果回写 3D DRAM。以下测试在教程仓库根目录运行，从实际 `plan.py` 取一个逻辑 program 的任务，核对顺序以及每步传递的完成编号。
+单核 fixture 的执行路径是 HBF 搬到 3D DRAM，再搬到 core0 的 DTCM。运行时等两次 DMA 完成后启动 core0，等计算完成后把结果回写 3D DRAM。以下测试在教程仓库根目录运行，从实际 `plan.py` 取一个逻辑 program 的任务，核对顺序以及每步传递的完成编号。
 
 ```bash
 python3 -B - <<'PY'

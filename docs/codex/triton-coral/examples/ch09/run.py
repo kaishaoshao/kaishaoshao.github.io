@@ -1,4 +1,4 @@
-"""Exercise the serialized DMA plan and compile its PicoRV32 executor."""
+"""Exercise the serialized DMA plan and build the Coral RV32 kernel."""
 import argparse
 from dataclasses import asdict, replace
 import json
@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parent
 sys.path.insert(1, str(EXAMPLES))
 
-from images import build_images, pinned_firmware
+from images import build_images, build_kernel, pinned_firmware
 from model import Event, Model
 from plan import HBF, OUTPUT, Span, build_plan, row_spans, validate
 from suite import cases
@@ -82,7 +82,7 @@ def check_model_boundaries():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True)
-    parser.add_argument("--coralnpu", type=Path, required=True)
+    parser.add_argument("--coralnpu", type=Path, help="also build the optional board firmware image")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
@@ -146,19 +146,22 @@ def main():
     contract["negative"] = [code for _, code in diagnostics] + ["NC_DMA_ERROR", "NC_STALE"]
     contract["boundaries"] = check_model_boundaries()
     print("PASS DMA model boundaries: 12 shapes, 5 rejections, 6 partial faults")
-    firmware = pinned_firmware(args.coralnpu, out)
-    # Include the generated plan in a real translation unit for the firmware build.
-    native = out / "guide-controller.c"
-    native.write_text((HERE / "controller.c").read_text() + '\n#include "plan.inc"\n'
-        'uint32_t run_generated_plan(uint32_t entry) {\n'
-        f'  return run_plan(generated_plan, {len(tasks)}u, entry, {n}u, {step["grid"][0]}u, 100000u);\n'
-        '}\n')
-    subprocess.run([args.sdk / "bin/clang", "--target=riscv32-unknown-elf", "-march=rv32im",
-                    "-mabi=ilp32", "-ffreestanding", "-Wall", "-Werror", "-O2", "-I", firmware,
-                    "-c", native, "-o", out / "controller-rv32.o"], check=True)
-    build_images(args.sdk, firmware, native, out, step)
+    if args.coralnpu is None:
+        build_kernel(args.sdk, out, step)
+    else:
+        firmware = pinned_firmware(args.coralnpu, out)
+        # Include the generated plan in a real translation unit for the firmware build.
+        native = out / "guide-controller.c"
+        native.write_text((HERE / "controller.c").read_text() + '\n#include "plan.inc"\n'
+            'uint32_t run_generated_plan(uint32_t entry) {\n'
+            f'  return run_plan(generated_plan, {len(tasks)}u, entry, {n}u, {step["grid"][0]}u, 100000u);\n'
+            '}\n')
+        subprocess.run([args.sdk / "bin/clang", "--target=riscv32-unknown-elf", "-march=rv32im",
+                        "-mabi=ilp32", "-ffreestanding", "-Wall", "-Werror", "-O2", "-I", firmware,
+                        "-c", native, "-o", out / "controller-rv32.o"], check=True)
+        build_images(args.sdk, firmware, native, out, step)
     (out / "summary.json").write_text(json.dumps(contract, indent=2) + "\n")
-    print("PASS ch09: DMA model, preflight/recovery tests, PicoRV32 image, and Triton-derived block ELF")
+    print("PASS ch09: DMA model, preflight/recovery tests, and Triton-derived Coral ELF")
 
 
 if __name__ == "__main__":

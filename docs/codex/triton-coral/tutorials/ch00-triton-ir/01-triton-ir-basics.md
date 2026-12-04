@@ -2,7 +2,7 @@
 
 本节用工程里已有的 kernel 学读 IR。先分清编译期值、运行时参数和逻辑 program，再确认每一层打印的到底是哪一种 IR。只需能运行已有的 Triton Python 环境，不要求已实现 Coral ELF 或设备驱动。
 
-Coral 核包含 RISC-V 标量、向量和矩阵执行资源。第 2 章的 `core0` 计算在 NPU 核内进行，控制 SoC 模型中另外有 PicoRV32 启动和管理它。需要区分指令、ABI 和存储时，见 [同一套 ISA 下的 CPU 与 Coral](../../README.md#同一套-risc-v-isa-下coral-单核与通用-cpu-的差别)。
+Coral 计算核包含 RISC-V 标量、向量和矩阵执行资源。第 2 章由 Coral core0 执行 Triton 标量 kernel，覆盖访存、算术和控制流。需要区分指令、ABI 和存储时，见 [同一套 ISA 下的 CPU 与 Coral](../../README.md#同一套-risc-v-isa-下coral-单核与通用-cpu-的差别)。
 
 ## 1. 从标量和向量加法读起
 

@@ -6,7 +6,7 @@
 
 先完成 2.5 的静态 RV32 ELF。按 3.0 到 3.4 顺序动手，各节正文列出文件、插入点、源码和测试命令。3.1 正文包含两个完整 C++ 文件，3.2～3.3 用前两节生成的 LLVM IR 在 QEMU 中核对访存和 Grid 数值。
 
-逻辑 Grid 的每个坐标都依次交给同一个物理计算核 `core0`。用到 PicoRV32 的平台由它负责写参数和启动，Triton kernel 在 Coral 上执行。第 10 章再把逻辑 program 分派给多个 Coral 计算核。
+逻辑 Grid 的每个坐标都依次交给同一个物理计算核 `core0`。驱动逐次更新 ABI 帧，Coral 执行 kernel。第 10 章再把逻辑 program 分派给多个 Coral 计算核。
 
 ## 本章小节目录
 

@@ -13,7 +13,7 @@
 | [0.3 节：结构化编译：TTS、SCF、Tensor/Linalg 与 Bufferization](03-structured-ir-linalg-bufferization.md) | `tts` 步长指针分析、`scf.for` `iter_args`、`linalg.generic` `indexing_maps`、One-Shot Bufferize、MemRef 描述符与 `index-bitwidth=32` | **第 5 章**（二维结构化主线） |
 | [0.4 节：RISC-V RV32 架构、裸机 ABI、链接脚本与 ELF 装载](04-riscv-rv32-abi-elf.md) | RV32IMF 与 ILP32 调用约定、`_start`/`mstatus.FS`、ABI v2/v3 帧、`fence rw,rw`、链接脚本 `FILL` 字节序、ELF `PT_LOAD` 与 `.bss` | **第 1–4 章、第 8 章**（ABI、ELF、JIT 与裸机 FP32） |
 | [0.5 节：RVV 1.0 向量扩展、Zvt 矩阵扩展与数值语义基础](05-rvv-zvt-and-numerics.md) | `VLEN`/`VLMAX`/`vsetvli` VLA 模型、RVV 归约与前缀扫描、Zvt `16×16×4` 与 `vsetvli` 状态冲突、IEEE-754 FP32/FP16 与 Philox RNG | **第 6–8 章**（RVV、Zvt 矩阵与单核算子扩展） |
-| [0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](06-coral-memory-dma-multicore.md) | PicoRV32 控制核与地址窗、ITCM/DTCM/SRAM/3D DRAM/HBF 权限、显式 DMA 依赖链、有界队列/generation token、跨核双缓冲与 `mcycle` 剖析 | **第 9–11 章**（单核 DMA、多核调度与双缓冲优化） |
+| [0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](06-coral-memory-dma-multicore.md) | 设备局部地址与系统总线窗口、ITCM/DTCM/SRAM/3D DRAM/HBF 权限、显式 DMA 依赖链、有界队列/generation token、跨核双缓冲与 `mcycle` 剖析 | **第 9–11 章**（单核 DMA、多核调度与双缓冲优化） |
 
 ## 端到端技术链路总览
 
@@ -30,7 +30,7 @@ LLVM Dialect → RV32 LLVM IR (riscv32-unknown-unknown-elf, index=32)
   │  (0.4 Clang + LLD + start.S + entry.c + link.ld)
   ▼
 静态 RV32 ELF (ITCM 8 KiB + DTCM 32 KiB)
-  │  (0.6 AOT/JIT 装载 → PicoRV32 控制核 / 有界队列 / 显式 DMA)
+  │  (0.6 AOT/JIT 装载 → 设备运行时 / 有界队列 / 显式 DMA)
   ▼
 Coral NPU (core0..core3) 执行 → fence rw,rw → 共享完成槽 done=1 → 宿主读回
 ```

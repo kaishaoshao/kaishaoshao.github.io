@@ -2,14 +2,14 @@
 
 为 HBF、3D DRAM、共享 SRAM 与核私有 DTCM 建立区域权限和容量模型，从 mask/stride 推导合法 DMA 段，在 core0 验证完整搬入、计算、写回与故障恢复。
 
-> **本章定位**：阶段号说明：保留 `S7` 阶段编号，置于单核语法收口（第 8 章）之后，先在单核验证多级存储再进入物理多核。`examples/ch09/` 提供宿主 DMA 模型与 PicoRV32 启动镜像构建。
+> **本章定位**：阶段号说明：保留 `S7` 阶段编号，置于单核语法收口（第 8 章）之后，先在单核验证多级存储再进入物理多核。`examples/ch09/` 提供宿主 DMA 模型与 Coral RV32 ELF 构建。
 
 ## 本章小节目录
 
 - [9.1 节：定义存储区域、权限、owner 及容量](01-region-resource-model.md) `[待工程落地]`：建模 HBF 只读、3D DRAM、共享 SRAM 与 DTCM 地址窗口及预检规则。
 - [9.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](02-tile-dma-range.md) `[待工程落地]`：将逻辑有效区间转换为满足对齐与边界约束的物理 DMA 拷贝段。
 - [9.3 节：把 copy、launch、wait 和回写串成有序计划](03-dma-ordering-visibility.md) `[待工程落地]`：用 `coral_mem` 与事件依赖串联搬入、核启动与结果写回。
-- [9.4 节：先让一核完整搬入、计算并写回](04-single-core-tiered.md) `[待工程落地]`：生成 Triton 派生 ELF 与 PicoRV32 控制器镜像，验收 G7 单核分层闭环。
+- [9.4 节：先让一核完整搬入、计算并写回](04-single-core-tiered.md) `[待工程落地]`：生成 Coral ELF、输入数据与串行 DMA 计划，验收 G7 单核分层闭环。
 
 ## 导航
 

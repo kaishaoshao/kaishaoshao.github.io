@@ -215,3 +215,443 @@ func.func @requantize(%acc: tensor<6xi32>) -> tensor<6xi8> {
 观察生成的 `linalg.generic` 以及缩放、截幅和截断操作。该命令验证 TOSA 到 Linalg 的转换。Triton 的 `tl.dot` 仍按其累加类型和精度契约降级。量化重缩放由调用者显式请求，今后若增加 TOSA 模型入口，可由该入口降低到 Linalg。 [MLIR 的 TOSA 转换 pass](https://mlir.llvm.org/docs/Passes/#-tosa-to-linalg)
 
 下一节按覆盖表汇总并验收单核语法与指令：[8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](02-single-core-acceptance.md)。
+
+## 完整的标量数学设备库及转换
+
+设备叶函数 `coral_libm.c` 放进 `backend/runtime/`，前端映射放进 `language/coral/`，C++ 转换放进 `lib/TritonCoralToLLVM/`。与上文的模块映射和静态链接配合使用。增量验证先检查调用符号可解析，再用实际 Triton kernel 核对数值与容差。
+
+### `libdevice.py`
+
+```python
+"""Coral NPU frontend mapping for triton.language.extra.libdevice.
+
+放置位置（triton-coral 工程）：
+  third_party/coral/language/coral/libdevice.py
+并在 CoralBackend.get_module_map() 中注册：
+  {"triton.language.extra.libdevice": libdevice}
+
+符号命名策略：
+- 凡 C99 libm 已有标准单精度函数（expf/exp2f/logf/tanhf/erff/sinf/cosf/asinf/floorf/ceilf），
+  直接映射到同一套 C99 符号，从而与 MLIR `ConvertMathToLibmPass`（处理 `tl.exp`/`tl.log` 等）
+  以及 LLVM intrinsic 回退共享同一份 `libcoral_math.a`（或 `coral_libm.bc`），不维护两套库！
+- C99 未定义的扩展函数（如 rsqrt），使用 `__coral_*` 前缀并在同一库中实现。
+"""
+from triton.language import core
+
+
+@core.extern
+def exp(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("expf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def exp2(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("exp2f", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def log(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("logf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def tanh(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("tanhf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def erf(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("erff", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def sin(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("sinf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def cos(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("cosf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def asin(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("asinf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def floor(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("floorf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def ceil(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("ceilf", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def rsqrt(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("__coral_rsqrt_f32", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+```
+
+### `ExternElementwiseLowering.cpp`
+
+```cpp
+// 完整可编译参考实现：将 tt.extern_elementwise（来自 libdevice.py）分别降级到：
+//   1) triton-shared / Linalg 结构化主线（linalg.generic + func.call @expf/@asinf/@__coral_*）；
+//   2) Ch02–Ch03 标量直降主线（llvm.call @expf/@asinf/@__coral_*）。
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/AffineMap.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Transforms/DialectConversion.h"
+#include "triton/Dialect/Triton/IR/Dialect.h"
+#include "llvm/ADT/SmallVector.h"
+
+namespace mlir::triton::coral {
+namespace tt = mlir::triton;
+
+namespace {
+
+// 在模块顶层查找或插入私有外部函数声明 `func.func private @symbol(args...) -> res`。
+static FailureOr<func::FuncOp> getOrDeclareFunc(ModuleOp module, Location loc,
+                                                StringRef symbol,
+                                                FunctionType fnType,
+                                                OpBuilder &builder) {
+  if (Operation *existing = module.lookupSymbol(symbol)) {
+    auto fn = dyn_cast<func::FuncOp>(existing);
+    if (!fn || fn.getFunctionType() != fnType)
+      return failure();
+    return fn;
+  }
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(module.getBody());
+  auto fn = func::FuncOp::create(builder, loc, symbol, fnType);
+  fn.setPrivate();
+  return fn;
+}
+
+// 路线 1（适配 triton-shared / Ch05 结构化 Linalg 主线）：
+// 将张量或标量 tt.extern_elementwise 降成 linalg.generic + func.call @expf/@asinf/@__coral_*。
+struct ExternElementwiseToLinalg : OpConversionPattern<tt::ExternElementwiseOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::ExternElementwiseOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    StringRef symbol = op.getSymbol();
+    if (symbol.empty())
+      return rewriter.notifyMatchFailure(op, "extern_elementwise missing symbol");
+
+    Location loc = op.getLoc();
+    auto module = op->getParentOfType<ModuleOp>();
+    if (!module)
+      return failure();
+
+    Type resTy = op.getResult().getType();
+
+    // 情况 A：纯标量调用 -> 直接替换为 func.call @symbol(...)。
+    if (!isa<RankedTensorType>(resTy)) {
+      SmallVector<Type> argTypes(adaptor.getSrcs().getTypes());
+      auto fnType = rewriter.getFunctionType(argTypes, {resTy});
+      if (failed(getOrDeclareFunc(module, loc, symbol, fnType, rewriter)))
+        return rewriter.notifyMatchFailure(op, "conflicting extern declaration");
+      rewriter.replaceOpWithNewOp<func::CallOp>(op, symbol, TypeRange{resTy},
+                                                adaptor.getSrcs());
+      return success();
+    }
+
+    // 情况 B：张量逐元素调用 -> 构造 linalg.generic，循环体内对每个标量元素调 func.call。
+    auto tensorResTy = cast<RankedTensorType>(resTy);
+    if (!tensorResTy.hasStaticShape())
+      return rewriter.notifyMatchFailure(op, "expected static-shape tensor");
+
+    SmallVector<Type> elemArgTypes;
+    for (Value src : adaptor.getSrcs()) {
+      auto srcTensor = dyn_cast<RankedTensorType>(src.getType());
+      if (!srcTensor || srcTensor.getShape() != tensorResTy.getShape())
+        return rewriter.notifyMatchFailure(op, "mismatched operand tensor shape");
+      elemArgTypes.push_back(srcTensor.getElementType());
+    }
+    Type elemResTy = tensorResTy.getElementType();
+    auto fnType = rewriter.getFunctionType(elemArgTypes, {elemResTy});
+    if (failed(getOrDeclareFunc(module, loc, symbol, fnType, rewriter)))
+      return rewriter.notifyMatchFailure(op, "conflicting extern declaration");
+
+    unsigned rank = tensorResTy.getRank();
+    AffineMap idMap = rewriter.getMultiDimIdentityMap(rank);
+    SmallVector<AffineMap> indexingMaps(adaptor.getSrcs().size() + 1, idMap);
+    SmallVector<utils::IteratorType> iterTypes(rank, utils::IteratorType::parallel);
+
+    Value emptyOut = tensor::EmptyOp::create(rewriter, loc, tensorResTy.getShape(),
+                                             elemResTy);
+    auto generic = linalg::GenericOp::create(
+        rewriter, loc, TypeRange{tensorResTy}, adaptor.getSrcs(),
+        ValueRange{emptyOut}, indexingMaps, iterTypes,
+        [&](OpBuilder &nested, Location bodyLoc, ValueRange blockArgs) {
+          // blockArgs 前 N 个对应输入标量元素，最后一个是输出槽占位。
+          ValueRange callInputs = blockArgs.drop_back(1);
+          auto call = func::CallOp::create(nested, bodyLoc, symbol,
+                                           TypeRange{elemResTy}, callInputs);
+          linalg::YieldOp::create(nested, bodyLoc, call.getResults());
+        });
+
+    rewriter.replaceOp(op, generic.getResults());
+    return success();
+  }
+};
+
+// 路线 2（适配 Ch02–Ch03 直接 LLVM 标量主线）：
+// 将标量 tt.extern_elementwise 直接降为 llvm.call @symbol(...)。
+struct ExternElementwiseToLLVM : OpConversionPattern<tt::ExternElementwiseOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::ExternElementwiseOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (isa<RankedTensorType>(op.getResult().getType()))
+      return rewriter.notifyMatchFailure(op, "scalarize 1D tensor before LLVM lowering");
+
+    StringRef symbol = op.getSymbol();
+    if (symbol.empty())
+      return rewriter.notifyMatchFailure(op, "extern_elementwise missing symbol");
+
+    auto module = op->getParentOfType<ModuleOp>();
+    if (!module)
+      return failure();
+
+    Type resTy = getTypeConverter()->convertType(op.getResult().getType());
+    if (!resTy)
+      return failure();
+    SmallVector<Type> argTypes(adaptor.getSrcs().getTypes());
+    auto llvmFnTy = LLVM::LLVMFunctionType::get(resTy, argTypes, /*isVarArg=*/false);
+
+    if (Operation *existing = module.lookupSymbol(symbol)) {
+      auto fn = dyn_cast<LLVM::LLVMFuncOp>(existing);
+      if (!fn || fn.getFunctionType() != llvmFnTy)
+        return rewriter.notifyMatchFailure(op, "conflicting LLVM extern declaration");
+    } else {
+      OpBuilder::InsertionGuard guard(rewriter);
+      rewriter.setInsertionPointToStart(module.getBody());
+      LLVM::LLVMFuncOp::create(rewriter, op.getLoc(), symbol, llvmFnTy,
+                               LLVM::Linkage::External);
+    }
+
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, TypeRange{resTy}, SymbolRefAttr::get(rewriter.getContext(), symbol),
+        adaptor.getSrcs());
+    return success();
+  }
+};
+
+} // namespace
+
+void populateExternElementwiseToLinalgPatterns(TypeConverter &converter,
+                                               RewritePatternSet &patterns) {
+  patterns.add<ExternElementwiseToLinalg>(converter, patterns.getContext());
+}
+
+void populateExternElementwiseToLLVMPatterns(TypeConverter &converter,
+                                             RewritePatternSet &patterns) {
+  patterns.add<ExternElementwiseToLLVM>(converter, patterns.getContext());
+}
+
+} // namespace mlir::triton::coral
+```
+
+### `coral_libm.c`
+
+```c
+/* Freestanding RV32F math library for Coral NPU (zero libc/libm dependencies).
+ *
+ * 统一服务两条路径：
+ * 1) 标准 `tl.exp/log/erf/sin/cos/tanh` -> MLIR `ConvertMathToLibmPass` -> `expf/logf/erff/sinf/cosf/tanhf`
+ * 2) 扩展 `tl.extra.libdevice.*` -> `tt.extern_elementwise` -> 同名 C99 符号 + `__coral_rsqrt_f32`
+ *
+ * 两种构建方式（均使用锁定 LLVM 24 SDK；务必加 -fno-builtin 防止编译器把实现本身优化回自身调用）：
+ * 1) 静态归档路线（make_elf + ld.lld --gc-sections，推荐，省 8 KiB ITCM）：
+ *      clang --target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax  *        -O2 -ffreestanding -fno-builtin -fno-stack-protector -ffunction-sections  *        -c coral_libm.c -o coral_libm.o
+ *      llvm-ar rcs libcoral_math.a coral_libm.o
+ * 2) LLVM Bitcode 路线（make_llir + llvm.link_extern_libs）：
+ *      clang --target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax  *        -O2 -ffreestanding -fno-builtin -fno-stack-protector -emit-llvm  *        -c coral_libm.c -o coral_libm.bc
+ */
+#include <stdint.h>
+
+static inline uint32_t f32_to_bits(float x) {
+  uint32_t b;
+  __builtin_memcpy(&b, &x, sizeof(b));
+  return b;
+}
+
+static inline float bits_to_f32(uint32_t b) {
+  float x;
+  __builtin_memcpy(&x, &b, sizeof(x));
+  return x;
+}
+
+static inline float coral_fabsf(float x) {
+  return bits_to_f32(f32_to_bits(x) & 0x7fffffffu);
+}
+
+static inline float coral_sqrtf(float x) {
+  /* 直接发 RV32F 硬件平方根指令 fsqrt.s（不依赖 libm sqrtf）。 */
+  float out;
+  __asm__("fsqrt.s %0, %1" : "=f"(out) : "f"(x));
+  return out;
+}
+
+float floorf(float x) {
+  uint32_t bits = f32_to_bits(x);
+  int32_t exp = (int32_t)((bits >> 23) & 0xffu) - 127;
+  if (exp >= 23)
+    return x;
+  if (exp < 0) {
+    if ((bits & 0x7fffffffu) == 0u)
+      return x;
+    return (bits >> 31) ? -1.0f : 0.0f;
+  }
+  uint32_t frac_mask = 0x007fffffu >> exp;
+  if ((bits & frac_mask) == 0u)
+    return x;
+  uint32_t truncated = bits & ~frac_mask;
+  float res = bits_to_f32(truncated);
+  return (bits >> 31) ? (res - 1.0f) : res;
+}
+
+float ceilf(float x) {
+  return -floorf(-x);
+}
+
+float __coral_rsqrt_f32(float x) {
+  return 1.0f / coral_sqrtf(x);
+}
+
+/* 范围归约 + 5 阶多项式逼近 exp(x) = 2^k * exp(r)，|r| <= ln(2)/2。 */
+float expf(float x) {
+  if (x <= -88.0f)
+    return 0.0f;
+  if (x >= 88.0f)
+    return bits_to_f32(0x7f800000u); /* +inf */
+
+  const float inv_ln2 = 1.4426950408889634f;
+  const float ln2 = 0.6931471805599453f;
+  float kf = floorf(x * inv_ln2 + 0.5f);
+  int32_t k = (int32_t)kf;
+  float r = x - kf * ln2;
+
+  float p = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f +
+            r * (0.04166667f + r * 0.00833333f))));
+  uint32_t scale_bits = (uint32_t)(k + 127) << 23;
+  return p * bits_to_f32(scale_bits);
+}
+
+float exp2f(float x) {
+  return expf(x * 0.6931471805599453f);
+}
+
+/* 范围归约 x = 2^e * m (m in [0.7071, 1.4142]) + 奇数次多项式逼近 ln(m)。 */
+float logf(float x) {
+  uint32_t bits = f32_to_bits(x);
+  if (x <= 0.0f)
+    return (x == 0.0f) ? bits_to_f32(0xff800000u) : bits_to_f32(0x7fc00000u);
+
+  int32_t e = (int32_t)((bits >> 23) & 0xffu) - 127;
+  float m = bits_to_f32((bits & 0x007fffffu) | 0x3f800000u);
+  if (m > 1.41421356f) {
+    m *= 0.5f;
+    e += 1;
+  }
+  float t = (m - 1.0f) / (m + 1.0f);
+  float t2 = t * t;
+  float ln_m = 2.0f * t * (1.0f + t2 * (0.33333334f + t2 * (0.2f + t2 * 0.14285715f)));
+  return (float)e * 0.6931471805599453f + ln_m;
+}
+
+float tanhf(float x) {
+  if (x > 9.0f)
+    return 1.0f;
+  if (x < -9.0f)
+    return -1.0f;
+  float e2x = expf(2.0f * x);
+  return (e2x - 1.0f) / (e2x + 1.0f);
+}
+
+/* Abramowitz-Stegun 7.1.26 有理逼近 erf(x)（最大绝对误差 < 1.5e-7，满足 GELU 需求）。 */
+float erff(float x) {
+  float ax = coral_fabsf(x);
+  float t = 1.0f / (1.0f + 0.3275911f * ax);
+  float poly = t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f +
+               t * (-1.453152027f + t * 1.061405429f))));
+  float res = 1.0f - poly * expf(-ax * ax);
+  return (x < 0.0f) ? -res : res;
+}
+
+/* 归约到 [-pi/2, pi/2] + 7 阶泰勒多项式计算 sinf / cosf（满足 RoPE 需求）。 */
+float sinf(float x) {
+  const float inv_two_pi = 0.15915494309189535f;
+  const float two_pi = 6.283185307179586f;
+  const float pi = 3.141592653589793f;
+  const float half_pi = 1.5707963267948966f;
+
+  float k = floorf(x * inv_two_pi + 0.5f);
+  float r = x - k * two_pi;
+  if (r > half_pi)
+    r = pi - r;
+  else if (r < -half_pi)
+    r = -pi - r;
+
+  float r2 = r * r;
+  return r * (1.0f + r2 * (-0.16666667f + r2 * (0.0083333338f - r2 * 0.0001984127f)));
+}
+
+float cosf(float x) {
+  return sinf(x + 1.5707963267948966f);
+}
+
+/* 对应官方 07-extern-functions.py 的 asin(x)（|x| <= 1）。 */
+float asinf(float x) {
+  float ax = coral_fabsf(x);
+  if (ax > 1.0f)
+    return bits_to_f32(0x7fc00000u); /* NaN */
+  const float half_pi = 1.5707963267948966f;
+  float s = coral_sqrtf(1.0f - ax);
+  float poly = 1.5707288f + ax * (-0.2121144f + ax * (0.0742610f - ax * 0.0187293f));
+  float res = half_pi - s * poly;
+  return (x < 0.0f) ? -res : res;
+}
+```

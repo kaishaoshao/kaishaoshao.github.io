@@ -1,25 +1,18 @@
-# 1.2 节：RV32 v2 参数帧从固件到设备
+# 1.2 节：Coral RV32 v2 参数帧与设备入口
 
 源码基线为 `coralnpu@f9ab975c`。完成 [1.1 的后端骨架](01-toolchain-discovery.md) 后，这一节先读懂已有的设备调用约定，再用同一份头文件验证宿主打包。把这 68 字节弄清楚，后面的 Triton 入口才知道该从哪里取参数、往哪里写完成标志。
 
 ## 1. 这节课做什么
 
-- **看一遍真实调用。** PicoRV32 控制固件写参数，Coral 的 `_start` 把帧地址放进 `a0`，`kernel_entry()` 读参数、计算并通知完成。
+- **看一遍真实调用。** 宿主运行时准备参数，Coral 的 `_start` 把帧地址放进 `a0`，`kernel_entry()` 读参数、计算并通知完成。
 - **核对参数的字节位置。** 把真实 `NcKernelArgs` 编译为 RV32 对象，提取其中的 68 字节，与教程宿主打包结果逐字节比较。
 - **检查提交前的错误。** 用同一个宿主打包器拒绝第 5 个标量参数、未对齐的 `done` 和零 grid。
 
 本节验证的是参数接口和打包。验收命令在宿主运行，不启动 Coral 设备。
 
-## 2. 先找到这四个文件
+## 2. 找到 Coral 设备端定义
 
-路径相对于 `coralnpu` 根目录。
-
-| 文件 | 负责什么 |
-| --- | --- |
-| `experiments/multicore/device/task_abi.h` | 定义 v2 的准确字段、版本和帧地址。 |
-| `experiments/multicore/die/firmware/queued_demo.c` | `start()` 为选中的核写帧，`poll()` 检查完成。 |
-| `experiments/multicore/device/start.S` | 设置栈顶和 `a0`，调用 `kernel_entry()`，返回后进入 WFI。 |
-| `experiments/multicore/device/zvt.c` | 读取 v2 帧中的 A/B/C 地址，执行矩阵微内核，写回完成标志。 |
+芯片仓库在 `experiments/multicore/device/` 保存了可在 core0 使用的 ABI 定义。本节用其中的 `task_abi.h` 核对字段，用 `start.S` 对照栈、`a0` 和函数入口。2.5 节会为 Triton 标量 kernel 实现对应的入口包装。
 
 ## 3. 顺着一次启动读代码
 
@@ -56,30 +49,13 @@ typedef struct {
 
 v2 使用固定长度数组，帧里没有 binding/scalar 计数字段。槽位怎么解释由 kernel 的调用约定决定。教程打包器把未使用的槽置零，`constexpr` 在编译期特化，无需占运行时槽位。
 
-### Step 2 看控制核如何写入
+### Step 2 确认宿主写入的参数
 
-`queued_demo.c::start()` 遍历 `core_mask` 选中的核。在 v2 分支先把该核的共享完成槽清零，然后按 32 位写入该核的私有 DTCM。以下是现有调用方中构造和写入参数的代码。[控制固件](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queued_demo.c) · [控制端地址定义](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/platform.h)
+对 `scalar_copy(X, Y)`，宿主把 X、Y 的设备地址分别打包到 `bindings[0]` 和 `bindings[1]`。单核示例把 `core_id` 设为 0。执行单个 program 时，`program_id` 为 `{0, 0, 0}`，`grid` 为 `{1, 1, 1}`。下节验证给出包含这些字段的 C 实例，并逐字节对照宿主的打包结果。
 
-```c
-      const NcKernelArgs args={NC_KERNEL_ABI,sizeof(NcKernelArgs),
-        {t->program_id+rank,0,0},{t->grid,1,1},core,
-        {t->args[0],t->args[1],t->args[2]},{t->args[3],0,0,0},done};
-      const uint32_t *p=(const uint32_t *)&args;
-      for(unsigned i=0;i<sizeof(args)/4;++i)write32(coral_address(core,NC_ARGS_ADDRESS+4*i),p[i]);
-```
+### Step 3 看 Coral 设备入口如何使用参数
 
-从 Coral 核内看，帧总在 `0x00010000`。从控制核看，要用 `coral_address(core, 0x00010000)` 转成对应地址窗。例如 core0 的参数窗起点是 `0x40010000`，core1 是 `0x40110000`。两核都用同一个核内地址，各自读取私有 DTCM。当前演示只填 x 轴，`program_id.x = t->program_id + rank`。`core_id` 独立保留物理核号，不能用来代替逻辑 program ID。
-
-### Step 3 看设备如何读参数和完成
-
-`device/start.S` 通过 `lui sp, 0x18` 设置 `sp = 0x00018000`，通过 `lui a0, 0x10` 设置 `a0 = 0x00010000`，然后调用 `kernel_entry()`。现有 `zvt.c` 首先检查 `abi` 和 `size`，再按 `bindings[0..2]` 读取 A/B/C。计算并写回 C 后使用下面两行发布完成。[启动汇编](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/start.S) · [完整设备函数](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/device/zvt.c)
-
-```c
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done=1;
-```
-
-当前控制核把 `done` 填成 `SHARED_BASE + 0xc00 + core * 4`，core0 对应 `0x20000c00`。`poll()` 等待选中核的完成槽为 1，同时检查 WFI 和故障状态。`start.S` 会在 `kernel_entry()` 返回后进入 WFI。已有 RVV add 演示继续使用 `kernel_abi.h` 的 `ClusterArgs` v1。给 Triton 生成入口的工作在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 继续。
+Coral 的 `_start` 建立栈，将核内帧地址 `0x00010000` 放入 `a0`，再调用 `kernel_entry()`。入口包装从 ABI 帧读取 X、Y 地址，调用 Triton 生成的标量函数。以 `scalar_copy` 为例，设备函数读取一个 i32 并写入 Y。返回后，入口先保证输出写入可见，再更新 `done` 对应的完成字。完整的启动汇编和包装代码在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)。
 
 ## 4. 测试与验证代码
 
@@ -162,15 +138,15 @@ PY
 printf 'RV32 ABI artifacts: %s\n' "$out"
 ```
 
-通过时输出四条 `PASS`。`v2.o` 是例子的 RV32 对象，`v2.bin` 是其中的 68 字节实物。例子的 `-1` 用来观察 32 位编码 `0xffffffff`，并未发起 Zvt 执行。原有宿主回归 `test_v2_layout_and_capacity` 可在 [examples/test_suite.py](../../examples/test_suite.py) 中复查。
+通过时输出四条 `PASS`。`v2.o` 是例子的 RV32 对象，`v2.bin` 是其中的 68 字节实物。例子的 `-1` 用来观察 32 位编码 `0xffffffff`。原有宿主回归 `test_v2_layout_and_capacity` 可在 [examples/test_suite.py](../../examples/test_suite.py) 中复查。
 
 ## 5. 排错及下一步
 
 | 现象 | 先检查 |
 | --- | --- |
-| `offsetof` 或 `sizeof` 断言失败 | `task_abi.h` 是否来自当前设备分支。数组和字段顺序必须与固件一致。 |
+| `offsetof` 或 `sizeof` 断言失败 | `task_abi.h` 是否来自当前设备分支。数组和字段顺序必须与设备端定义一致。 |
 | 长度是 68，二进制内容仍不一致 | 是否用小端 32 位编码，以及 `bindings`、`scalars` 是否从偏移 36、48 开始。 |
-| 帧已写入，设备读到空值 | 固件是否使用了目标核的地址窗，`_start` 是否用 `a0 = 0x00010000`。 |
+| 帧已写入，设备读到空值 | 宿主是否写到了 core0 的参数帧，`_start` 是否用 `a0 = 0x00010000`。 |
 | kernel 返回后等待超时 | 核对 `done` 指向共享槽、kernel 是否先写回并执行 fence，以及完成槽和 WFI。 |
 
 布局与负例通过后，继续 [1.3 节的 CoralOptions 与 TTIR](03-frontend-options.md)。那一节只验证前端选项，无需设备启动。

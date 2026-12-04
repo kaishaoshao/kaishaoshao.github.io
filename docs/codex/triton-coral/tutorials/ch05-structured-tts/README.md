@@ -4,6 +4,17 @@
 
 > **本章定位**：正式结构化编译主线设计 + 独立参考实验：`examples/ch05/` 包含结构化 MLIR 管道、C++ 构造片段和 QEMU 二维回读测试。
 
+## 两个方言的接入点
+
+| 步骤 | 写在哪 | 通过后看到什么 |
+| --- | --- | --- |
+| 5.2 表达内存视图 | `third_party/coral/lib/TritonCoralToLLVM/` 的结构化转换组件。已具备基地址、尺寸和 stride 的输入可以直接构造 `memref.subview`。 | 有效矩形和父缓冲区的行步长都有显式表示。 |
+| 5.4 生成结构化运算 | 同一转换组件，在 Python 后端的 `make_structured()` 调用该 pass 并保存中间 IR。 | `linalg.generic` 用 indexing map 表达逐元素运算与广播。 |
+| 5.5 为 tensor 确定缓冲 | `make_bufferized()` 调用 One-Shot Bufferize。 | Tensor 形式的 Linalg 改为 MemRef 形式的 Linalg，现有 buffer view 保留布局。 |
+| 5.6 导出 RV32 | `triton_coral.cc` 注册方言与 pass，`make_llir()` 运行标准下降流水线。 | Linalg 展开成循环，MemRef 地址及描述符转换成 RV32 LLVM IR。公开 kernel 入口继续使用 Coral ABI。 |
+
+前四章的标量与一维 Block 继续由已有 pass 支持。第 5 章先选一个二维算例，跑通并核对上述四个输出后再增加模式。Linalg 和 MemRef 使用锁定 LLVM SDK 已提供的 MLIR 方言。 [Linalg](https://mlir.llvm.org/docs/Dialects/Linalg/) · [MemRef](https://mlir.llvm.org/docs/Dialects/MemRef/)
+
 ## 本章小节目录
 
 - [5.1 节：移植 Triton Ascend 的最小 tts 子集](01-tts-subset.md) `[待工程落地]`：固定上游提交并移植最小 `tts` 方言声明与加载接口。

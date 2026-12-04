@@ -75,3 +75,70 @@ addCoralDotPatterns(converter, patterns);
 ```
 
 参考脚本含 `--tutorial-dot-contract`，只用于已确定的 dot 下界预览。正式编译应由本节 callback 生效。
+
+## 完整的 TTIR dot 转换
+
+把该文件加入 `third_party/coral/lib/TritonCoralToLLVM/` 的结构化转换目标。使用上文的 pattern 注册接口，接收本课支持的 shape 和类型。生成的 Linalg matmul 会在 7.2 的选择与下降步骤保留矩阵语义。
+
+### `DotToLinalg.cpp`
+
+```cpp
+// Add this pattern to the structured conversion before bufferization.
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Transforms/DialectConversion.h"
+#include "triton/Dialect/Triton/IR/Dialect.h"
+
+namespace tt = mlir::triton;
+
+namespace {
+struct DotToLinalg : mlir::OpConversionPattern<tt::DotOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+      tt::DotOp op, OpAdaptor adaptor,
+      mlir::ConversionPatternRewriter &rewriter) const override {
+    auto getTile = [](mlir::Value value) -> mlir::RankedTensorType {
+      auto type = mlir::dyn_cast<mlir::RankedTensorType>(value.getType());
+      if (!type || type.getRank() != 2 || !type.hasStaticShape() ||
+          type.getEncoding())
+        return {};
+      return type;
+    };
+    auto a = getTile(adaptor.getA());
+    auto b = getTile(adaptor.getB());
+    auto c = getTile(adaptor.getC());
+    if (!a || !b || !c)
+      return rewriter.notifyMatchFailure(op, "expected rank-2 tiles without encoding");
+    auto m = a.getDimSize(0);
+    auto k = a.getDimSize(1);
+    auto n = b.getDimSize(1);
+    if (m < 16 || n < 16 || k < 16 || b.getDimSize(0) != k ||
+        c.getDimSize(0) != m || c.getDimSize(1) != n ||
+        op.getInputPrecision() != tt::InputPrecision::IEEE ||
+        op.getMaxNumImpreciseAcc() != 0)
+      return rewriter.notifyMatchFailure(op, "incompatible dot shapes or precision");
+    auto lhs = a.getElementType();
+    auto rhs = b.getElementType();
+    auto result = c.getElementType();
+    bool integer = lhs.isSignlessInteger(8) && rhs.isSignlessInteger(8) &&
+                   result.isSignlessInteger(32) && m == 16 && n == 16 && k == 32;
+    bool half = lhs.isF16() && rhs.isF16() && result.isF32() &&
+                m == 16 && n == 16 && k == 16;
+    if (!integer && !half)
+      return rewriter.notifyMatchFailure(op, "unsupported Coral dot element types or tile");
+
+    // The destination is C from tt.dot, including a carried K-loop accumulator.
+    // The default linalg.matmul region uses signed extension for integer inputs.
+    rewriter.replaceOpWithNewOp<mlir::linalg::MatmulOp>(
+        op, mlir::TypeRange{c}, mlir::ValueRange{adaptor.getA(), adaptor.getB()},
+        mlir::ValueRange{adaptor.getC()});
+    return mlir::success();
+  }
+};
+} // namespace
+
+void addCoralDotPatterns(mlir::TypeConverter &converter,
+                         mlir::RewritePatternSet &patterns) {
+  patterns.add<DotToLinalg>(converter, patterns.getContext());
+}
+```

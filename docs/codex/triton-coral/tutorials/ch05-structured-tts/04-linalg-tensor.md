@@ -103,3 +103,44 @@ struct StaticTransposeLowering : mlir::OpConversionPattern<tt::TransOp> {
 第一条命令验证手写 Linalg 示例。第二条从真实 Triton 源码生成 TTIR，用它定位地址、广播和转置。等实际转换接入后，再用 lit 检查生成的 Linalg 和布局信息，并在设备端比较有效区和 padding。 [用例输入与参考结果](../../examples/stage_cases/s4_structured.py)
 
 转置用例的期望顺序为 `[-7,5,-4,8,-1,11,2,14]`。检查 reshape 的 reassociation 与转置 permutation，再用 `TRANSPOSE` 检查源程序没有因改写而混淆维度顺序。
+
+## 完整的静态转置转换代码
+
+将这个编译单元加入结构化转换目标。结构化 pass 验证 TTIR 的 reshape/trans/reshape 链后，再用这个组件生成标准 Tensor/Linalg。列广播的完整 Linalg 输入与可执行命令见 [5.5](05-bufferization-llvm.md)。
+
+### `StaticTransposeLowering.cpp`
+
+```cpp
+#include "triton/Dialect/Triton/IR/Dialect.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/Transforms/DialectConversion.h"
+
+namespace tt = mlir::triton;
+
+struct StaticTransposeLowering : mlir::OpConversionPattern<tt::TransOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  mlir::LogicalResult matchAndRewrite(
+      tt::TransOp op, OpAdaptor adaptor,
+      mlir::ConversionPatternRewriter &rewriter) const override {
+    auto input = mlir::dyn_cast<mlir::RankedTensorType>(adaptor.getSrc().getType());
+    auto result = mlir::dyn_cast<mlir::RankedTensorType>(op.getResult().getType());
+    if (!input || !result || input.getRank() != 2 || result.getRank() != 2 ||
+        !input.hasStaticShape() || !result.hasStaticShape() ||
+        input.getEncoding() || result.getEncoding())
+      return rewriter.notifyMatchFailure(op, "expected a static 2D tensor");
+    llvm::SmallVector<int64_t> order(op.getOrder().begin(), op.getOrder().end());
+    for (auto [axis, source] : llvm::enumerate(order))
+      if (result.getDimSize(axis) != input.getDimSize(source))
+        return rewriter.notifyMatchFailure(op, "transpose dimensions do not agree");
+    // Destination 先用 empty 表达。若上游有合法的 destination，可以直接传入。
+    auto init = mlir::tensor::EmptyOp::create(
+        rewriter, op.getLoc(), result.getShape(), result.getElementType());
+    auto transpose = mlir::linalg::TransposeOp::create(
+        rewriter, op.getLoc(), adaptor.getSrc(), init.getResult(), order);
+    rewriter.replaceOp(op, transpose->getResults());
+    return mlir::success();
+  }
+};
+```

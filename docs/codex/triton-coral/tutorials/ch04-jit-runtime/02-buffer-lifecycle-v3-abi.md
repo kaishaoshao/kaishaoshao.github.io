@@ -236,3 +236,99 @@ static unsigned checked_frame_bytes(const uint32_t *words, unsigned word_count,
 交错签名 `(A, X, B, C, Y, D, E, F)` 的设备读回应为 `-2004195`。从启动前捕获的 128 字节 frame 对照 9–11 字和 12–31 字。`S3.abi-v2-capacity` 应在启动前明确拒绝。真实 AOT/JIT 回归见 [4.4](04-jit-acceptance.md)。
 
 > **超过 v3 容量上限（>8 指针或 >12 标量）时的平滑扩展**：当第 8 章对接官方 LayerNorm 锁式反向（9 指针）或 FlagGems 复杂多参数算子时，无需再为每次多一个参数去改固定结构体大小——直接升级到 [8.2 节的 ABI v4 变长参数表](../ch08-single-core-coverage/02-single-core-acceptance.md#6-对接-flagtree--flaggems-算子库)（[abi_v4_table.h](../../examples/ch08/abi_v4_table.h)），其 `program_id[0..2]` / `grid[0..2]` 仍保持在字节偏移 8 / 20，Ch03 的坐标 lowering 零修改复用。
+
+## 完整的宿主参数编解码
+
+把宿主参数整理和 v2/v3 打包放在 `runtime_abi.py`。JIT launcher 在设备地址确定之后调用它，再按每个逻辑坐标重新打包。4.4 的六参数切片和顺序对照会同时检查这个文件与上文的设备入口。
+
+### `runtime_abi.py`
+
+```python
+"""Validate and bind runtime arguments against the shared v2/v3 codec."""
+from dataclasses import dataclass
+import struct
+
+from abi import CAPACITY, pack_frame, word
+
+
+
+@dataclass(frozen=True, eq=False)
+class DeviceBuffer:
+    session: object
+    address: int
+    length: int
+    dtype: str = "int32"
+
+    def data_ptr(self):
+        # JIT binder 用它读指针特化信息。返回的是 Coral 地址。
+        return self.address
+
+    def read_i32(self):
+        with self.session.lock:
+            if self.session.failed or self.session.allocations.get(self.address) is not self:
+                raise ValueError("NC_INVALID_BUFFER")
+            if not self.length:
+                return []
+            data = self.session.transport.read(self.address, 4 * self.length)
+        return list(struct.unpack(f"<{self.length}i", data))
+
+
+def allocate_i32(session, values):
+    with session.lock:
+        if session.failed:
+            raise RuntimeError("NC_INVALID_SESSION")
+        data = b"".join(struct.pack("<I", word(v)) for v in values)
+        for index, (first, end) in enumerate(session.free_windows):
+            address = (first + 15) & ~15
+            limit = address + max(4, len(data))
+            if limit > end:
+                continue
+            if data:
+                try:
+                    session.transport.write(address, data)
+                except Exception:
+                    session.failed = True
+                    raise
+            # 只在写入成功后登记句柄。本课先做可重现的 bump 分配。
+            buffer = DeviceBuffer(session, address, len(values))
+            session.allocations[address] = buffer
+            session.free_windows[index] = (limit, end)
+            return buffer
+    raise MemoryError("NC_DEVICE_CAPACITY")
+
+
+_PTR_KINDS = {"*i1", "*i8", "*i16", "*i32", "*i64", "*f32", "*fp32"}
+_SCALAR_KINDS = {"i1", "i8", "i16", "i32", "f32", "fp32"}
+
+
+def select_abi(kinds, requested=0):
+    if any(kind not in _PTR_KINDS and kind not in _SCALAR_KINDS for kind in kinds):
+        raise ValueError("NC_UNSUPPORTED_ARG")
+    np = sum(1 for kind in kinds if kind in _PTR_KINDS)
+    ns = sum(1 for kind in kinds if kind in _SCALAR_KINDS)
+    version = requested or (2 if np <= 3 and ns <= 4 else 3)
+    if version not in CAPACITY:
+        raise ValueError("NC_ABI_VERSION")
+    np_max, ns_max = CAPACITY[version]
+    if np > np_max or ns > ns_max:
+        raise ValueError("NC_ABI_CAPACITY")
+    return version
+
+
+def pack_runtime_args(version, kinds, args, session):
+    select_abi(kinds, version)
+    bindings, scalars = [], []
+    for kind, arg in zip(kinds, args, strict=True):
+        if kind == "*i32":
+            if (not isinstance(arg, DeviceBuffer) or arg.session is not session
+                    or arg.dtype != "int32"
+                    or session.allocations.get(arg.address) is not arg):
+                raise ValueError("NC_INVALID_BUFFER")
+            bindings.append(arg.address)
+        else:
+            if type(arg) is not int or not -2**31 <= arg < 2**31:
+                raise ValueError("NC_UNSUPPORTED_ARG")
+            # pack_frame 把负 i32 保留为同一 32 位位模式。
+            scalars.append(arg)
+    return bindings, scalars
+```

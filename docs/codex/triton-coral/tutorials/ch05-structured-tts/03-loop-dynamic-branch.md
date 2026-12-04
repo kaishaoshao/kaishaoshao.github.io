@@ -98,3 +98,31 @@ Value emitColumnSum(OpBuilder &builder, Location loc, Value input,
 ```
 
 检查回边参数的数量、顺序和类型。`R=1` 保持运行时值，避免整数 1 被 JIT 隐式特化。真实 AOT/JIT 用例逐项对照 R 为 0、1、3 以及 FLAG 为 0、1 的结果。 [用例和参考](../../examples/stage_cases/s4_structured.py)
+
+## 完整的循环状态检查代码
+
+这段组件检查循环状态与分支结果。使用前先生成实际 SCF 循环，循环迭代值来自 TTIR SSA。5.6 的动态循环样例可用于核对零次和多次迭代。完整视图及循环构造器见 [5.2](02-stride-layout.md)。
+
+### `ResolveStructuredState.cpp`
+
+```cpp
+#include "Dialect/TritonStructured/IR/TritonStructuredDialect.h"
+#include "mlir/IR/PatternMatch.h"
+
+static mlir::LogicalResult resolveStructuredState(
+    mlir::tts::GetStructuredStateOp op, mlir::Value structured,
+    mlir::ValueRange offsets, mlir::ValueRange strides,
+    mlir::PatternRewriter &rewriter) {
+  if (structured.getType() != op.getStructured().getType() ||
+      !llvm::equal(offsets.getTypes(), op.getOffsets().getTypes()) ||
+      !llvm::equal(strides.getTypes(), op.getStrides().getTypes()))
+    return rewriter.notifyMatchFailure(op, "inconsistent structured pointer state");
+
+  // 结果顺序与 TableGen 一致。替换后 scf.for 直接引用真实 offset/stride。
+  llvm::SmallVector<mlir::Value> replacements{structured};
+  llvm::append_range(replacements, offsets);
+  llvm::append_range(replacements, strides);
+  rewriter.replaceOp(op, replacements);
+  return mlir::success();
+}
+```

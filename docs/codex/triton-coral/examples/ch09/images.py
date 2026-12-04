@@ -25,7 +25,19 @@ def pinned_firmware(coralnpu, out):
     return root / "die/firmware"
 
 
-def build_images(sdk, firmware, native, out, step):
+def target_flags(sdk):
+    flags = ("--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32", "-mno-relax",
+             "-O2", "-nostdlib", "-ffreestanding", "-fno-stack-protector", "-msmall-data-limit=0")
+    return flags, "--ld-path=" + str(sdk / "bin" / "ld.lld")
+
+
+def sdk_runner(sdk):
+    def run(tool, *args):
+        subprocess.run([sdk / "bin" / tool, *args], check=True)
+    return run
+
+
+def build_kernel(sdk, out, step):
     os.environ["TRITON_BACKENDS_IN_TREE"] = "1"
     if str(RUNTIME) not in sys.path:
         sys.path.insert(1, str(RUNTIME))
@@ -36,8 +48,7 @@ def build_images(sdk, firmware, native, out, step):
     from lower import lower_kernel
     from runtime_elf import decode_elf
 
-    def run(tool, *args):
-        subprocess.run([sdk / "bin" / tool, *args], check=True)
+    run = sdk_runner(sdk)
 
     ttir = out / "block-add.ttir"
     ttir.write_text(make_ttir(step))
@@ -50,15 +61,20 @@ def build_images(sdk, firmware, native, out, step):
     entry = out / "entry.c"
     kernel.write_text(source)
     entry.write_text(emit_entry(name, kinds, version))
-    flags = ("--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32", "-mno-relax",
-             "-O2", "-nostdlib", "-ffreestanding", "-fno-stack-protector", "-msmall-data-limit=0")
-    lld = "--ld-path=" + str(sdk / "bin" / "ld.lld")
+    flags, lld = target_flags(sdk)
     elf = out / "block-add.elf"
     run("clang", *flags, "-S", "-emit-llvm", "-I", DEVICE, kernel, "-o", out / "block-add.ll")
     run("opt", "-passes=verify", "-disable-output", out / "block-add.ll")
     run("clang", *flags, lld, "-I", DEVICE, "-Wl,-T," + str(DEVICE / "link.ld"),
         DEVICE / "start.S", entry, out / "block-add.ll", "-o", elf)
-    start, segments = decode_elf(elf.read_bytes())
+    return decode_elf(elf.read_bytes())
+
+
+def build_images(sdk, firmware, native, out, step):
+    start, segments = build_kernel(sdk, out, step)
+    flags, lld = target_flags(sdk)
+
+    run = sdk_runner(sdk)
 
     segments_src = ["static const Segment kernel_segments[] = {"]
     image_src = []

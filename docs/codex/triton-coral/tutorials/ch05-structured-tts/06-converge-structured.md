@@ -6,6 +6,8 @@
 
 ## 2. 用 stage 保存中间形态
 
+先跑 5.5 的 SDK 实验，确认标准下降链能工作。接通 `make_structured()` 时只开启已验证的模式。先生成 `structured`，再验证 `bufferized` 和 `llir`，最后核对 ABI 入口与 RTL 或 QEMU 运行结果。
+
 为了在过渡期**完全不破坏第 2–4 章已经跑通的标量/一维 Block 测试**，先在 `CoralOptions` 增加一个显式开关 `use_structured_pipeline: bool = False`（默认继续走第 2–4 章的 `ConvertTritonCoralToLLVM` 3 阶段路径；开启 `use_structured_pipeline=True` 时走第 5 章的 5 阶段结构化主线，待 G4 全部旧用例在结构化主线上回归通过后再切为默认 `True`）。
 
 在 `third_party/coral/backend/compiler.py` 中升级 `add_stages()` 与 `make_llir()`：
@@ -58,7 +60,22 @@
     return str(llvm.to_module(src, context))
 ```
 
-`add_to_structured` 是在 `lib/TritonCoralToLLVM/` 中把 5.1–5.4 组件（[StructuredBuilders.cpp](../../examples/ch05/StructuredBuilders.cpp)、[ResolveStructuredState.cpp](../../examples/ch05/ResolveStructuredState.cpp)、[StaticTransposeLowering.cpp](../../examples/ch05/StaticTransposeLowering.cpp)）汇总成单个 `ModuleOp` Pass 并暴露的正式 binding，做法沿用 2.1 的 `m.def_submodule("passes")` 与 TableGen Pass Factory。
+`add_to_structured` 在 `lib/TritonCoralToLLVM/` 中把 5.1–5.4 组件（[StructuredBuilders.cpp](../../examples/ch05/StructuredBuilders.cpp)、[ResolveStructuredState.cpp](../../examples/ch05/ResolveStructuredState.cpp)、[StaticTransposeLowering.cpp](../../examples/ch05/StaticTransposeLowering.cpp)）汇总成单个 `ModuleOp` Pass 并暴露的正式 binding，做法沿用 2.1 的 `m.def_submodule("passes")` 与 TableGen Pass Factory。下方的 `createConvertTritonToStructured()` 需要由这个转换 pass 提供。当前构造器和参考 runner 已能验证代表模式，仍需由该 pass 识别实际 TTIR 并接到正式后端。
+
+### 注册、生成和链接是三个插入点
+
+在 `third_party/coral/triton_coral.cc` 的结构化上下文加载函数中注册 Linalg 和 MemRef。在 CMake 给实际编译这段 C++ 的目标链接 `MLIRLinalgDialect`、`MLIRMemRefDialect`，并保留下节列出的转换库。注册方言后，结构化 pass 仍须读取真实 TTIR 的 shape、stride 和 mask，才有信息生成相应操作。
+
+```cpp
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+
+// 放入 loadCoralStructuredDialects(mlir::MLIRContext &context) 函数体。
+context.getOrLoadDialect<mlir::linalg::LinalgDialect>();
+context.getOrLoadDialect<mlir::memref::MemRefDialect>();
+```
+
+使用 TableGen 定义结构化 pass 时，把它会生成的 Linalg 和 MemRef dialect 写入 `dependentDialects`，保证独立运行 pass 时也会加载。构造操作的代码放在转换组件。Python 的 `make_structured()` 调用 pass，`make_bufferized()` 保存内存化结果。先按 5.5 对照三个 IR 产物，再把同一个实际 Triton 输入接进这条链。
 
 ## 3. 把 5.5 的标准 pass 接到 C++ binding
 
@@ -179,7 +196,7 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 
 ## 3.5 融合路线指南：采用 `triton-shared`（`TritonToLinalg`）+ `triton-ascend`（`tts`）
 
-如果你希望以最小工程量一次性覆盖 FlagTree / FlagGems 中大量标准 Triton 算子（而非逐个手写降级），推荐将 **`triton-ascend` 的最小 `tts` 方言**与 **微软 `triton-shared` 的通用 `TritonToLinalg`** 融合进同一个结构化主线——它们与本教程的三个 Coral 自定义方言完全正交、**零冲突**。
+如果你希望以最小工程量一次性覆盖 FlagTree / FlagGems 中大量标准 Triton 算子（而非逐个手写降级），推荐将 **`triton-ascend` 的最小 `tts` 方言**与 **微软 `triton-shared` 的通用 `TritonToLinalg`** 融合进同一个结构化主线——统一检查指针布局、mask、shape 和转换后的合法操作，再接入 Coral 目标降级。
 
 ### 完整 6 步融合流水线
 
@@ -276,7 +293,7 @@ ascend_src="$src"
 
 ```bash
 # 从 Triton 仓库根目录执行，重建新增 C++ 注册和 pass。
-./scripts/build-coral.sh
+cmake --build build/coral-llvm24 --target triton --parallel 4
 
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" --stage S4 --cumulative \
   --adapter "$CORAL_ADAPTER" --output "$CORAL_TEST_OUT/g4"

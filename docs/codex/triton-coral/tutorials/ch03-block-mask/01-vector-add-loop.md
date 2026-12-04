@@ -8,7 +8,7 @@
 
 ```text
 TTIR 1D Block (tensor<BLOCK x T>)
-  │  本节新增：scalarize1DBlocks(module)（见 examples/ch03/BlockLowering.cpp）
+  │  本节新增：scalarize1DBlocks(module)
   │  把整块张量计算包进 scf.for %lane = 0 to BLOCK step 1 : i32，
   │  循环体里全部还原成标量 tt.addptr / tt.load / tt.store / arith.*
   ▼
@@ -20,7 +20,7 @@ TTIR 1D Block (tensor<BLOCK x T>)
 RV32 LLVM IR -> 静态 RV32 ELF
 ```
 
-完整且已通过锁定 LLVM 24 + Triton 头文件编译验证的 C++ 源码位于 [examples/ch03/BlockLowering.h](../../examples/ch03/BlockLowering.h) 与 [examples/ch03/BlockLowering.cpp](../../examples/ch03/BlockLowering.cpp)。
+先完成 3.0 的 `pid_only.py`。本节用两个新增文件实现张量到标量的改写，再把它接进现有 pass。
 
 ## 2. 一维 Block 标量化的核心映射规则
 
@@ -34,11 +34,258 @@ RV32 LLVM IR -> 静态 RV32 ELF
 | `tt.store %ptrs, %vals, %mask` | 标量 `tt.store %p_lane, %v_lane, %m_lane` | 复用 2.4 的 `StoreLowering`，自动包进 `scf.if` 防越界写！ |
 | 逐元素 `arith.*`（`addi`/`addf`/`cmpi`/`select` 等） | 同 Op 名、同属性，操作数与结果改为标量元素类型 | 一次处理 15+ 种算术、比较与 `tl.where`（`arith.select`），无需逐个手写。 |
 
-## 3. 将 `BlockLowering.cpp` 接入你的 `triton-coral` 后端
+## 3. 写入源码并接入现有 pass
 
-### Step 1 复制文件并更新 `lib/TritonCoralToLLVM/CMakeLists.txt`
+| 在 `triton-coral` 中的位置 | 本节操作 |
+| --- | --- |
+| `third_party/coral/lib/TritonCoralToLLVM/BlockLowering.h` | 新建，声明标量化入口。 |
+| `third_party/coral/lib/TritonCoralToLLVM/BlockLowering.cpp` | 新建，遍历规则一维张量并构造逐 lane 循环。 |
+| `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt` | 将 `BlockLowering.cpp` 加入 `TritonCoralToLLVM` 的源文件列表。 |
+| `third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 包含新头文件，在标量预检之前调用标量化。 |
+| `third_party/coral/unittest/L03/compile_vector_add.py` | 新建，第 5 节用这个测试检查 LLVM IR 和 ELF。 |
 
-将 [BlockLowering.h](../../examples/ch03/BlockLowering.h) 与 [BlockLowering.cpp](../../examples/ch03/BlockLowering.cpp) 复制到 `third_party/coral/lib/TritonCoralToLLVM/`，并在 2.4 完整 `CMakeLists.txt` 的源文件列表追加 `BlockLowering.cpp`（所有 `LINK_LIBS` 保持不变）：
+### 3.1.1 新建 `BlockLowering.h`
+
+```cpp
+#ifndef TRITON_CORAL_BLOCK_LOWERING_H
+#define TRITON_CORAL_BLOCK_LOWERING_H
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Support/LogicalResult.h"
+
+namespace mlir::triton::coral {
+
+// 将 tt.func 内的一维规则张量运算（tensor<BLOCK x T>）改写为以 lane 为循环变量的
+// 有界 scf.for 标量循环，复用第 2 章（2.4 节）已实现的全部标量 TTIR→LLVM 降级规则。
+// 若函数不含张量运算，则直接返回 success() 且不做修改。
+LogicalResult scalarize1DBlocks(ModuleOp module);
+
+} // namespace mlir::triton::coral
+
+#endif // TRITON_CORAL_BLOCK_LOWERING_H
+```
+
+### 3.1.2 新建 `BlockLowering.cpp`
+
+第一遍扫描确认操作种类和 BLOCK 长度。第二遍在 `scf.for` 内按原顺序生成逐 lane 的标量操作。`laneMap` 将每个旧张量 SSA 值映射到当前 lane 的标量 SSA 值。访存保留 mask 和 other，交给 2.4 的标量转换处理。
+
+```cpp
+#include "BlockLowering.h"
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/IRMapping.h"
+#include "triton/Dialect/Triton/IR/Dialect.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+
+namespace mlir::triton::coral {
+
+namespace tt = mlir::triton;
+
+namespace {
+
+// 检查张量类型是否为支持的一维静态形状 tensor<BLOCK x Elem>（BLOCK > 0）。
+static std::optional<int64_t> get1DStaticLen(Type type) {
+  auto tensor = dyn_cast<RankedTensorType>(type);
+  if (!tensor || tensor.getRank() != 1 || !tensor.hasStaticShape() ||
+      tensor.getEncoding())
+    return std::nullopt;
+  int64_t len = tensor.getDimSize(0);
+  if (len <= 0)
+    return std::nullopt;
+  return len;
+}
+
+// 检查单个 Op 是否属于本节支持的一维规则张量操作，并统一所有张量长度 == blockLen。
+static bool isSupported1DTensorOp(Operation *op, int64_t &blockLen) {
+  bool hasTensor = false;
+  auto checkType = [&](Type ty) -> bool {
+    if (!isa<RankedTensorType>(ty))
+      return true;
+    hasTensor = true;
+    auto len = get1DStaticLen(ty);
+    if (!len)
+      return false;
+    if (blockLen < 0)
+      blockLen = *len;
+    return *len == blockLen;
+  };
+  if (!llvm::all_of(op->getOperandTypes(), checkType) ||
+      !llvm::all_of(op->getResultTypes(), checkType))
+    return false;
+  if (!hasTensor)
+    return false;
+
+  // 允许的一维张量算子白名单：
+  // - 构造/广播：tt.make_range、tt.splat、arith.constant (dense splat)
+  // - 指针与访存：tt.addptr、tt.load（含 mask/other）、tt.store（含 mask）
+  // - 逐元素算术/比较/选择：arith 常见标量兼容操作
+  if (isa<tt::MakeRangeOp, tt::SplatOp, tt::AddPtrOp, tt::LoadOp, tt::StoreOp>(op))
+    return true;
+  if (auto cst = dyn_cast<arith::ConstantOp>(op)) {
+    auto dense = dyn_cast<DenseElementsAttr>(cst.getValue());
+    return dense && dense.isSplat();
+  }
+  return isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivSIOp,
+             arith::RemSIOp, arith::AndIOp, arith::OrIOp, arith::XOrIOp,
+             arith::AddFOp, arith::SubFOp, arith::MulFOp, arith::DivFOp,
+             arith::CmpIOp, arith::CmpFOp, arith::SelectOp>(op);
+}
+
+// 在一个 tt.func 内部执行一维张量到有界 scf.for 标量循环的改写。
+// 前置假设：单基本块内的直通一维块计算（所有张量共享同一个 BLOCK 长度）。
+static LogicalResult scalarizeFunc(tt::FuncOp func) {
+  if (!llvm::hasSingleElement(func.getBody()))
+    return success(); // 含多基本块的标量控制流直接交给第 2 章标量路径
+
+  Block &entry = func.getBody().front();
+  int64_t blockLen = -1;
+  SmallVector<Operation *> tensorOps;
+
+  // 第一遍扫描：收集全部张量 Op 并确认它们共享同一静态 BLOCK 长度。
+  for (Operation &op : entry) {
+    bool touchesTensor =
+        llvm::any_of(op.getOperandTypes(), [](Type t) { return isa<RankedTensorType>(t); }) ||
+        llvm::any_of(op.getResultTypes(), [](Type t) { return isa<RankedTensorType>(t); });
+    if (!touchesTensor)
+      continue;
+    if (!isSupported1DTensorOp(&op, blockLen))
+      return op.emitOpError("unsupported tensor op in Chapter 3 1D block lowering"),
+             failure();
+    tensorOps.push_back(&op);
+  }
+
+  // 如果函数完全没有张量操作（纯标量 kernel），原样保留。
+  if (tensorOps.empty())
+    return success();
+
+  // 在最后一条张量操作（通常是 tt.store）的位置构造有界循环：
+  //   scf.for %lane = 0 to BLOCK step 1 : i32 { ... }
+  // 循环体代表任意一个 lane 的标量执行逻辑，编译期只需构造一次。
+  Operation *anchor = tensorOps.back();
+  Location loc = anchor->getLoc();
+  OpBuilder builder(anchor);
+  Type i32 = builder.getI32Type();
+  Value zero = arith::ConstantIntOp::create(builder, loc, i32, 0);
+  Value limit = arith::ConstantIntOp::create(builder, loc, i32, blockLen);
+  Value step = arith::ConstantIntOp::create(builder, loc, i32, 1);
+  auto loop = scf::ForOp::create(builder, loc, zero, limit, step);
+
+  // 保存“原张量 SSA 值 → 当前 lane 对应的标量 SSA 值”映射表。
+  DenseMap<Value, Value> laneMap;
+  auto mapValue = [&](Value v) -> Value {
+    auto it = laneMap.find(v);
+    return it != laneMap.end() ? it->second : v; // 标量值（如 pid * BLOCK 或基指针）直接复用
+  };
+
+  // 进入循环体（插在默认 scf.yield 之前），按原拓扑顺序逐条构造标量版 Op。
+  builder.setInsertionPoint(loop.getBody()->getTerminator());
+  Value lane = loop.getInductionVar();
+
+  for (Operation *op : tensorOps) {
+    Location opLoc = op->getLoc();
+
+    // 1. tt.make_range {start, end} -> start + lane（标量 i32）
+    if (auto range = dyn_cast<tt::MakeRangeOp>(op)) {
+      Value val = lane;
+      if (range.getStart() != 0) {
+        Value start = arith::ConstantIntOp::create(builder, opLoc, i32, range.getStart());
+        val = arith::AddIOp::create(builder, opLoc, start, lane);
+      }
+      laneMap[range.getResult()] = val;
+      continue;
+    }
+
+    // 2. tt.splat %scalar -> 直接映射到原标量值，零开销消除广播
+    if (auto splat = dyn_cast<tt::SplatOp>(op)) {
+      laneMap[splat.getResult()] = mapValue(splat.getSrc());
+      continue;
+    }
+
+    // 3. arith.constant dense<v> -> 标量 arith.constant v
+    if (auto cst = dyn_cast<arith::ConstantOp>(op)) {
+      auto dense = cast<DenseElementsAttr>(cst.getValue());
+      auto scalarAttr = dense.getSplatValue<TypedAttr>();
+      auto scalarCst = arith::ConstantOp::create(builder, opLoc, scalarAttr);
+      laneMap[cst.getResult()] = scalarCst.getResult();
+      continue;
+    }
+
+    // 4. tt.addptr %ptrs, %offs -> 标量 tt.addptr %base, %off
+    //    随后会被第 2 章 2.4 节的 AddPtrLowering 自动转为 llvm.getelementptr！
+    if (auto addptr = dyn_cast<tt::AddPtrOp>(op)) {
+      Value ptr = mapValue(addptr.getPtr());
+      Value off = mapValue(addptr.getOffset());
+      auto scalarAddPtr = tt::AddPtrOp::create(builder, opLoc, ptr.getType(), ptr, off);
+      laneMap[addptr.getResult()] = scalarAddPtr.getResult();
+      continue;
+    }
+
+    // 5. tt.load %ptrs [, %mask [, %other]] -> 标量 tt.load
+    //    随后会被第 2 章 2.4 节的 LoadLowering 自动包进 scf.if，绝不越界读！
+    if (auto load = dyn_cast<tt::LoadOp>(op)) {
+      Value ptr = mapValue(load.getPtr());
+      Value mask = load.getMask() ? mapValue(load.getMask()) : Value();
+      Value other = load.getOther() ? mapValue(load.getOther()) : Value();
+      auto scalarLoad = tt::LoadOp::create(
+          builder, opLoc, ptr, mask, other,
+          load.getCachePolicy().value_or(Attribute()), load.getIsVolatile());
+      laneMap[load.getResult()] = scalarLoad.getResult();
+      continue;
+    }
+
+    // 6. tt.store %ptrs, %vals [, %mask] -> 标量 tt.store
+    //    随后会被第 2 章 2.4 节的 StoreLowering 自动包进 scf.if 保护写回！
+    if (auto store = dyn_cast<tt::StoreOp>(op)) {
+      Value ptr = mapValue(store.getPtr());
+      Value val = mapValue(store.getValue());
+      Value mask = store.getMask() ? mapValue(store.getMask()) : Value();
+      tt::StoreOp::create(builder, opLoc, ptr, val, mask,
+                          store.getCachePolicy().value_or(Attribute()),
+                          store.getIgnoreCta());
+      continue;
+    }
+
+    // 7. 其余逐元素 arith（addi/subi/muli/addf/cmpi/cmpf/select 等）：
+    //    通过 OperationState 按相同 Op 名与属性，把张量操作数/结果类型替换成标量元素类型。
+    OperationState state(opLoc, op->getName());
+    for (Value operand : op->getOperands())
+      state.addOperands(mapValue(operand));
+    for (Type resTy : op->getResultTypes()) {
+      auto tensorTy = dyn_cast<RankedTensorType>(resTy);
+      state.addTypes(tensorTy ? tensorTy.getElementType() : resTy);
+    }
+    state.addAttributes(op->getAttrs());
+    Operation *scalarOp = builder.create(state);
+    for (auto [oldRes, newRes] : llvm::zip(op->getResults(), scalarOp->getResults()))
+      laneMap[oldRes] = newRes;
+  }
+
+  // 反向删除所有已被标量化替换的旧张量 Op（反向遍历保证先删使用者、再删定义者）。
+  for (Operation *op : llvm::reverse(tensorOps))
+    op->erase();
+
+  return success();
+}
+
+} // namespace
+
+LogicalResult scalarize1DBlocks(ModuleOp module) {
+  for (tt::FuncOp func : module.getOps<tt::FuncOp>()) {
+    if (failed(scalarizeFunc(func)))
+      return failure();
+  }
+  return success();
+}
+
+} // namespace mlir::triton::coral
+```
+
+### 3.1.3 更新 `CMakeLists.txt`
+
+在现有目标的源文件列表加入 `BlockLowering.cpp`。下方给出该目标的完整内容。
 
 ```cmake
 add_triton_library(TritonCoralToLLVM
@@ -67,132 +314,25 @@ add_triton_library(TritonCoralToLLVM
 )
 ```
 
-### Step 2 核心实现导读（带逐行中文注释）
+### 3.1.4 挂接 `TritonCoralToLLVM.cpp`
 
-下面是 [examples/ch03/BlockLowering.cpp](../../examples/ch03/BlockLowering.cpp) 中最核心的循环构造与改写片段：
+在文件顶部的 `#include "TritonCoralToLLVM/TritonCoralToLLVM.h"` 下方添加：
 
 ```cpp
-  // 1. 在最后一条张量操作（通常是 tt.store）的位置构造有界循环：
-  //      scf.for %lane = 0 to BLOCK step 1 : i32 { ... }
-  //    循环体代表任意一个 lane 的标量逻辑，编译期只需构造一次。
-  Operation *anchor = tensorOps.back();
-  Location loc = anchor->getLoc();
-  OpBuilder builder(anchor);
-  Type i32 = builder.getI32Type();
-  Value zero = arith::ConstantIntOp::create(builder, loc, i32, 0);
-  Value limit = arith::ConstantIntOp::create(builder, loc, i32, blockLen);
-  Value step = arith::ConstantIntOp::create(builder, loc, i32, 1);
-  auto loop = scf::ForOp::create(builder, loc, zero, limit, step);
-
-  // 2. 维护“原张量 SSA 值 -> 当前 lane 标量 SSA 值”映射表。
-  //    未出现在表里的 SSA 值本身就是标量（如 pid * BLOCK 或基指针 X），直接原样复用。
-  DenseMap<Value, Value> laneMap;
-  auto mapValue = [&](Value v) -> Value {
-    auto it = laneMap.find(v);
-    return it != laneMap.end() ? it->second : v;
-  };
-
-  // 3. 把插入点放到循环体默认的 scf.yield 之前，按拓扑顺序逐条构造标量版 Op。
-  builder.setInsertionPoint(loop.getBody()->getTerminator());
-  Value lane = loop.getInductionVar();
-
-  for (Operation *op : tensorOps) {
-    Location opLoc = op->getLoc();
-    if (auto range = dyn_cast<tt::MakeRangeOp>(op)) {
-      Value val = lane;
-      if (range.getStart() != 0) {
-        Value start = arith::ConstantIntOp::create(builder, opLoc, i32, range.getStart());
-        val = arith::AddIOp::create(builder, opLoc, start, lane);
-      }
-      laneMap[range.getResult()] = val;
-      continue;
-    }
-    if (auto splat = dyn_cast<tt::SplatOp>(op)) {
-      laneMap[splat.getResult()] = mapValue(splat.getSrc());
-      continue;
-    }
-    // ... tt.addptr / tt.load / tt.store 与通用 arith 标量化见完整源码 ...
-  }
-
-  // 4. 反向删除全部已被替换的旧张量 Op（先删使用者、再删定义者，避免残留悬空引用）。
-  for (Operation *op : llvm::reverse(tensorOps))
-    op->erase();
+#include "BlockLowering.h"
 ```
 
-### Step 3 在 `TritonCoralToLLVM.cpp` 挂接 `scalarize1DBlocks`（完整 `runOnOperation()` 顺序）
-
-在 [3.0 完整版 `TritonCoralToLLVM.cpp`](00-abi-v2-program-context.md#3-完整合并版-tritoncoraltollvmcpp2124--30已通过-llvm-24-编译验证) 顶部紧跟 `"TritonCoralToLLVM/TritonCoralToLLVM.h"` 加入一行 `#include "BlockLowering.h"`，然后把 `runOnOperation()` 的执行顺序明确固定为以下 4 步（**`scalarize1DBlocks` 必须在 `verifyScalarArithmeticAndMath` 和 `appendAbiContextArgument` 之前！**）：
+进入 `ConvertTritonCoralToLLVM::runOnOperation()`，在 `ModuleOp module = getOperation();` 后紧接着插入：
 
 ```cpp
-struct ConvertTritonCoralToLLVM
-    : impl::ConvertTritonCoralToLLVMBase<ConvertTritonCoralToLLVM> {
-  void runOnOperation() override {
-    MLIRContext &context = getContext();
-    ModuleOp module = getOperation();
-
-    // 步骤 1 [3.1 新增]：先把一维 tensor<BLOCK x T> 改写为 scf.for 标量循环。
-    // 经过这一步后，整份 module 只剩纯标量操作和 scf.for，后面的预检与标量降级全部自动生效！
+    // 先将张量运算展开，再沿用 2.4 的标量转换。
     if (failed(scalarize1DBlocks(module))) {
       signalPassFailure();
       return;
     }
-
-    // 步骤 2 [沿用 2.4]：标量 arith / math 范围预检（若未先标量化，张量 arith 会在这里被拦截）。
-    if (failed(verifyScalarArithmeticAndMath(module))) {
-      signalPassFailure();
-      return;
-    }
-
-    // 步骤 3 [沿用 3.0]：为公开 void kernel 追加末尾隐藏 ABI context 指针。
-    if (failed(appendAbiContextArgument(module))) {
-      signalPassFailure();
-      return;
-    }
-
-    // 步骤 4 [沿用 2.4 + 3.0]：RV32 TypeConverter + 全量 Dialect Conversion + Triple/DataLayout。
-    LowerToLLVMOptions options(&context);
-    options.dataLayout = llvm::DataLayout(coralDataLayout);
-    options.overrideIndexBitwidth(32);
-    LLVMTypeConverter converter(&context, options);
-
-    converter.addConversion([](tt::PointerType type) -> std::optional<Type> {
-      if (!isGlobalScalarPointer(type))
-        return std::nullopt;
-      return LLVM::LLVMPointerType::get(type.getContext());
-    });
-
-    LLVMConversionTarget target(context);
-    target.addLegalOp<ModuleOp>();
-    target.addIllegalDialect<tt::TritonDialect,
-                             arith::ArithDialect,
-                             math::MathDialect,
-                             scf::SCFDialect,
-                             cf::ControlFlowDialect,
-                             ub::UBDialect>();
-
-    RewritePatternSet patterns(&context);
-    patterns.add<FuncLowering, ReturnLowering,
-                 AddPtrLowering, LoadLowering, StoreLowering>(converter, &context);
-    patterns.add<ContextFieldLowering<tt::GetProgramIdOp, 2>,
-                 ContextFieldLowering<tt::GetNumProgramsOp, 5>>(converter, &context);
-    arith::populateArithToLLVMConversionPatterns(converter, patterns);
-    populateMathToLLVMConversionPatterns(converter, patterns);
-    populateSCFToControlFlowConversionPatterns(patterns);
-    cf::populateControlFlowToLLVMConversionPatterns(converter, patterns);
-    ub::populateUBToLLVMConversionPatterns(converter, patterns);
-
-    if (failed(applyFullConversion(module, target, std::move(patterns)))) {
-      signalPassFailure();
-      return;
-    }
-
-    StringAttr triple = StringAttr::get(&context, coralTriple);
-    StringAttr layout = StringAttr::get(&context, coralDataLayout);
-    module->setAttr(LLVM::LLVMDialect::getTargetTripleAttrName(), triple);
-    module->setAttr(LLVM::LLVMDialect::getDataLayoutAttrName(), layout);
-  }
-};
 ```
+
+这段代码之后依次运行 `verifyScalarArithmeticAndMath(module)`、`appendAbiContextArgument(module)` 和 `applyFullConversion`。标量预检只接受标量类型，因此张量展开必须先执行。
 
 ## 4. 为什么逐 lane 融合循环在精确原地时合法，部分重叠时非法？
 
@@ -204,10 +344,10 @@ Triton 的语言语义规定：`x = tl.load(X + offs)` 在逻辑上先读完整�
 ## 5. 编译并用真实 `vector_add` 验证
 
 ```bash
-./scripts/build-coral.sh
+cmake --build build/coral-llvm24 --target triton --parallel 4
 ```
 
-把下面存为 `third_party/coral/unittest/L03/compile_vector_add.py`：
+在仓库根目录执行 `mkdir -p third_party/coral/unittest/L03`，将下面的完整测试保存为 `third_party/coral/unittest/L03/compile_vector_add.py`。
 
 ```python
 import os
@@ -243,7 +383,7 @@ out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "vector_add.elf").write_bytes(compiled.asm["elf"])
 
 # 确认 LLVM IR 中包含：读取 pid(offset 2)、循环 phi、以及条件分支保护的 load/store。
-assert "getelementptr i32, ptr %4, i32 2" in llir or "getelementptr" in llir
+assert "getelementptr i32, ptr %4, i32 2" in llir
 assert "icmp slt i32" in llir and "phi i32" in llir
 assert compiled.asm["elf"].startswith(b"\x7fELF")
 print("PASS: vector_add lowered via real C++ BlockLowering to RV32 ELF!")

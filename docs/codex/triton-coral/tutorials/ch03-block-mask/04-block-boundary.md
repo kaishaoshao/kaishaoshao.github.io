@@ -8,6 +8,14 @@
 
 在 `backend/compiler.py` 的 AOT 特化入口检查 `BLOCK`，在适配器准备缓冲区、写帧和启动之前检查范围及别名。本例只描述 3.1 的规则一维、按同一索引读写的逐元素路径。`byte_count` 表示实际有效元素所需的字节数，因此 `masked_other` 的输入和输出各有自己的大小。
 
+对 3.1 的 `vector_add`，分别检查 X 与 Z、Y 与 Z。两个输入互相重叠没有写冲突。`src == dst` 表示同地址，仍须证明每个 lane 读写同一元素才可复用这条判断。`masked_other` 使用不同的输入和输出范围，本章参考实现要求二者相离。显式 `other` 不改变目标输出长度。
+
+AOT 驱动从请求取 `N`，验证其可表示为非负 i32。对于本节按 `max(1, ceil(N/BLOCK))` 发出的一维 Grid，还要用宽位整数核对最后一个逻辑索引 `nx*BLOCK-1`，以及所有实际读写范围的设备地址和对齐。`validate_block()` 只检查合法的 2 的幂，后续仍需验证受支持形状和设备资源。若 `tl.arange(0,3)` 在前端就拒绝，适配器应将该请求认作 `NC_UNSUPPORTED_SHAPE` 并记录零启动。其他编译错误应保留各自的诊断。
+
+## 3. 用一个手算例子确认别名依赖
+
+读四个元素再整体写回时，输出若从输入后一个元素开始，正确结果依赖写入前的四个旧值。将下面的完整测试保存到 `/tmp/coral-ch03-alias.py`。断言分别计算整块语义和错误的逐元素交错结果。
+
 ```python
 def validate_block(block):
     # arange 的范围来自 constexpr，这里校验受限路径需要的 2 的幂。
@@ -22,17 +30,8 @@ def can_fuse_pointwise(src, dst, byte_count):
     # 允许精确原地和相离区间，调用方已验证索引映射一致。
     return (byte_count == 0 or src == dst or
             src + byte_count <= dst or dst + byte_count <= src)
-```
 
-对 3.1 的 `vector_add`，分别检查 X 与 Z、Y 与 Z。两个输入互相重叠没有写冲突。`src == dst` 表示同地址，仍须证明每个 lane 读写同一元素才可复用这条判断。`masked_other` 使用不同的输入和输出范围，本章参考实现要求二者相离。显式 `other` 不改变目标输出长度。
 
-AOT 驱动从请求取 `N`，验证其可表示为非负 i32。对于本节按 `max(1, ceil(N/BLOCK))` 发出的一维 Grid，还要用宽位整数核对最后一个逻辑索引 `nx*BLOCK-1`，以及所有实际读写范围的设备地址和对齐。`validate_block()` 只检查合法的 2 的幂，后续仍需验证受支持形状和设备资源。若 `tl.arange(0,3)` 在前端就拒绝，适配器应将该请求认作 `NC_UNSUPPORTED_SHAPE` 并记录零启动。其他编译错误应保留各自的诊断。
-
-## 3. 用一个手算例子确认别名依赖
-
-读四个元素再整体写回时，输出若从输入后一个元素开始，正确结果依赖写入前的四个旧值。将第 2 节的两个函数和下面的断言顺序保存到 `/tmp/coral-ch03-alias.py`。断言分别计算整块语义和错误的逐元素交错结果。
-
-```python
 assert validate_block(16) == 16
 assert validate_block(64) == 64
 try:

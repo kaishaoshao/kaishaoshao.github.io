@@ -48,12 +48,15 @@ llvm.store %val, %dst_llvm {alignment = 1 : i64} : i32, !llvm.ptr
 
 > **核心安全铁律**：如果错误地把 masked load 降成“先无条件 `llvm.load` 再 `llvm.select %ok, %loaded, 7`”，即使最终结果里 lane `3..15` 看起来也是 `7`，硬件在 lane `3..15` 仍然触发了越界物理读（在受保护内存区或只读窗口边界会直接引发总线故障或段错误）！
 
-## 3. 编译并用空指针/边界哨兵实测验证
+## 3. 编译 `masked_other` 并保存 LLVM IR
 
-把下面存为 `/tmp/coral-ch03/test_masked_other.py`，直接用你的真实 C++ Pass 编译 `masked_other` 与 `S2.mask.n0.b16`（`N=0` 全假掩码）：
+本节沿用 3.1 的后端。新增测试 `third_party/coral/unittest/L03/compile_masked_other.py`，在 `triton-coral` 根目录运行。
 
 ```python
+import os
 from pathlib import Path
+
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
 
 import triton
 import triton.language as tl
@@ -70,25 +73,83 @@ def masked_other(X, Y, N, BLOCK: tl.constexpr):
 
 source = ASTSource(
     masked_other,
-    {"X": "*i32", "Y": "*i32", "N": "i32", "BLOCK": "constexpr"},
+    {"X": "*i32", "Y": "*i32", "N": "i32"},
     constexprs={"BLOCK": 16},
 )
 compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
-llir = compiled.asm["llir"]
-Path("/tmp/coral-ch03/masked_other.ll").write_text(llir)
-print(llir)
-
-# 确认 LLVM IR 中存在条件跳转 br i1 和接收 load/7 的 phi i32，且 store 在合流块执行。
-assert "br i1" in llir and "phi i32" in llir and "store i32" in llir
-print("PASS: masked_other lowered with guarded load + phi(other=7) + unmasked store")
+out_dir = Path("/tmp/coral-ch03")
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "masked_other.ll").write_text(compiled.asm["llir"], encoding="utf-8")
+print("PASS: masked_other LLVM IR generated")
 ```
 
 ```bash
-sdk="${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install"
-CORAL_LLVM_ROOT="$sdk" TRITON_BACKENDS_IN_TREE=1 TRITON_ALWAYS_COMPILE=1   .venv/bin/python /tmp/coral-ch03/test_masked_other.py
-
-# 同时自检宿主侧访存轨迹校验器（确保越界读/写会被拦截）
-"$CORAL_PYTHON" -B -m unittest discover -s "$CORAL_TUTORIAL" -p test_suite.py   -k test_mask_rejects_read_or_write_in_padding -v
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_masked_other.py
 ```
 
-如果把 `masked_other.ll` 放到 QEMU 中运行、传入 `N = 0` 且 `X = NULL`（空指针），程序不仅不会崩溃，还会把 `Y[0..15]` 全部安全填成 `7`——这就是对“被屏蔽 lane 绝不碰内存”最硬的证明。下一节把单个 program 扩展成一至三维逻辑 Grid：[3.3 让 core0 顺序执行一至三维逻辑 Grid](03-sequential-multi-program.md)。
+## 4. 在 QEMU 上检查尾块和全假掩码
+
+将下面的驱动保存为 `/tmp/coral-ch03/mask_driver.c`。第一个用例读三个元素，核对后面 13 个元素都填入 7。第二个用例传入空指针和 `N=0`，核对 16 个输出都填入 7。每次运行都检查输出尾部的哨兵。
+
+```c
+#include <stddef.h>
+#include <stdint.h>
+#include "task_abi.h"
+
+extern void masked_other(const int32_t *x, int32_t *y, int32_t n,
+                         const NcKernelArgs *ctx);
+
+int main(void) {
+  static const NcKernelArgs ctx = {
+      .abi = NC_KERNEL_ABI, .size = sizeof(NcKernelArgs), .grid = {1, 1, 1},
+  };
+  const int32_t x[3] = {11, -2, 35};
+  int32_t y[17];
+
+  for (int i = 0; i < 17; ++i)
+    y[i] = -999;
+  masked_other(x, y, 3, &ctx);
+  for (int i = 0; i < 16; ++i)
+    if (y[i] != (i < 3 ? x[i] : 7))
+      return 1;
+  if (y[16] != -999)
+    return 2;
+
+  for (int i = 0; i < 17; ++i)
+    y[i] = -999;
+  masked_other(NULL, y, 0, &ctx);
+  for (int i = 0; i < 16; ++i)
+    if (y[i] != 7)
+      return 3;
+  if (y[16] != -999)
+    return 4;
+
+  return 0;
+}
+```
+
+将退出桩保存为 `/tmp/coral-ch03/qemu_start.S`，3.3 也会复用它。
+
+```asm
+.section .text.start,"ax",@progbits
+.globl _start
+_start:
+  call main
+  li a7, 94
+  ecall
+```
+
+在 `triton-coral` 根目录执行。QEMU 的退出码为 0 时才会打印 PASS。
+
+```bash
+sdk=../coralnpu-compiler/out/llvm-zvt/install
+"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
+  -mno-relax -O0 -ffreestanding -nostdlib --ld-path="$sdk/bin/ld.lld" \
+  -Wl,-static,-e,_start -I third_party/coral/backend/runtime \
+  /tmp/coral-ch03/qemu_start.S /tmp/coral-ch03/mask_driver.c \
+  /tmp/coral-ch03/masked_other.ll -o /tmp/coral-ch03/mask-qemu.elf &&
+qemu-riscv32 /tmp/coral-ch03/mask-qemu.elf &&
+echo "PASS: masked_other tail, null input and output guard"
+```
+
+接下来在同一个 core0 上顺序执行多个逻辑 program。[3.3 节：顺序执行逻辑 Grid](03-sequential-multi-program.md)

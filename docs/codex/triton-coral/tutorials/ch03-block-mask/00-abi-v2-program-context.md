@@ -2,6 +2,8 @@
 
 ## 1. 这节课做什么
 
+开始前先跑通 2.5 的静态 RV32 ELF 检查。如果 `make_elf()` 仍返回 `dummy_elf`，先按 2.5 接通入口包装和链接。
+
 在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 中，我们已经建立了 `backend/entry_codegen.py`（带 `with_context` 开关）和 `metadata["coral_arg_kinds"]`。但第 2 章生成的标量 kernel 还无法读取逻辑坐标 `tl.program_id(axis)` 与 `tl.num_programs(axis)`。
 
 本节直接基于 2.4/2.5 的代码做两步轻量增量升级（**不改字段名、不推翻 `entry_codegen.py`、完整保留 2.4 的全部标量类型支持**）：
@@ -220,13 +222,16 @@ struct StoreLowering : OpConversionPattern<tt::StoreOp> {
     }
 
     Location loc = op.getLoc();
+    // 先插入父 scf.if，再在 then 块写入 store 和显式终结指令。
     auto ifOp = scf::IfOp::create(
-        rewriter, loc, adaptor.getMask(), /*withElseRegion=*/false);
+        rewriter, loc, TypeRange{}, adaptor.getMask(),
+        /*addThenBlock=*/true, /*addElseBlock=*/false);
     {
       OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPoint(ifOp.getThenRegion().front().getTerminator());
+      rewriter.setInsertionPointToStart(&ifOp.getThenRegion().front());
       LLVM::StoreOp::create(
           rewriter, loc, adaptor.getValue(), adaptor.getPtr(), /*alignment=*/1);
+      scf::YieldOp::create(rewriter, loc);
     }
 
     rewriter.eraseOp(op);
@@ -425,10 +430,10 @@ struct ConvertTritonCoralToLLVM
 ## 4. 用真实 Triton Kernel 验证坐标降级与 ELF 生成
 
 ```bash
-./scripts/build-coral.sh
+cmake --build build/coral-llvm24 --target triton --parallel 4
 ```
 
-把下面存为 `third_party/coral/unittest/L03/pid_only.py` 并运行：
+执行 `mkdir -p third_party/coral/unittest/L03`，把下面存为 `third_party/coral/unittest/L03/pid_only.py` 并运行：
 
 ```python
 import os
@@ -452,6 +457,9 @@ source = ASTSource(pid_only, {"Y": "*i32"})
 compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
 llir = compiled.asm["llir"]
 print(llir)
+assert "define void @pid_only(ptr %0, ptr %1)" in llir
+for word in (2, 5):
+    assert f"getelementptr i32, ptr %1, i32 {word}" in llir
 assert compiled.asm["elf"].startswith(b"\x7fELF")
 
 out_dir = Path("/tmp/coral-ch03")

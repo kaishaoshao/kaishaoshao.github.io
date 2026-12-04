@@ -10,25 +10,40 @@
 
 ## 2. 轻量仿真驱动：直接验证 1D/3D Grid 数值闭环
 
-先用 3.1 的 C++ Pass 编译 [examples/kernels/s6_grid.py](../../examples/kernels/s6_grid.py) 里的三维坐标写入 kernel `grid_ids_3d`（每个坐标 `(x, y, z)` 计算 `idx = x + nx*(y + ny*z)` 并写入 `x + 10*y + 100*z + 1000*nz`，因此最后一个坐标 `(2, 4, 4)` 写下标 `74`、值为 `5442`）：
+先把下面的完整测试保存为 `third_party/coral/unittest/L03/compile_grid3d.py`，在 `triton-coral` 根目录编译。3.1 已生成 `/tmp/coral-ch03/vector_add.ll`，3.2 已保存 `/tmp/coral-ch03/qemu_start.S`。
 
 ```python
-# 保存为 /tmp/coral-ch03/compile_grid3d.py
+import os
 from pathlib import Path
-import sys
-sys.path.insert(0, str(Path("docs/codex/triton-coral/examples").resolve()))
+
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
 
 import triton
+import triton.language as tl
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
-from kernels.s6_grid import grid_ids_3d
+
+
+@triton.jit
+def grid_ids_3d(Y):
+    x, y, z = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    nx, ny, nz = tl.num_programs(0), tl.num_programs(1), tl.num_programs(2)
+    index = x + nx * (y + ny * z)
+    tl.store(Y + index, x + 10 * y + 100 * z + 1000 * nz)
+
 
 compiled = triton.compile(
     ASTSource(grid_ids_3d, {"Y": "*i32"}),
     target=GPUTarget("coral", "coral-rv32", 1),
 )
-Path("/tmp/coral-ch03/grid_ids_3d.ll").write_text(compiled.asm["llir"])
-print("PASS: grid_ids_3d.ll generated")
+out_dir = Path("/tmp/coral-ch03")
+out_dir.mkdir(parents=True, exist_ok=True)
+(out_dir / "grid_ids_3d.ll").write_text(compiled.asm["llir"], encoding="utf-8")
+print("PASS: grid_ids_3d LLVM IR generated")
+```
+
+```bash
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_grid3d.py
 ```
 
 再写一个极简 C Grid 驱动 `/tmp/coral-ch03/grid_driver.c`（直接链接 `vector_add.ll` 与 `grid_ids_3d.ll`）：
@@ -48,7 +63,7 @@ int main(void) {
   for (int i = 0; i < 37; ++i) { x[i] = i * 3 - 20; y[i] = 100 - i; }
   for (int i = 0; i < 40; ++i) z[i] = -7777; /* 尾部 [37..39] 放保护哨兵 */
 
-  NcKernelArgs ctx = {
+  static NcKernelArgs ctx = {
       .abi = NC_KERNEL_ABI, .size = sizeof(NcKernelArgs),
       .program_id = {0, 0, 0}, .grid = {3, 1, 1}, .core_id = 0,
   };
@@ -65,7 +80,7 @@ int main(void) {
   /* 2. 验证 3D Grid：3x5x5 = 75 个逻辑 program */
   int32_t out3d[75];
   for (int i = 0; i < 75; ++i) out3d[i] = -1;
-  NcKernelArgs ctx3 = {
+  static NcKernelArgs ctx3 = {
       .abi = NC_KERNEL_ABI, .size = sizeof(NcKernelArgs),
       .program_id = {0, 0, 0}, .grid = {3, 5, 5}, .core_id = 0,
   };
@@ -91,16 +106,18 @@ int main(void) {
 }
 ```
 
-用 2.6 节的 `qemu_start.S` 一键编译并在 `qemu-riscv32` 运行：
+从 `triton-coral` 根目录编译并在 QEMU 上运行。C 驱动核对长度 37 的向量加法、尾部哨兵，以及 `3 × 5 × 5` 个逻辑 program 的全部结果。
 
 ```bash
-workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
-sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
-
-"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 -mno-relax   -O2 -ffreestanding -nostdlib --ld-path="$sdk/bin/ld.lld" -Wl,-static,-e,_start   -I "$workspace/triton-coral/third_party/coral/backend/runtime"   /tmp/coral-ch02/qemu_start.S /tmp/coral-ch03/grid_driver.c   /tmp/coral-ch03/vector_add.ll /tmp/coral-ch03/grid_ids_3d.ll   -o /tmp/coral-ch03/grid-qemu.elf
-
-qemu-riscv32 /tmp/coral-ch03/grid-qemu.elf
-echo "PASS: 1D tail (37) and 3D grid (3x5x5=75) verified on RV32!"
+sdk=../coralnpu-compiler/out/llvm-zvt/install
+"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
+  -mno-relax -O0 -ffreestanding -nostdlib --ld-path="$sdk/bin/ld.lld" \
+  -Wl,-static,-e,_start -I third_party/coral/backend/runtime \
+  /tmp/coral-ch03/qemu_start.S /tmp/coral-ch03/grid_driver.c \
+  /tmp/coral-ch03/vector_add.ll /tmp/coral-ch03/grid_ids_3d.ll \
+  -o /tmp/coral-ch03/grid-qemu.elf &&
+qemu-riscv32 /tmp/coral-ch03/grid-qemu.elf &&
+echo "PASS: 1D tail (37) and 3D grid (3x5x5=75) verified on RV32"
 ```
 
 ## 3. 硬件控制核参考：PicoRV32 顺序启动 `run_core0_grid()`

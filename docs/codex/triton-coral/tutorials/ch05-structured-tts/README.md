@@ -15,6 +15,10 @@
 
 前四章的标量与一维 Block 继续由已有 pass 支持。第 5 章先选一个二维算例，跑通并核对上述四个输出后再增加模式。Linalg 和 MemRef 使用锁定 LLVM SDK 已提供的 MLIR 方言。 [Linalg](https://mlir.llvm.org/docs/Dialects/Linalg/) · [MemRef](https://mlir.llvm.org/docs/Dialects/MemRef/)
 
+## 与第 6、7 章的先后关系
+
+先完成本章的窄路径。用同一个 Triton 输入核对 Linalg 的运算语义、MemRef 的地址范围和 RV32 回读。第 6 章在布局与掩码已经显式化之后接向量转换。第 7 章在通用循环展开之前选择矩阵设备调用，并复用第 5 章的 MemRef/ABI 桥接。第 6、7 章的 RVV 指令检查与 Zvt 微内核自检可以提前单独跑。
+
 ## 本章小节目录
 
 - [5.1 节：移植 Triton Ascend 的最小 tts 子集](01-tts-subset.md) `[待工程落地]`：固定上游提交并移植最小 `tts` 方言声明与加载接口。

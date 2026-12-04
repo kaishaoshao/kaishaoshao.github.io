@@ -169,7 +169,7 @@ def load_dialects(self, context):
 
 [LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 把矩阵降级清晰拆成两步（同时支持 INT8 `16×32×16` 与 8.5 节 FP16 `16×16×16`）：
 
-在 [5.6 节 `addCoralStandardLLVM()`](../ch05-structured-tts/06-converge-structured.md) 的最开头（**位于 `OneShotBufferize` 之后、`createConvertLinalgToLoopsPass()` 之前**）插入两阶段改写 Pass，即可让匹配的 `linalg.matmul` 先收口为 `coral.tile_mma`（接受 `TileMmaOp::verify()` 核对）再降为 `func.call`，其余通用算子继续走原有循环/向量路径：
+用 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp) 将 5.6 的标准下降链接入 C++ 后，在 `addCoralStandardLLVM()` 的最开头（**位于 `OneShotBufferize` 之后、`createConvertLinalgToLoopsPass()` 之前**）插入两阶段改写 Pass，即可让匹配的 `linalg.matmul` 先收口为 `coral.tile_mma`（接受 `TileMmaOp::verify()` 核对）再降为 `func.call`，其余通用算子继续走原有循环/向量路径：
 
 ```cpp
 void addCoralStandardLLVM(mlir::PassManager &pm) {

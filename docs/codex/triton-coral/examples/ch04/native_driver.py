@@ -8,7 +8,7 @@ from itertools import count
 from threading import Lock
 
 from .grid import iter_program_ids
-from .runtime_abi import pack_frame, pack_runtime_args
+from .runtime_abi import canonical_arg_kind, pack_frame, pack_runtime_args
 from .runtime_elf import decode_elf
 
 _session_ids = count()
@@ -46,8 +46,8 @@ class CoralLauncher:
         self.names = tuple(src.fn.arg_names)
         self.runtime_indices = tuple(i for i, name in enumerate(self.names)
                                      if src.signature[name] != "constexpr")
-        self.kinds = tuple(src.signature[self.names[i]] for i in self.runtime_indices)
-        if self.kinds != tuple(metadata.coral_arg_kinds):
+        self.kinds = tuple(canonical_arg_kind(src.signature[self.names[i]]) for i in self.runtime_indices)
+        if self.kinds != tuple(map(canonical_arg_kind, metadata.coral_arg_kinds)):
             raise ValueError("launcher and generated wrapper disagree")
         self.abi = metadata.abi_version
         companion = getattr(metadata, "qemu_elf", None)

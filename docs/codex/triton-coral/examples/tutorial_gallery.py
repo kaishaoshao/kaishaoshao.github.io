@@ -199,10 +199,10 @@ def probe_coral_elf(gallery, out, name):
     from ch04.runtime_elf import decode_elf
 
     # Use the actual backend options and passes, with no testing backend overrides.
-    source = make_source(gallery, PROBES[name])
     os.environ["TRITON_ALWAYS_COMPILE"] = "1"
     os.environ["TRITON_CACHE_DIR"] = str(out / "coral-cache")
     try:
+        source = make_source(gallery, PROBES[name])
         compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
     except Exception as error:
         return {"case": name, "status": "compile-failed", "diagnostic": str(error)}
@@ -221,9 +221,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--case", action="append", choices=PROBES, help="limit the frontend test to these specializations")
     parser.add_argument("--inventory-only", action="store_true")
-    parser.add_argument("--probe-coral", action="store_true", help="also try the installed Coral compiler on three workloads")
+    backend_probes = parser.add_mutually_exclusive_group()
+    backend_probes.add_argument("--probe-coral", action="store_true", help="also try the installed Coral compiler on three workloads")
+    backend_probes.add_argument("--probe-all-coral", action="store_true",
+                                help="compile each selected upstream probe with the installed Coral backend; ELF evidence only")
     args = parser.parse_args()
-    if args.inventory_only and (args.case or args.probe_coral):
+    if args.inventory_only and (args.case or args.probe_coral or args.probe_all_coral):
         parser.error("--inventory-only cannot be combined with frontend or backend probes")
     repo, out = args.repo.resolve(), args.output.resolve()
     gallery = repo / "python/tutorials"
@@ -246,8 +249,11 @@ def main():
             report["frontend"][name] = {"target": probe.frontend, "status": "ttir-only", "file": file,
                                          "source": probe.filename, "function": probe.function}
             print(f"PASS {name} ({probe.frontend} TTIR only)")
-        if args.probe_coral:
-            names = ("vector.add.b64", "matmul.fp16", "layernorm.bwd_lock")
+        if args.probe_coral or args.probe_all_coral:
+            names = (args.case or PROBES) if args.probe_all_coral else (
+                "vector.add.b64", "matmul.fp16", "layernorm.bwd_lock")
+            report["coral_backend"] = triton.backends.backends["coral"].compiler.__module__
+            report["coral_elf_validated_only"] = True
             report["coral_compile"] = [probe_coral_elf(gallery, out, name) for name in names]
             for result in report["coral_compile"]:
                 print(f'Current Coral {result["case"]}: {result["status"]}')

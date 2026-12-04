@@ -90,7 +90,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 
 | 官方教程 | 可作为 Coral 用例的部分 | 正式接入仍要解决的问题 |
 | --- | --- | --- |
-| 01 Vector Add | FP32 加法、空 Grid、跨 block 尾部、保护区 | 现有空 kernel pass 拒绝 `!tt.ptr<f32>`。先接 FP32 buffer、mask 和 `arith.addf`。 |
+| 01 Vector Add | FP32 加法、空 Grid、跨 block 尾部、保护区 | 第 3 章的 Block 转换、浮点缓冲和 ABI 接好后，8.4 核对 BLOCK 64/128 的实际 ELF 和结果。 |
 | 02 Fused Softmax | 长度 1、非 2 的幂、带 padding 的行、多个逻辑 program 处理不同的行 | FP32 max/sum、`exp` 和除法、运行时循环及 scratch。宿主的 SM/warp/寄存器估算要换成 Coral 配置。 |
 | 03 Matrix Multiplication | FP16 输入、FP32 累加、FP16 输出、融合激活及 M/N/K 尾块 | 当前 INT8 Zvt 参考不能签核 FP16 dot。需实现对应硬件或设备软件路径，另外验证 FP8 路径。 |
 | 04 Low-memory Dropout | 显式 mask、Philox seeded dropout、不同 block 划分下同 seed 的一致性 | 需要 FP32 除法、比较/select、32 位乘积的高位和随机数转换；核对同一 seed/offset 的输出。 |
@@ -104,6 +104,10 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 
 Gluon 01–02 可作为未来显式 layout 的可移植入口，需先接 Gluon 前端与 lane/register 布局转换。03–14 分别涉及 NVIDIA `cp.async`、TMA/mbarrier、WGMMA、TCGen05/TMEM、warp specialization、CLC、im2col 或多 CTA。报告按文件列出目标依赖。Coral 的 DMA、RVV、Zvt 可以承载相应算法，复刻厂商指令接口和多 CTA 同步属于独立工作。
 
+### 官方算子的编译盘点与执行证据
+
+在 [下面的官方源码检查命令](#运行新增的官方源码测试) 传入 `--probe-all-coral`，逐个检查清单里的正式后端编译。报告的 `coral_compile` 会记录 `compile-failed`、`invalid-elf` 或 `elf-only`。每个 ELF 对应一个精确的 dtype、shape 和路径。实际 QEMU 回读的子集按 [8.4 的单核测试](04-softmax-dropout-layernorm.md#先接通官方显式-mask-dropout) 另行核对。设备验收继续使用上面的 G9 命令。
+
 ### 运行新增的官方源码测试
 
 从教程仓库根目录执行。脚本只加载原文件中的 kernel 和显式列出的 JIT helper；原始 kernel 的源码和行号保留。这样可以在 WSL 走编译前端，无需运行教程顶层的 Torch 分配、autotune 和 benchmark。
@@ -114,10 +118,10 @@ repo="${CORAL_WORKSPACE:-$HOME/work/coral}/triton-coral"
 py="$repo/.venv/bin/python"
 examples="$PWD/docs/codex/triton-coral/examples"
 "$py" -B "$examples/tutorial_gallery.py" --repo "$repo" \
-  --output /tmp/coral-gallery --probe-coral
+  --output /tmp/coral-gallery --probe-all-coral
 ```
 
-打开 `gallery.json`，报告记录每个教程的 SHA256、19 组验证成功的 TTIR 特化及实际使用的前端。矩阵/注意力部分使用离线 CUDA 前端，scaled dot 使用离线 HIP 前端。GDC 开关各生成一份 IR，关闭时应无 `tt.grid_dependency_*`，开启时应保留 wait 和 launch。`--probe-coral` 另外用当前实际 Coral 后端编译 FP32 add、FP16 dot 和 LayerNorm 锁式反向。当前 FP32 add 在 LLVM lowering 失败，后两者分别缺 `allowed_dot_input_precisions` 和 `backend_name`。设备可执行性以 ELF 和设备回读继续核验。
+打开 `gallery.json`，报告记录每个教程的 SHA256、19 组验证成功的 TTIR 特化及实际使用的前端。矩阵/注意力部分使用离线 CUDA 前端，scaled dot 使用离线 HIP 前端。GDC 开关各生成一份 IR，关闭时应无 `tt.grid_dependency_*`，开启时应保留 wait 和 launch。`--probe-all-coral` 用实际 Coral 后端尝试编译全部 19 项。对输出的 ELF 保留对应组合，对编译失败保留诊断。QEMU 回读和 Coral 设备回读另存证据。
 
 安装 NumPy 后可运行 26 项 CPU 数值测试。它使用原 kernel 和同进程的独立数值参考。用独立计算做断言，覆盖 softmax 行和为一、尾部 padding、dropout seed/分段一致性、LayerNorm 统计量、FP16 矩阵的 K 尾块以及 attention 反向预处理。
 
@@ -130,7 +134,7 @@ examples="$PWD/docs/codex/triton-coral/examples"
 
 ## 6. 对接 FlagTree / FlagGems 算子库
 
-完成第 5 章的 `triton-shared + tts` 结构化主线与本章的 `libcoral_math.a` / 单核覆盖后，Coral 后端在不改动底层硬件的前提下，即可在纯编译器与运行时侧覆盖 **FlagGems 大约 85%–90%+ 的可移植算子**。
+对接算子库时，先固定算子库版本与算子清单。按算子、dtype、形状布局和前向或反向登记，运行设备回归后再用实际通过数计算覆盖率。
 
 ### A. 三项软件侧适配补齐（均已验证）
 

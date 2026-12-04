@@ -81,7 +81,7 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
 
 ### 3) 在 5.6 的 `addCoralStandardLLVM()` 中挂载 Vector → LLVM
 
-在 [5.6 节 `StandardPipeline.cpp`](../ch05-structured-tts/06-converge-structured.md) 的 `addCoralStandardLLVM()` 中，当引入向量化转换后，只需在 `createConvertSCFToControlFlowPass()` 之后、`createFinalizeMemRefToLLVMConversionPass()` 之前追加 `createConvertVectorToLLVMPass()`（并链接 `MLIRVectorToLLVM`）：
+先在 5.6 已验证的布局与掩码契约上生成 Vector IR。若由 Linalg 向量化，应在对应运算退化为普通循环前执行。C++ 集成时，以 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp) 的 `addCoralStandardLLVM()` 为模板，在 `createConvertSCFToControlFlowPass()` 之后、`createFinalizeMemRefToLLVMConversionPass()` 之前加入 Vector→LLVM，并链接 `MLIRVectorToLLVM`。
 
 ```cpp
   // [6.1 新增] 把 vector.maskedload / maskedstore / reduction 降成 LLVM 向量与 masked intrinsic。

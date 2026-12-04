@@ -10,6 +10,61 @@
 | `04-low-memory-dropout.py` | 先接显式 mask 的 select，再接 Philox 的乘积高位和随机数转换。 |
 | `05-layer-norm.py` | 先做前向，分别对照 Mean、Rstd 和 Y，再推进锁式反向。 |
 
+## 先接通官方显式 mask Dropout
+
+官方 `04-low-memory-dropout.py` 的 `_dropout` 从布尔缓冲读取 mask。Triton 将这次读取表示成 `tt.bitcast` 将 `!tt.ptr<i1>` 转为 `!tt.ptr<i8>`，读一个字节，再比较是否为零。Coral 按字节保存布尔缓冲，两个 TTIR 指针在 RV32 LLVM 方言中对应同一个全局 `!llvm.ptr`。
+
+### 在 `BlockLowering.cpp` 保留逐 lane 指针转换
+
+将 `tt::BitcastOp` 加入 `isSupported1DTensorOp` 的 Triton 白名单。在 `scalarizeFunc()` 中，将下方分支放在 `tt.addptr` 和 `tt.load` 的分支之间。
+
+```cpp
+    if (auto castOp = dyn_cast<tt::BitcastOp>(op)) {
+      Value input = mapValue(castOp.getSrc());
+      Type element = cast<RankedTensorType>(castOp.getType()).getElementType();
+      auto scalar = tt::BitcastOp::create(builder, opLoc, element, input);
+      laneMap[castOp.getResult()] = scalar.getResult();
+      continue;
+    }
+```
+
+### 在 `TritonCoralToLLVM.cpp` 增加标量转换
+
+将下方 pattern 放在 `AddPtrLowering` 后，将 `BytePointerBitcastLowering` 加到 `patterns.add<FuncLowering, ReturnLowering, AddPtrLowering, LoadLowering, StoreLowering>()` 的模板参数列表。pattern 只接受这个布尔字节读取用到的同地址空间指针变化。
+
+```cpp
+struct BytePointerBitcastLowering : OpConversionPattern<tt::BitcastOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(tt::BitcastOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto input = dyn_cast<tt::PointerType>(op.getSrc().getType());
+    auto output = dyn_cast<tt::PointerType>(op.getType());
+    if (!input || !output || !isGlobalScalarPointer(input) ||
+        !isGlobalScalarPointer(output) ||
+        !input.getPointeeType().isInteger(1) ||
+        !output.getPointeeType().isInteger(8))
+      return rewriter.notifyMatchFailure(op, "expected global i1-to-i8 byte pointer cast");
+
+    rewriter.replaceOp(op, adaptor.getSrc());
+    return success();
+  }
+};
+```
+
+用第 4.2 节的 `allocate_i1()`、`allocate_f32()` 和 FP32 参数打包，在 core0 跑官方 kernel。测试也检查对已经特化的 kernel 传错 mask dtype 时会在任何 launch 前失败。
+
+```bash
+cmake --build build/coral-llvm24 --target triton --parallel 4
+export CORAL_LLVM_ROOT="$PWD/../coralnpu-compiler/out/llvm-zvt/install"
+docs=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral
+.venv/bin/python "$docs/examples/ch08/core0_gallery.py" --repo "$PWD" \
+  --out "$(mktemp -d /tmp/coral-core0-gallery-XXXXXX)/report"
+```
+
+预期正例覆盖官方 FP32 向量加法（BLOCK 64、128）、显式 mask Dropout 和关闭 GDC 的 PDL，每个组合测试六种长度并保存 Coral ELF 与回读报告。 [完整测试](../../examples/ch08/core0_gallery.py)
+
 ## 2. 把叶函数接到转换组件
 
 将完整的 [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c) 放到 `third_party/coral/backend/runtime/`，并在 [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 预留的 `compiler.py` `_RUNTIME_EXTRA_SRCS` 中加入 `"PortableWorkloadLeaves.c"`（自动随 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 的 `make_elf()` 静态链接并纳入缓存哈希）。在现有转换组件分析实际 TTIR 的布局、有效区和 alias，给匹配路径声明设备函数并生成 LLVM 调用。第 5 章的 MemRef 内部描述符提供行偏移和 stride，传给叶函数的 `cols` 是逻辑有效列数。

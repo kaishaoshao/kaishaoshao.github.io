@@ -29,7 +29,6 @@ assert row_spans(0x60000000, 1, 0, 7) == []
 
 ### 生成可提交的任务
 
-[第 11 章共用实现](../../examples/ch11/tile_queue.c) 的 `coral_run_i32_tiles(..., lanes=1, ...)` 直接将 `pid * BLOCK` 和 `min(BLOCK, N - pid * BLOCK)` 转成 `NcTask` 的字节区间。它先检查长度、block 和分区容量，再为每个 tile 生成三次 DMA 和一次执行。和本章 `plan.py` 的对比点是逻辑跨度、尾部字节和读回数据。队列版复用一块暂存与一对本地窗口，因此物理地址随 buffer 策略变化。
 
 把这一版本作为 `i32` 连续前缀测试。正式转换时从已有结构化 view 提取 `N/BLOCK`，先证明 mask 是连续前缀、元素为四字节、地址和容量满足窗口约束。二维 stride 和带洞 mask 继续保留在本节的区间规则，不能把第一个跨度到最后一个跨度之间的空洞一起搬走。
 

@@ -1,4 +1,4 @@
-// Build the device MMIO backend against the pinned platform header.
+// Build in the PicoRV32 control firmware against the pinned platform header.
 #include "dispatch.h"
 #include "platform.h"
 #include "../../device/task_abi.h"

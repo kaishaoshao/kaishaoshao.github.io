@@ -15,7 +15,7 @@
 
 ## 全书目录导航
 
-第 1–9 章的 Triton kernel 始终在同一个物理 Coral 计算核 core0 上执行。AOT 和 JIT 的多 program Grid 由 core0 顺序执行。第 7 章完成单核矩阵，第 8 章通过 G9 验收固定 Triton 版本的全部可移植单核语义。第 9 章验证 core0 的多级存储与 DMA，第 10–11 章再进入物理多核。快速环境初始化见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
+第 1–9 章的 Triton kernel 始终在同一个物理 Coral 计算核 core0 上执行。AOT 和 JIT 的多 program Grid 由 core0 顺序执行。第 7 章完成单核矩阵，第 8 章通过 G9 验收固定 Triton 版本的全部可移植单核语义。第 9 章验证 core0 的多级存储与 DMA。第 10 章开始设计多核架构、物理核分派与控制固件，第 11 章再做多核存储和执行优化。快速环境初始化见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
 
 ### [第 0 章：前置知识全景与学习路线](tutorials/ch00-triton-ir/README.md)（导读与基础）
 - [0.1 节：读懂 Triton 源码、TTIR 与后端中间产物](tutorials/ch00-triton-ir/01-triton-ir-basics.md)

@@ -11,7 +11,7 @@
 | `include/Dialect/CoralRT/` 与 `lib/Dialect/CoralRT/` | [CoralRT.td](../../examples/ch10/CoralRT.td)、[CoralRT.h](../../examples/ch10/CoralRT.h)、[CoralRT.cpp](../../examples/ch10/CoralRT.cpp) 定义启动、等待、合流和事件类型。 |
 | `include/Dialect/CoralMem/` 与 `lib/Dialect/CoralMem/` | [CoralMem.td](../../examples/ch09/CoralMem.td)、[CoralMem.h](../../examples/ch09/CoralMem.h)、[CoralMem.cpp](../../examples/ch09/CoralMem.cpp) 定义 DMA 并复用 RT 的事件类型。 |
 | 现有 Coral 转换库 | [LowerControlPlan.h](../../examples/ch10/LowerControlPlan.h)、[LowerControlPlan.cpp](../../examples/ch10/LowerControlPlan.cpp) 从单 block 的 plan 生成两种控制固件调用。 |
-| 设备分派接口 | [control_abi.h](../../examples/ch10/control_abi.h)、[control_abi.c](../../examples/ch10/control_abi.c) 实现实际调用，用 [dispatch.c](../../examples/ch10/dispatch.c) 分派任务。 |
+| 多核模型的 PicoRV32 控制固件 | [control_abi.h](../../examples/ch10/control_abi.h)、[control_abi.c](../../examples/ch10/control_abi.c) 实现实际调用，用 [dispatch.c](../../examples/ch10/dispatch.c) 分派任务。 |
 
 TableGen 的输入、输出命名和各个开关见 [check_dialects.py](../../examples/ch10/check_dialects.py)。采用项目 CMake 时沿用 [第 5.1 节](../ch05-structured-tts/01-tts-subset.md) 的 `mlir_tablegen` 和生成目标依赖模式。把两个 dialect 注册进控制侧 pass 的 registry。若要直接用 `triton-opt` 测试，也要将注册和库链接加到该工具。
 
@@ -124,3 +124,56 @@ python3 -B docs/codex/triton-coral/examples/ch10/check_dialects.py \
 用 `S6.grid.3d.jit` 核对 75 个坐标不重不漏。用 `S6.dot.shared.mask15.jit` 复用 [单核矩阵](../ch07-matrix-zvt/04-single-core-matrix.md) 并检查物理核分派。队列回收与失效用例见 [10.3](03-bounded-queue-isolation.md)。
 
 [9.3 的存储计划](../ch09-single-core-memory/03-dma-ordering-visibility.md) 与控制计划共用事件。若后续选用两个自定义方言，可以把搬运操作也放进 `coral_rt`，用同一套队列 lowering。静态区域标记仍可由 memref 的内存空间属性承载。
+
+## 补充：将第 9 章的 DMA 计划接入事件队列
+
+第 9 章的单核串行控制器直接消费 `PlanTask`。本章把相同的搬运约束接进 `coral_mem.copy`，通过 `!coral_rt.event` 连接核分派和完成事件。
+
+完整可编译源码位于 [examples/ch09/CoralMem.td](../../examples/ch09/CoralMem.td)、[CoralMem.h](../../examples/ch09/CoralMem.h) 与 [CoralMem.cpp](../../examples/ch09/CoralMem.cpp)（已在锁定 LLVM 24 SDK 通过 `mlir-tblgen` 与 `clang++` 编译校验）。
+
+### 1) TableGen 定义：`include/Dialect/CoralMem/CoralMem.td`
+
+```tablegen
+#ifndef CORAL_MEM_TD
+#define CORAL_MEM_TD
+include "CoralRT.td"
+
+// 声明 coral_mem 方言，并声明依赖 coral_rt（复用统一的 !coral_rt.event 事件类型）。
+def CoralMem_Dialect : Dialect {
+  let name = "coral_mem";
+  let cppNamespace = "::mlir::coral::mem";
+  let dependentDialects = ["::mlir::coral::rt::CoralRTDialect"];
+}
+
+// coral_mem.copy：描述一次显式 DMA 搬运，返回完成事件 !coral_rt.event。
+// - source / target : 源与目的 32 位系统总线地址
+// - bytes           : 搬运字节数（必须 > 0 且 4 字节对齐）
+// - from_region / to_region : 存储区域（只允许 hbf->dram、dram->dtcm、dtcm->dram）
+// - owner           : 当任一端是私有 DTCM 时必须指定目标核号（0..3）
+// - dependencies    : 最多 2 个不重复的前驱完成事件，保证生产者可见性
+def CoralMem_CopyOp : Op<CoralMem_Dialect, "copy"> {
+  let arguments = (ins I32:$source, I32:$target, I32Attr:$bytes,
+                       StrAttr:$from_region, StrAttr:$to_region,
+                       OptionalAttr<I32Attr>:$owner, Variadic<CoralRT_Event>:$dependencies);
+  let results = (outs CoralRT_Event:$done);
+  let hasVerifier = 1;
+}
+#endif
+```
+
+### 2) 核心 Verifier：`lib/Dialect/CoralMem/CoralMem.cpp`
+
+`CopyOp::verify()` 在 IR 层面把 5 条硬件存储契约全部锁死，非法计划在生成控制固件前就被拦截：
+1. **合法路线与 HBF 只读保护**：只允许 `hbf→dram`、`dram→dtcm`、`dtcm→dram`，任何以 `hbf` 为目的端的写操作直接失败；
+2. **非零且 4 字节对齐**：`bytes > 0 && bytes % 4 == 0`，且常量地址必须 4 字节对齐；
+3. **DTCM `owner` 约束**：仅当 `from_region == "dtcm"` 或 `to_region == "dtcm"` 时必须提供 `owner ∈ [0, 3]`；
+4. **队列硬件前驱上限**：`dependencies.size() <= 2` 且两个前驱事件不能相同（对应 `NcTask.wait[2]`）。
+
+### 3) 接入 `third_party/coral/` CMake 与 `load_dialects()`
+
+按 [7.2 节](../ch07-matrix-zvt/02-tile-representation.md#step-3-接入-third_partycoral-构建链与-load_dialects) 相同的 `mlir_tablegen` 模板在 `include/Dialect/CoralMem/CMakeLists.txt` 生成 `CoralMemDialect.{h,cpp}.inc` 与 `CoralMemOps.{h,cpp}.inc`，再在 `triton_coral.cc` 的 `load_coral_dialects()` 中加载：
+
+```cpp
+context.loadDialect<mlir::coral::rt::CoralRTDialect,
+                    mlir::coral::mem::CoralMemDialect>();
+```

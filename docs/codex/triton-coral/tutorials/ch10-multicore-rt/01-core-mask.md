@@ -10,7 +10,7 @@
 先通过 [ch08 的 G9 单核语法验收](../ch08-single-core-coverage/02-single-core-acceptance.md) 和 [ch09 的 G7 单核 DMA 验收](../ch09-single-core-memory/04-single-core-tiered.md)。本章复用已验收的 kernel，逻辑坐标沿用 [3.3](../ch03-block-mask/03-sequential-multi-program.md) 的定义。此章从共享 SRAM 验证 1/2/4 核 placement。
 
 ## 2. 核心代码实现
-现有 RTL 在 `coralnpu` 的 `experiments/multicore/Cluster.scala` 与 `die/Die.scala`。运行时通过系统总线访问四组私有 ITCM/DTCM 地址窗。固件已有如下核选择函数。[RTL 核簇](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/Cluster.scala) · [控制固件](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/runtime.c)
+现有 RTL 在 `coralnpu` 的 `experiments/multicore/Cluster.scala` 与 `die/Die.scala`。本章的多核模型用 PicoRV32 控制固件，通过系统总线访问四组私有 ITCM/DTCM 地址窗。各个 Triton program 由被选中的 Coral 核执行。固件已有如下核选择函数。[RTL 核簇](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/Cluster.scala) · [控制固件](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/runtime.c)
 
 ```c
 void coral_start_mask(unsigned mask) {

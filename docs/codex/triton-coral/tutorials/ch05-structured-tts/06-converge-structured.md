@@ -220,7 +220,7 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 [Step 5] Coral 专属方言优化与向量化（零冲突直接复用！）
   │  ├─ [Ch07 coral 方言]     linalg.matmul ──▶ coral.tile_mma ──▶ Zvt / FP16 微内核
   │  ├─ [Ch06 RVV 向量化]     linalg.generic / reduce ──▶ vector.*
-  │  └─ [Ch09/10 控制方言]    大张量切分 ──▶ coral_mem.copy + coral_rt.launch ──▶ 控制器固件队列
+  │  └─ [Ch09 单核存储]     依布局生成串行 DMA 计划 ──▶ core0
   │
 [Step 6] Standard MLIR → RV32 LLVM IR (indexBitwidth = 32) → make_elf()
      ConvertLinalgToLoops ──▶ ConvertMathToLibm (超越函数 -> C99 expf/logf/erff/...)
@@ -244,7 +244,6 @@ void setCoralStructuredTarget(mlir::ModuleOp module) {
 | **`tts`（移植）** | **原生互补**：作为 `TritonToLinalg` 前置指针状态层，补强 `scf.for` 迭代指针分析。 | 退出 `structured` 阶段前清除全部 `tts` 占位。 |
 | **`coral`（Ch07）** | **零冲突直接复用**：工作在 `OneShotBufferize` 之后、`ConvertLinalgToLoops` 之前。 | 确认 `tt.dot -> linalg.matmul` 保留 `cast_signed` 属性（或继续由 7.1 的 `DotToLinalg.cpp` 接管 `tt.dot`）。 |
 | **`coral_mem`（Ch09）** | **零冲突直接复用**：工作在 `bufferized` 后的控制面/DMA 计划分支。 | 不依赖前端采用哪种 TTIR→Linalg 转换器。 |
-| **`coral_rt`（Ch10）** | **零冲突直接复用**：工作在多核调度与事件依赖层。 | 与计算核 ELF 完全解耦。 |
 
 > **LLVM 24 适配提示**：上游 `triton-shared` / `triton-ascend` 多基于较旧版本的 LLVM/Triton，移植时不要整仓照搬，只抽最小 `TritonStructured (tts)` 方言 + `TritonToLinalg` 核心 Pass 适配到锁定 LLVM 24 API（如 `Op::create(rewriter, ...)`）。
 

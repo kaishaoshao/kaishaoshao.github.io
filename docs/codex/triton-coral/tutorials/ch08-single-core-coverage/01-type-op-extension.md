@@ -111,7 +111,7 @@ llvm.sqrt.f32 (fsqrt.s)    func.call @expf / @erff     func.call @asinf / @__cor
 
 > **为什么不照搬 AMD 那样全起私有 `__ocml_*` 符号名？**
 > AMD GPU 没有标准 ELF 链接器，只能全走私有符号 + Bitcode；而 Coral 是标准 RV32 ELF 目标：
-> 1. MLIR 上游自带的 `createConvertMathToLibmPass()`（已在 [5.6 节 `StandardPipeline.cpp`](../ch05-structured-tts/06-converge-structured.md) 接入）直接生成标准 C99 名 `expf`/`logf`/`erff`/`sinf`/`cosf`/`tanhf`，**零手写 C++ 转换代码**；
+> 1. MLIR 上游自带的 `createConvertMathToLibmPass()`（见 [C++ 流水线参考](../../examples/ch05/StandardPipeline.cpp)）直接生成标准 C99 名 `expf`/`logf`/`erff`/`sinf`/`cosf`/`tanhf`，**零手写 C++ 转换代码**；
 > 2. LLVM 后端在个别场景下也会把 `llvm.exp.f32` intrinsic 回退为 `call expf`；用标准 C99 符号名可以一次性同时接住 `ConvertMathToLibmPass`、`libdevice.py` 和 LLVM 回退，不维护两套重复数学库！
 
 完整且已通过锁定 LLVM 24 `-Wall -Wextra -Werror` 编译验证（0 警告、0 未定义符号）的源码位于：
@@ -135,7 +135,7 @@ llvm.sqrt.f32 (fsqrt.s)    func.call @expf / @erff     func.call @asinf / @__cor
 
 - **结构化 Linalg 主线（`triton-shared` / 5.6 节）**：
   1. 在 `TritonToLinalg` 中注册 `populateExternElementwiseToLinalgPatterns(converter, patterns)`（处理 `libdevice.*`）；
-  2. `StandardPipeline.cpp`（5.6 节）已按 **先 `createConvertMathToLibmPass()`、后 `createConvertMathToLLVMPass()`** 接通全部 `math.*`（处理 `tl.exp`/`tl.log`/`tl.erf`/`tl.sin` 等）。
+  2. [C++ 流水线参考](../../examples/ch05/StandardPipeline.cpp) 展示先运行 MathToLibm，再把其余支持的 math op 降到 LLVM。使用 5.6 的 SDK 命令时，在 `structured.py` 的 LLVM 转换序列里按同一顺序加入 pass，并逐个核对生成的外部符号。
 - **标量/1D Block 直降主线（Ch02–Ch03）**：
   1. 在 `TritonCoralToLLVM.cpp` 中放宽 2.4 的 `verifyScalarArithmeticAndMath` 白名单，注册 `populateMathToLibmConversionPatterns` 与 `populateExternElementwiseToLLVMPatterns`（需先将 `func.call` 经 `FuncToLLVM` 转为 `llvm.call`）。
 
@@ -144,29 +144,26 @@ llvm.sqrt.f32 (fsqrt.s)    func.call @expf / @erff     func.call @asinf / @__cor
 编译 `coral_libm.c` 时**必须加 `-fno-builtin`**（防止 Clang 把手写的 `expf`/`floorf` 优化成对自身的递归调用）与 **`-ffunction-sections`**（让 `ld.lld --gc-sections` 只把本次 kernel 真正调用的数学函数链进 8 KiB ITCM）：
 
 ```bash
-sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install}"
+sdk="${CORAL_LLVM_ROOT:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install}"
+examples="${CORAL_TUTORIAL:?先按第一次运行配置 CORAL_TUTORIAL}"
+repo="${CORAL_REPO:?先按第一次运行配置 CORAL_REPO}"
 cflags="--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax -O2 -ffreestanding -fno-builtin -fno-stack-protector"
 
 # 路线 A（推荐）：编译为静态归档 libcoral_math.a，放入 third_party/coral/backend/runtime/
-"$sdk/bin/clang" $cflags -ffunction-sections -c examples/ch08/coral_libm.c -o /tmp/coral_libm.o
-"$sdk/bin/llvm-ar" rcs third_party/coral/backend/runtime/libcoral_math.a /tmp/coral_libm.o
+"$sdk/bin/clang" $cflags -ffunction-sections -c "$examples/ch08/coral_libm.c" -o /tmp/coral_libm.o
+"$sdk/bin/llvm-ar" rcs "$repo/third_party/coral/backend/runtime/libcoral_math.a" /tmp/coral_libm.o
 
 # 路线 B（可选，对齐 AMD/NVIDIA Bitcode）：编成 coral_libm.bc 供 make_llir() 调 llvm.link_extern_libs()
-"$sdk/bin/clang" $cflags -emit-llvm -c examples/ch08/coral_libm.c -o /tmp/coral_libm.bc
+"$sdk/bin/clang" $cflags -emit-llvm -c "$examples/ch08/coral_libm.c" -o /tmp/coral_libm.bc
 ```
 
-在 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) / [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 的 `backend/compiler.py` 中 `make_elf()` 链接命令中追加 `--gc-sections` 与 `libcoral_math.a`（并把 `libcoral_math.a` 纳入 `CoralBackend.hash()`）：
+在 [6.1 的设备叶对象链接步骤](../ch06-vector-rvv/01-vlen-vectorization.md) 基础上，将 `libcoral_math.a` 加进 `_RUNTIME_EXTRA_OBJECTS`。归档排在引用数学符号的对象后。使用 `--gc-sections` 裁掉未用代码时，在定义 `link_flags` 的位置加入该选项，Coral ELF 和 QEMU 配套 ELF 会使用同一参数。原有 linker script 仍负责保留各自的启动入口。
 
 ```python
-      # [8.1 升级 2.5/6.1] 追加 --gc-sections 与 libcoral_math.a：
-      # 未调用的数学函数会被链接器自动裁剪，确保 8 KiB ITCM 不被撑爆；
-      # link.ld 中已有 KEEP(*(.text.start))，保证 _start 不会被 GC 误删。
-      math_lib = _RUNTIME / "libcoral_math.a"
-      math_args = ("--gc-sections", str(math_lib)) if math_lib.is_file() else ()
-      run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
-          *link_extra, "-T", str(_RUNTIME / "link.ld"),
-          str(start_o), str(entry_o), str(kernel_o), *extra_objs, *math_args,
-          "-o", str(elf))
+_RUNTIME_EXTRA_OBJECTS = ("libcoral_math.a",)
+# make_elf()：延续 6.1 的 objects 元组和两份 ELF 的链接调用。
+link_flags = ("-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
+              "--gc-sections")
 ```
 
 ## 手写 RVV 数学函数

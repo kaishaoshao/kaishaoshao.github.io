@@ -56,19 +56,27 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
 
 ### 2) 升级 `third_party/coral/backend/compiler.py`（RVV 编译参数与叶函数静态链接钩子）
 
-1. 将 2.5 的 `_CORAL_FLAGS` 升级为启用 RVV 整数/单精度向量子集（`zve32x` + `zvl128b`）：
+1. 将 2.5 的 `_CORAL_FLAGS` 升级为启用 RVV 嵌入式整数向量子集（`zve32x` + `zvl128b`）：
    ```python
    # [6.1 升级 2.5] 追加 _zve32x_zvl128b；若需同时保留纯标量配置，可按 CoralOptions 切换。
    _CORAL_FLAGS = ("-march=rv32imf_zicsr_zve32x_zvl128b", "-mabi=ilp32", "-mno-relax")
    ```
-2. 在 `compiler.py` 顶部增加 `_RUNTIME_EXTRA_SRCS: tuple[str, ...] = ()`，并在 `hash()` 与 `make_elf()` 中统一编译、静态链接其中列出的设备端 C 叶函数（第 6 章挂 `collectives.c`，第 7 章挂 `matmul.c` / `zvt.c`，第 8 章挂 `PortableWorkloadLeaves.c` / `HalfMatmul.c`）：
+2. 在 `compiler.py` 增加以下设备叶函数列表。第 6 章使用 `collectives.c`，后续可加入 `matmul.c`、`PortableWorkloadLeaves.c` 和 `HalfMatmul.c`。设备专用编译的 `zvt.o` 由第 7.3 节单独提供。
    ```python
    # [6.1 新增] 第 6–8 章按需追加的设备端静态叶函数（位于 backend/runtime/ 下）。
    _RUNTIME_EXTRA_SRCS: tuple[str, ...] = (
        # "collectives.c",  # 6.2 节放入 runtime/ 后取消注释
    )
 
-   # 在 make_elf() 编译完 start.o / entry.o / kernel.o 之后追加：
+   _RUNTIME_EXTRA_HEADERS: tuple[str, ...] = ()
+   _RUNTIME_EXTRA_OBJECTS: tuple[str, ...] = ()
+
+   # 在 CoralBackend.hash() 已有的 _RUNTIME_FILES 循环后追加。
+   for name in (*_RUNTIME_EXTRA_SRCS, *_RUNTIME_EXTRA_HEADERS, *_RUNTIME_EXTRA_OBJECTS):
+     digest.update(name.encode("utf-8"))
+     digest.update(hashlib.sha256((_RUNTIME / name).read_bytes()).digest())
+
+   # 在 make_elf() 编译完 start.o / entry.o / kernel.o 之后追加。
    extra_objs = []
    for src_name in _RUNTIME_EXTRA_SRCS:
      obj = work / f"{Path(src_name).stem}.o"
@@ -76,8 +84,18 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
          "-I", str(_RUNTIME), "-c", str(_RUNTIME / src_name), "-o", str(obj))
      extra_objs.append(str(obj))
 
-   # 传给 ld.lld 时把 *extra_objs 附在 kernel.o 之后即可（同时把 _RUNTIME_EXTRA_SRCS 纳入 hash()）。
+   extra_objs.extend(str(_RUNTIME / name) for name in _RUNTIME_EXTRA_OBJECTS)
+   link_flags = ("-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined")
+   objects = (str(entry_o), str(kernel_o), *extra_objs)
+   run(linker, *link_flags, "-T", str(_RUNTIME / "link.ld"),
+       str(start_o), *objects, "-o", str(elf))
+   # 在 options.qemu 的配套链接中也使用同一个 objects。
+   # 先按 4.3 生成 linux_start 和 harness，再调用下方链接命令。
+   run(linker, *link_flags, "-T", str(_RUNTIME / "linux_link.ld"),
+       str(linux_start), str(harness), *objects, "-o", str(linux_elf))
    ```
+
+两个链接命令分别保留在各自的分支。将叶函数用到的项目头文件名登记进 `_RUNTIME_EXTRA_HEADERS`，预编译对象登记进 `_RUNTIME_EXTRA_OBJECTS`，让对应输入变化时缓存能失效。
 
 ### 3) 在 5.6 的 `addCoralStandardLLVM()` 中挂载 Vector → LLVM
 

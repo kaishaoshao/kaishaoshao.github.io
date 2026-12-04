@@ -98,13 +98,13 @@ print("PASS: core0 BLOCK, tail, buffer bounds and alias checks")
 
 ## 4. 分层跑完 G2
 
-先跑宿主测试和真实源码前端。负例 `S2.bad-block` 用设备适配器的诊断接口核对。
+先按 [第一次运行](../../README.md#第一次运行) 设置环境，再跑宿主测试和真实源码前端。负例 `S2.bad-block` 用设备适配器的诊断接口核对。
 
 ```bash
 "$CORAL_PYTHON" -m unittest discover -s "$CORAL_TUTORIAL" -p test_suite.py -q
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" --stage S2 \
   --case S2.constexpr.0 --case S2.constexpr.1 --case S2.mask.n37.b64 \
-  --output "$s2/boundary-ttir"
+  --output "${CORAL_TEST_OUT:?set CORAL_TEST_OUT first}/s2/boundary-ttir"
 ```
 
 在正式 C++ block 转换接好前，可以用同一组标准 Triton kernel 先验证 core0 AOT 的数值和 ABI。从教程仓库根目录执行下列命令，使用 [参考 compiler](../../examples/ch04/compiler.py) 读取真正的 TTIR、生成 RV32 ELF 并在 QEMU 回读。`--s2-aot` 运行的是 `triton.compile(ASTSource(...))` 路径。
@@ -121,7 +121,7 @@ workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/run_stage.py" \
-  --stage S2 --cumulative --adapter "$CORAL_ADAPTER" --output "$s2/g2"
+  --stage S2 --cumulative --adapter "$CORAL_ADAPTER" --output "${CORAL_TEST_OUT:?set CORAL_TEST_OUT first}/s2/g2"
 ```
 
 | 重点用例 | 通过时看到什么 |

@@ -11,13 +11,17 @@ sys.path.insert(1, str(HERE.parent))
 
 from tutorial_gallery import PROBES, load_kernels
 
+CASES = ("vector.add.b64", "vector.add.b128", "dropout.mask", "pdl.disabled")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True, type=Path, help="Triton checkout containing python/tutorials")
     parser.add_argument("--out", required=True, type=Path, help="new report directory")
+    parser.add_argument("--case", action="append", choices=CASES, help="run only the named probes")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
+    (args.out / "elf").mkdir()
     os.environ["TRITON_BACKENDS_IN_TREE"] = "1"
     os.environ["TRITON_CACHE_DIR"] = str(args.out.resolve() / "cache")
 
@@ -27,12 +31,11 @@ def main():
 
     gallery = args.repo / "python/tutorials"
     results = {}
-    for key in ("vector.add.b64", "vector.add.b128", "dropout.mask", "pdl.disabled"):
+    for key in dict.fromkeys(args.case or CASES):
         probe = PROBES[key]
         fn = getattr(load_kernels(gallery / probe.filename, (probe.function,)), probe.function)
         block = probe.constants["BLOCK_SIZE"]
         rows = []
-        elf = None
         for n in (0, 1, block - 1, block, block + 1, 2 * block + 1):
             transport = Core0QemuTransport()
             session = activate_coral(transport)
@@ -63,8 +66,10 @@ def main():
             assert [frame["program_id"] for frame in transport.launches] == [[i, 0, 0] for i in range(grid[0])]
             elf = compiled.asm["elf"]
             assert elf.startswith(b"\x7fELF")
-            rows.append({"length": n, "launches": grid[0], "elf_sha256": hashlib.sha256(elf).hexdigest()})
-        (args.out / f"{key}.elf").write_bytes(elf)
+            digest = hashlib.sha256(elf).hexdigest()
+            artifact = Path("elf") / f"{digest}.elf"
+            (args.out / artifact).write_bytes(elf)
+            rows.append({"length": n, "launches": grid[0], "elf": artifact.as_posix(), "elf_sha256": digest})
         results[key] = rows
         print(f"PASS {key}: {len(rows)} native core0 RV32/QEMU lengths")
     (args.out / "summary.json").write_text(

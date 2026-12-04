@@ -15,7 +15,7 @@
 
 ## 2. 用现有主线后端直接编译官方 `01-vector-add.py`
 
-确认你的 `third_party/coral/` 已包含 2.4–3.1 的代码后，直接运行下面脚本加载上游 `python/tutorials/01-vector-add.py` 的原版 `add_kernel`（或使用等价签名）并验证 RV32F 汇编与 ELF：
+确认你的 `third_party/coral/` 已包含 2.4–3.1 的代码后，下方 AOT 冒烟以同一计算与访存逻辑生成 LLVM IR 和 ELF。要直接加载上游文件并执行原始 kernel，使用第 3 节的 QEMU 测试。
 
 ```python
 import os
@@ -29,7 +29,7 @@ from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
 
 
-# 与上游 python/tutorials/01-vector-add.py 完全一致的 kernel 定义
+# 使用上游 add_kernel 的计算与访存逻辑，固定 n_elements 为运行时参数。
 @triton.jit(do_not_specialize=("n_elements",))
 def add_kernel(x_ptr, y_ptr, output_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
     pid = tl.program_id(axis=0)
@@ -69,13 +69,23 @@ sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/
 "$sdk/bin/llvm-objdump" -d /tmp/coral-ch08/add_kernel_b64.elf | grep -E 'flw|fadd\.s|fsw|fence'
 ```
 
-验收检查项（对齐第 3 章 3.2/3.4 节与第 4 章 4.1 节的契约）：
+从 `triton-coral` 根目录运行原始上游 kernel 的 QEMU 测试：
+
+```bash
+export CORAL_LLVM_ROOT="$PWD/../coralnpu-compiler/out/llvm-zvt/install"
+guide="/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples"
+report="$(mktemp -d /tmp/coral-fp32-qemu-XXXXXX)/report"
+.venv/bin/python "$guide/ch08/core0_gallery.py" --repo "$PWD" --out "$report" \
+  --case vector.add.b64 --case vector.add.b128
+```
+
+`summary.json` 逐组记录 ELF 路径、SHA256 和 core0 启动次数。通过条件如下。
 
 | 检查项 | 通过条件 |
 | --- | --- |
 | **TTIR / LLIR** | FP32、`arith.addf`、共享 mask、条件跳转保护的 `load float` / `store float`（无越界读）。 |
-| **RV32F 反汇编** | `add_kernel` 可见 `flw`、`fadd.s`、`fsw`，入口 `_start` 可见 `mstatus.FS` 使能，`kernel_entry` 末见 `fence rw,rw`。 |
-| **数值与边界** | `BLOCK_SIZE=64` 与 `128` 覆盖空 Grid、全假 mask、尾块、两侧哨兵保护区、精确原地别名（`out == x`）以及运行时拒绝部分错位重叠。 |
+| **RV32F 反汇编** | `add_kernel` 可见 `fadd.s`。未证明 4 字节对齐时，LLVM 可以用 `lbu/sb` 拼拆 FP32。入口仍需启用 `mstatus.FS`，`kernel_entry` 在写完成前执行 `fence rw,rw`。 |
+| **数值与边界** | 正式后端 QEMU 测试核对 `BLOCK_SIZE=64/128` 的零 Grid、完整块、尾块和输出尾部哨兵。第 4 节再对照全假 mask、双侧哨兵、精确原地和错位重叠诊断。 |
 
 ## 4. 独立对照参考脚本（可选）
 
@@ -88,6 +98,6 @@ guide="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examp
   --sdk ../coralnpu-compiler/out/llvm-zvt/install --out /tmp/coral-fp32
 ```
 
-> 正式后端无需把 `Fp32VectorAdd.cpp` 复制进 `TritonCoralToLLVM.cpp`；当第 5–6 章结构化与 RVV 向量化主线收敛后，官方 FP32 `add_kernel` 进一步自动从标量 `flw/fadd.s/fsw` 升级为 RVV 向量访存与加法，复用同一组输入与断言即可。
+> 正式后端无需把 `Fp32VectorAdd.cpp` 复制进 `TritonCoralToLLVM.cpp`；当第 5–6 章结构化与 RVV 向量化主线收敛后，官方 FP32 `add_kernel` 可增加 RVV 向量访存与加法路径，复用这些输入和断言核对数值及实际生成的指令。
 
 下一节在 FP32 路线接入 Softmax、Dropout 与 LayerNorm：[8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md)。

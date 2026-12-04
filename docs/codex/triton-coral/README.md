@@ -121,8 +121,10 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 export CORAL_WORKSPACE="${CORAL_WORKSPACE:-$HOME/work/coral}"
 export CORAL_REPO="$CORAL_WORKSPACE/triton-coral"
 export CORAL_PYTHON="$CORAL_REPO/.venv/bin/python"
-export CORAL_LLVM_BUILD="$CORAL_WORKSPACE/coralnpu-compiler/out/llvm-zvt/build"
-export CORAL_TRITON_OPT="$CORAL_REPO/build/install/bin/triton-opt"
+export TRITON_BACKENDS_IN_TREE=1
+export CORAL_LLVM_ROOT="${CORAL_LLVM_ROOT:-$CORAL_WORKSPACE/coralnpu-compiler/out/llvm-zvt/install}"
+export CORAL_LLVM_BUILD="$CORAL_LLVM_ROOT"
+export CORAL_TRITON_OPT="${CORAL_BUILD_DIR:-$CORAL_REPO/build/coral-llvm24}/bin/triton-opt"
 export CORAL_FILECHECK="$CORAL_LLVM_BUILD/bin/FileCheck"
 export CORAL_TEST_OUT="$(mktemp -d /tmp/coral-tutorial-XXXXXX)"
 

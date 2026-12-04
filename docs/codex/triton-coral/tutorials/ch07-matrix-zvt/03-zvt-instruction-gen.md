@@ -52,7 +52,7 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
    ```
 2. **`third_party/coral/backend/compiler.py`**：
    - 将 [examples/ch07/matmul.c](../../examples/ch07/matmul.c)、[MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h) 与芯片仓库固定版本的 `zvt.c` 放入 `backend/runtime/`；
-   - 在 `make_elf()` 的 `_RUNTIME_EXTRA_SRCS` 链接链路中追加 `matmul.c`（以及用 `-Dkernel_entry=coral_zvt_tile_entry` 配合 Zvt 扩展标志 `-mattr=+m,+zve32x,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm` 编译得到的 `zvt.o`），这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
+   - 将 `matmul.c` 登记到 `_RUNTIME_EXTRA_SRCS`，将 `MatrixDescriptor.h` 登记到 `_RUNTIME_EXTRA_HEADERS`。按 7.4 的固定 SDK 构建方式生成 `zvt.o`，以 `coral_zvt_tile_entry` 为微内核入口，并将对象登记到 `_RUNTIME_EXTRA_OBJECTS`。这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
 
 ## 4. 测试与验证代码
 

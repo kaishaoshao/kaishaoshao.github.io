@@ -14,6 +14,16 @@ def masked_other(X, Y, N, BLOCK: tl.constexpr):
     tl.store(Y + offs, x)
 ```
 
+### 本节要写哪些文件
+
+| 位置 | 要写的代码 |
+| --- | --- |
+| `third_party/coral/unittest/L03/compile_masked_other.py` | 第 3 节的完整 Triton kernel 和编译测试。 |
+| `/tmp/coral-ch03/mask_driver.c` | 第 4 节的结果断言，分别运行部分有效掩码和全假掩码。 |
+| `/tmp/coral-ch03/qemu_start.S` | 第 4 节的 RV32 测试入口，3.3 也会用到。 |
+
+编译器实现已在前两节完成。[3.1 的 `BlockLowering.cpp`](01-vector-add-loop.md#312-新建-blockloweringcpp) 通过 `mapValue` 传递每个 lane 的 mask 与 other，[2.4 的 `LoadLowering`](../ch02-scalar-single-core/04-full-scalar-and-scf.md) 在 mask 为真时读内存，为假时产出 other。本节新增的是一个把这两层串起来的语义测试。对 `masked_other`，load 有 mask，store 写满整个 BLOCK，因此尾部必须写入 7。
+
 ## 2. 追踪 3.1 + 2.4 如何自动保护被屏蔽的 Lane
 
 在 [3.1 节](01-vector-add-loop.md) 的 `scalarize1DBlocks` 配合 [2.4 节](../ch02-scalar-single-core/04-full-scalar-and-scf.md) 的 `LoadLowering`/`StoreLowering` 下，`masked_other` 会经历两步完全透明的降级：
@@ -50,7 +60,7 @@ llvm.store %val, %dst_llvm {alignment = 1 : i64} : i32, !llvm.ptr
 
 ## 3. 编译 `masked_other` 并保存 LLVM IR
 
-本节沿用 3.1 的后端。新增测试 `third_party/coral/unittest/L03/compile_masked_other.py`，在 `triton-coral` 根目录运行。
+先通过 3.1 的 `compile_vector_add.py`。将下方代码保存为 `third_party/coral/unittest/L03/compile_masked_other.py`，然后在 `triton-coral` 根目录运行。
 
 ```python
 import os

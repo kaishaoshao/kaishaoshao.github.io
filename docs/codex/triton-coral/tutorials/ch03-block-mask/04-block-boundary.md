@@ -4,65 +4,97 @@
 
 `S2-04` 把前几节的运行时 `N`、mask 和逻辑 Grid 放在一起验收。用已有 kernel 和独立参考分别检查精确别名、全假 mask、尾块和非法 BLOCK。这里是单核 AOT 的 G2 出口。
 
-## 2. 提交前检查形状与别名
+## 2. 写入启动前检查
 
-在 `backend/compiler.py` 的 AOT 特化入口检查 `BLOCK`，在适配器准备缓冲区、写帧和启动之前检查范围及别名。本例只描述 3.1 的规则一维、按同一索引读写的逐元素路径。`byte_count` 表示实际有效元素所需的字节数，因此 `masked_other` 的输入和输出各有自己的大小。
+将下面的完整代码保存为 `third_party/coral/backend/block_launch.py`。它用于本章 AOT 的连续 i32 `vector_add` 路径。调用方传入已分配缓冲的设备地址和容量，在编译特化、写入 ABI 帧或启动前调用 `validate_vector_add_launch()`。当准备其他 kernel 的启动时，按各自的布局契约检查缓冲区。
 
-对 3.1 的 `vector_add`，分别检查 X 与 Z、Y 与 Z。两个输入互相重叠没有写冲突。`src == dst` 表示同地址，仍须证明每个 lane 读写同一元素才可复用这条判断。`masked_other` 使用不同的输入和输出范围，本章参考实现要求二者相离。显式 `other` 不改变目标输出长度。
-
-AOT 驱动从请求取 `N`，验证其可表示为非负 i32。对于本节按 `max(1, ceil(N/BLOCK))` 发出的一维 Grid，还要用宽位整数核对最后一个逻辑索引 `nx*BLOCK-1`，以及所有实际读写范围的设备地址和对齐。`validate_block()` 只检查合法的 2 的幂，后续仍需验证受支持形状和设备资源。若 `tl.arange(0,3)` 在前端就拒绝，适配器应将该请求认作 `NC_UNSUPPORTED_SHAPE` 并记录零启动。其他编译错误应保留各自的诊断。
-
-## 3. 用一个手算例子确认别名依赖
-
-读四个元素再整体写回时，输出若从输入后一个元素开始，正确结果依赖写入前的四个旧值。将下面的完整测试保存到 `/tmp/coral-ch03-alias.py`。断言分别计算整块语义和错误的逐元素交错结果。
+本练习验收 `BLOCK=16` 和 `BLOCK=64`。(N=0) 时仍保留一次逻辑启动，用全假 mask 验证 kernel 不访问数据。这个约定与第 4 章直接传零 Grid 的情况分别测试。精确原地成立的前提是输入和输出用同一索引映射。
 
 ```python
+"""Preflight for Chapter 3's contiguous, pointwise i32 vector_add."""
+
+
 def validate_block(block):
-    # arange 的范围来自 constexpr，这里校验受限路径需要的 2 的幂。
-    if type(block) is not int or block <= 0 or block & (block - 1):
+    # This exercise uses the two specializations verified by its tests.
+    if type(block) is not int or block not in (16, 64):
         raise ValueError("NC_UNSUPPORTED_SHAPE")
     return block
 
 
-def can_fuse_pointwise(src, dst, byte_count):
-    if byte_count < 0:
-        raise ValueError("negative access size")
-    # 允许精确原地和相离区间，调用方已验证索引映射一致。
-    return (byte_count == 0 or src == dst or
-            src + byte_count <= dst or dst + byte_count <= src)
+def checked_span(buffer, byte_count):
+    address, capacity = buffer
+    if (type(address) is not int or type(capacity) is not int or capacity < byte_count
+            or not 0 <= address < 2**32 or address % 4 or address + byte_count > 2**32
+            or (byte_count and address == 0)):
+        raise ValueError("NC_BUFFER_RANGE")
+    return address, address + byte_count
 
 
-assert validate_block(16) == 16
-assert validate_block(64) == 64
-try:
-    validate_block(3)
-except ValueError as error:
-    assert str(error) == "NC_UNSUPPORTED_SHAPE"
-else:
-    raise AssertionError("BLOCK=3 was accepted")
+def validate_vector_add_launch(n, block, x, y, z):
+    """Return a core0 Grid for three (device address, capacity in bytes) buffers."""
+    block = validate_block(block)
+    if type(n) is not int or not 0 <= n < 2**31:
+        raise ValueError("NC_UNSUPPORTED_SHAPE")
+    nx = max(1, (n + block - 1) // block)
+    if nx * block - 1 >= 2**31:
+        raise ValueError("NC_UNSUPPORTED_SHAPE")
 
-assert can_fuse_pointwise(0x1000, 0x1000, 16)
-assert can_fuse_pointwise(0x1000, 0x1010, 16)
-assert not can_fuse_pointwise(0x1000, 0x1004, 16)
+    # For these kernels, lane i reads/writes exactly element i.
+    reads = (checked_span(x, 4 * n), checked_span(y, 4 * n))
+    target = checked_span(z, 4 * n)
+    for source in reads:
+        if source != target and max(source[0], target[0]) < min(source[1], target[1]):
+            raise ValueError("NC_PARTIAL_ALIAS")
+    return nx, 1, 1
+```
+
+## 3. 运行正例和负例
+
+将下面的测试保存为 `third_party/coral/unittest/L03/check_block_launch.py`。前一组断言直接调用启动前检查，后一组用手算结果说明为何要拒绝部分重叠。
+
+```python
+from runpy import run_path
+
+validate = run_path("third_party/coral/backend/block_launch.py")["validate_vector_add_launch"]
+x, y, z = (0x1000, 148), (0x2000, 148), (0x3000, 148)
+assert validate(37, 16, x, y, z) == (3, 1, 1)
+assert validate(37, 64, x, y, z) == (1, 1, 1)
+assert validate(37, 16, x, y, x) == (3, 1, 1)
+assert validate(0, 16, (0, 0), (0, 0), z) == (1, 1, 1)
+
+for args, expected in (
+    ((37, 3, x, y, z), "NC_UNSUPPORTED_SHAPE"),
+    ((-1, 16, x, y, z), "NC_UNSUPPORTED_SHAPE"),
+    ((37, 16, (0x1000, 144), y, z), "NC_BUFFER_RANGE"),
+    ((37, 16, x, (0x2001, 148), z), "NC_BUFFER_RANGE"),
+    ((37, 16, x, y, (0xFFFFFFB0, 148)), "NC_BUFFER_RANGE"),
+    ((37, 16, x, y, (0x1004, 148)), "NC_PARTIAL_ALIAS"),
+):
+    try:
+        validate(*args)
+    except ValueError as error:
+        assert str(error) == expected
+    else:
+        raise AssertionError(f"accepted {args}")
 
 data = [1, 2, 3, 4, 0]
 ordered = data.copy()
-# 先读完旧输入，再一次性写回结果。
-ordered[1:5] = [x + 10 for x in ordered[0:4]]
+ordered[1:5] = [value + 10 for value in ordered[0:4]]
 interleaved = data.copy()
-# 逐 lane 交错会让下一轮读取上一轮刚写入的值。
 for lane in range(4):
     interleaved[lane + 1] = interleaved[lane] + 10
 assert ordered == [1, 11, 12, 13, 14]
 assert interleaved == [1, 11, 21, 31, 41]
-print("PASS: BLOCK and alias checks")
+print("PASS: core0 BLOCK, tail, buffer bounds and alias checks")
 ```
 
-```sh
-python3 /tmp/coral-ch03-alias.py
+从 `triton-coral` 根目录运行：
+
+```bash
+.venv/bin/python third_party/coral/unittest/L03/check_block_launch.py
 ```
 
-`S2.inplace` 的设备用例是精确别名。它让 `Y.alias_of=X`，所以运行时只分配一份缓冲，帧中的两个 binding 相同。初始化按 X 的输入执行一次。若给 Y 再写一遍哨兵，就会破坏待加载的 X。
+再运行 [3.3 的 RV32 测试驱动](03-sequential-multi-program.md)。它会用同一个 `vector_add.ll` 回读尾块、精确原地别名和全假掩码。设备路径上的精确别名只分配和初始化一份缓冲，帧里的输入、输出 binding 指向同一地址。
 
 ## 4. 分层跑完 G2
 
@@ -83,7 +115,7 @@ workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
   --sdk "$workspace/coralnpu-compiler/out/llvm-zvt/install" --out /tmp/coral-ch03-aot --s2-aot
 ```
 
-预期 `PASS ch03: 7 cases (QEMU reference)`。检查两次启动的 `S2.abi-grid-tail`，以及 `S2.other` 的 13 项尾部填 7。`S2.mask.n0.b16` 保持空数据路径，设备实际访问范围仍由下面的 G2 回归检查。二维和三维逻辑 Grid 按 3.3 固件与设备用例验收。
+预期 `PASS ch03: 7 cases (QEMU reference)`。检查两次启动的 `S2.abi-grid-tail`，以及 `S2.other` 的 13 项尾部填 7。`S2.mask.n0.b16` 保持空数据路径，设备实际访问范围仍由下面的 G2 回归检查。二维和三维逻辑 Grid 按 3.3 的宿主顺序断言与 RV32 驱动核对。
 
 下列命令使用 [协议 2 适配器](../../README.md#真实执行适配器协议版本2) 执行累计回归，要求返回真实设备产物、启动、访问轨迹和读回数据。
 

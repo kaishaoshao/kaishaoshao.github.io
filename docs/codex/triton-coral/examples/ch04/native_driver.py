@@ -7,6 +7,7 @@ from hashlib import sha256
 from itertools import count
 from threading import Lock
 
+from .grid import iter_program_ids
 from .runtime_abi import pack_frame, pack_runtime_args
 from .runtime_elf import decode_elf
 
@@ -82,13 +83,11 @@ class CoralLauncher:
                     session.transport.load_companion(self.qemu_elf)
                 else:
                     session.transport.load_core0(segments)
-                for z in range(nz):
-                    for y in range(ny):
-                        for x in range(nx):
-                            frame = pack_frame(
-                                self.abi, bindings, scalars, program_id=(x, y, z),
-                                grid=grid, core_id=0, done=_DONE)
-                            session.transport.run_core0(entry, frame)
+                for program_id in iter_program_ids(grid):
+                    frame = pack_frame(
+                        self.abi, bindings, scalars, program_id=program_id,
+                        grid=grid, core_id=0, done=_DONE)
+                    session.transport.run_core0(entry, frame)
             except Exception:
                 # 传输异常可能留下部分写入。新会话应在硬件恢复后另行建立。
                 session.failed = True

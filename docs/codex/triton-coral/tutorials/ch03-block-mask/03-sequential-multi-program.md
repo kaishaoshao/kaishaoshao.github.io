@@ -11,7 +11,40 @@ Triton 的 Grid 描述一次启动要执行多少个逻辑 program。每个 prog
 
 本节用下面的 C 驱动在 QEMU 上检查数值。接入设备时，宿主运行时按同一顺序更新 ABI 帧并调用 Coral core0。物理核分派与核间同步从第 10 章开始。
 
-## 2. 轻量仿真驱动：直接验证 1D/3D Grid 数值闭环
+## 2. 实现宿主侧的 Grid 遍历
+
+在 `third_party/coral/backend/grid.py` 保存下面的完整模块。这里接收已校验的三轴尺寸。Triton 的 launcher 会将一维、二维 Grid 的剩余轴补为 1。调用方依次提交这些坐标并等待完成，物理核始终是 `core0`。第 4 章的 driver 会直接导入这个函数。
+
+```python
+"""Visit a validated three-axis Triton Grid on one Coral core."""
+
+
+def iter_program_ids(grid):
+    nx, ny, nz = grid
+    for z in range(nz):
+        for y in range(ny):
+            for x in range(nx):
+                yield x, y, z
+```
+
+在 `triton-coral` 根目录运行下面的独立检查：
+
+```bash
+.venv/bin/python - <<'PY'
+from runpy import run_path
+
+iter_program_ids = run_path("third_party/coral/backend/grid.py")["iter_program_ids"]
+assert list(iter_program_ids((3, 1, 1))) == [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+assert list(iter_program_ids((2, 2, 1))) == [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0)]
+coords = list(iter_program_ids((3, 5, 5)))
+assert len(coords) == len(set(coords)) == 75
+assert coords[15] == (0, 0, 1) and coords[-1] == (2, 4, 4)
+assert list(iter_program_ids((0, 5, 5))) == []
+print("PASS: core0 Grid order and zero Grid")
+PY
+```
+
+## 3. 轻量仿真驱动：直接验证 1D/3D Grid 数值闭环
 
 先把下面的完整测试保存为 `third_party/coral/unittest/L03/compile_grid3d.py`，在 `triton-coral` 根目录编译。3.1 已生成 `/tmp/coral-ch03/vector_add.ll`，3.2 已保存 `/tmp/coral-ch03/qemu_start.S`。
 
@@ -49,7 +82,7 @@ print("PASS: grid_ids_3d LLVM IR generated")
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_grid3d.py
 ```
 
-再写一个极简 C Grid 驱动 `/tmp/coral-ch03/grid_driver.c`（直接链接 `vector_add.ll` 与 `grid_ids_3d.ll`）：
+将下面的 RV32 测试驱动存为 `/tmp/coral-ch03/grid_driver.c`。它在 QEMU 内按同一顺序调用实际生成的 `vector_add.ll` 和 `grid_ids_3d.ll`，核对每个坐标对应的写回。
 
 ```c
 #include <stdint.h>
@@ -80,6 +113,21 @@ int main(void) {
   for (int i = 37; i < 40; ++i)
     if (z[i] != -7777) return 2;
 
+  /* 3.4 回归：精确原地写回 X，按旧输入逐项计算。 */
+  for (uint32_t px = 0; px < 3; ++px) {
+    ctx.program_id[0] = px;
+    vector_add(x, y, x, 37, &ctx);
+  }
+  for (int i = 0; i < 37; ++i)
+    if (x[i] != (i * 3 - 20) + (100 - i)) return 5;
+
+  /* 3.4 回归：N=0 仍执行一次，全假掩码使输入、输出都无访存。 */
+  ctx.grid[0] = 1;
+  ctx.program_id[0] = 0;
+  int32_t guard = -7777;
+  vector_add((void *)0, (void *)0, &guard, 0, &ctx);
+  if (guard != -7777) return 6;
+
   /* 2. 验证 3D Grid：3x5x5 = 75 个逻辑 program */
   int32_t out3d[75];
   for (int i = 0; i < 75; ++i) out3d[i] = -1;
@@ -109,7 +157,7 @@ int main(void) {
 }
 ```
 
-从 `triton-coral` 根目录编译并在 QEMU 上运行。C 驱动核对长度 37 的向量加法、尾部哨兵，以及 `3 × 5 × 5` 个逻辑 program 的全部结果。
+从 `triton-coral` 根目录编译并在 QEMU 上运行。C 驱动核对长度 37 的向量加法、尾部哨兵、精确原地写回、全假掩码，以及 `3 × 5 × 5` 个逻辑 program 的全部结果。
 
 ```bash
 sdk=../coralnpu-compiler/out/llvm-zvt/install
@@ -120,10 +168,10 @@ sdk=../coralnpu-compiler/out/llvm-zvt/install
   /tmp/coral-ch03/vector_add.ll /tmp/coral-ch03/grid_ids_3d.ll \
   -o /tmp/coral-ch03/grid-qemu.elf &&
 qemu-riscv32 /tmp/coral-ch03/grid-qemu.elf &&
-echo "PASS: 1D tail (37) and 3D grid (3x5x5=75) verified on RV32"
+echo "PASS: 1D tail, in-place, zero length and 3D Grid verified on RV32"
 ```
 
-## 3. 验证 TTIR 与进入边界回归
+## 4. 验证 TTIR 与进入边界回归
 
 ```bash
 "$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py"   --stage S2 --case S2.grid.2d --case S2.grid.3d --output "$CORAL_TEST_OUT/ch03/grid-ir"

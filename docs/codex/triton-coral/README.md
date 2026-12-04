@@ -15,7 +15,7 @@
 
 ## 全书目录导航
 
-先从 core0 的 AOT、标准 JIT 和逻辑 Grid 做起。第 7 章完成单核矩阵，第 8 章通过 G9 验收固定 Triton 版本的全部可移植单核语义。第 9 章验证 core0 的多级存储与 DMA，第 10–11 章再进入物理多核。快速环境初始化见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
+第 1–9 章的 Triton kernel 始终在同一个物理 Coral 计算核 core0 上执行。AOT 和 JIT 的多 program Grid 由 core0 顺序执行。第 7 章完成单核矩阵，第 8 章通过 G9 验收固定 Triton 版本的全部可移植单核语义。第 9 章验证 core0 的多级存储与 DMA，第 10–11 章再进入物理多核。快速环境初始化见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
 
 ### [第 0 章：前置知识全景与学习路线](tutorials/ch00-triton-ir/README.md)（导读与基础）
 - [0.1 节：读懂 Triton 源码、TTIR 与后端中间产物](tutorials/ch00-triton-ir/01-triton-ir-basics.md)
@@ -193,8 +193,8 @@ chmod +x "$qemu_rvv"
 | 章节 | 代码入口 | 独立验证 |
 | --- | --- | --- |
 | 7–8 | [点积转换、MemRef 调用与底层叶函数](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) | 源码生成 TTIR，原生 C++ 编译检查，真实 RV32 ELF 链接，宿主数值参考 |
-| 9–10 | [控制方言、DMA 与串行控制转换](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) | TableGen、C++ 对象与 IR verifier |
-| 9–11 | [有界队列、双槽与控制固件](tutorials/ch11-multicore-memory/03-double-buffering-overlap.md) | 真实队列源文件的宿主测试，以及单槽/双槽 RV32 固件链接 |
+| 10 | [控制方言与队列计划转换](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) | TableGen、C++ 对象与 IR verifier |
+| 10–11 | [有界队列、双槽与控制固件](tutorials/ch11-multicore-memory/03-double-buffering-overlap.md) | 真实队列源文件的宿主测试，以及单槽/双槽 RV32 固件链接 |
 
 ## 第 9 章结束后的交付边界
 
@@ -244,7 +244,7 @@ Google 公开的 Coral 架构包含标量、向量和矩阵组件。多核控制
 | `coral_mem` | [9.3 单核分层搬运](tutorials/ch09-single-core-memory/03-dma-ordering-visibility.md) | HBF/3D DRAM/DTCM 区域、buffer 归属与 `coral_mem.copy`。 |
 | `coral_rt` | [10.2 控制核启动计划](tutorials/ch10-multicore-rt/02-coral-rt-dialect.md) | `launch`、Grid、物理核掩码、依赖事件与完成状态。 |
 
-ch07 的 IR 随设备 kernel 降为 LLVM。ch09/ch10 的 IR 降到控制固件的任务队列。搬运和启动共用同一种事件，沿「搬入可见 → kernel 执行完成 → 回写可见」安排依赖。当前示例按三个 Coral 自研方言讲清接口，`tts` 单列为移植方言。若采用两个方言的实现，可把搬运操作并入 `coral_rt`，存储区域用属性表达。 [现有队列接口](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.h)
+ch07 的 IR 随设备 kernel 降为 LLVM。第 9 章先用单核控制器串行执行搬入、core0 计算和回写。第 10 章加入固件任务队列，搬运和启动共用同一种事件，沿「搬入可见 → kernel 执行完成 → 回写可见」安排依赖。当前示例按三个 Coral 自研方言讲清接口，`tts` 单列为移植方言。若采用两个方言的实现，可把搬运操作并入 `coral_rt`，存储区域用属性表达。 [现有队列接口](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.h)
 
 ### 方言选型与学习路线
 

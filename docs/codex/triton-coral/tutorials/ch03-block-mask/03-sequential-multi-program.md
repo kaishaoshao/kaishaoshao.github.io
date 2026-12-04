@@ -2,11 +2,14 @@
 
 ## 1. 这节课做什么
 
-到 3.2 节为止，单次调用只执行了某一个 `(pid_x, pid_y, pid_z)`。Triton 的启动模型要求对 `grid = (nx, ny, nz)` 里的**每一个逻辑坐标恰好执行一次**。在多核调度（第 10 章）之前，我们在 `core0` 上按 `(z, y, x)` 嵌套循环顺序执行全部 `nx * ny * nz` 个逻辑 program，且镜像和缓冲区只初始化一次。
+Triton 的 Grid 描述一次启动要执行多少个逻辑 program。每个 program 处理一个逻辑坐标，`tl.program_id(axis)` 读出当前坐标，`tl.num_programs(axis)` 读出该轴的 Grid 长度。本节固定 `core_id = 0`，由驱动更新 ABI 帧、调用 kernel、等上一次结束，再执行下一组坐标。
 
-本节给出两层完全一致的驱动代码：
-1. **轻量仿真闭环（立刻可跑）**：用 30 行 C 循环在 `qemu-riscv32` / `coral-rtl-sim` 上驱动你刚在 3.1/3.2 编译出的 `vector_add.ll` 和 3D `grid_ids_3d.ll`，核对 `N=37, BLOCK=16`（3 个 program）与 `3×5×5`（75 个 program）。
-2. **控制核硬件固件参考（`run_core0_grid`）**：展示 PicoRV32 控制核如何在硬件上通过写 ABI v2 帧 + `coral_start_mask(1)` + `coral_wait_mask(1)` 顺序驱动同一个逻辑 Grid（第 4 章 `CoralDriver` 和第 9–10 章控制面直接复用这一顺序）。
+| 输入 | 逻辑 program | 物理 Coral 计算核 |
+| --- | --- | --- |
+| `N=37, BLOCK=16, grid=(3,)` | 依次执行 pid 0、1、2，最后一个 program 处理 5 项。 | core0 |
+| `grid=(3, 5, 5)` | 按 z、y、x 的嵌套顺序遍历 75 个坐标，x 变化最快。 | core0 |
+
+本节用下面的 C 驱动在 QEMU 上检查数值。需要接真实硬件时，再参考第 3 节的单核启动顺序。物理核分派与核间同步从第 10 章开始。
 
 ## 2. 轻量仿真驱动：直接验证 1D/3D Grid 数值闭环
 
@@ -120,9 +123,9 @@ qemu-riscv32 /tmp/coral-ch03/grid-qemu.elf &&
 echo "PASS: 1D tail (37) and 3D grid (3x5x5=75) verified on RV32"
 ```
 
-## 3. 硬件控制核参考：PicoRV32 顺序启动 `run_core0_grid()`
+## 3. 可选参考：PicoRV32 如何顺序启动 core0
 
-在真实 SoC 控制固件中，驱动同一个三层循环只需要在每轮更新 DTCM 里的 17 个字（68 字节 ABI v2 帧）、清零完成槽并启动/等待 `core0`（[控制核等待实现](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/runtime.c)）：
+PicoRV32 负责写 DTCM 参数帧、清零完成字并启动 Coral 计算核。每一次都使用物理核掩码 `0b0001`，等待 core0 完成后才写下一帧。下方函数依赖板级固件已有的寄存器接口，供接硬件时对照。QEMU 练习直接调用上面的 C 驱动。
 
 ```c
 static uint32_t run_core0_grid(const NcKernelArgs *args, uint32_t entry) {

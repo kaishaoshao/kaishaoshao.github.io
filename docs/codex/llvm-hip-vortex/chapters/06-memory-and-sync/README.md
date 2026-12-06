@@ -19,7 +19,7 @@
 
 | 进入本章时 | 离开本章时 |
 |---|---|
-| 第 4～5 章的 SIMT 分歧与控制流基础设施 | 完整 `VortexAddrSpaceMap` + `RISCVVortexLowerSharedMemPass.cpp` 与 IR 对照 |
+| 第 4～5 章的 SIMT 分歧与控制流基础设施，以及第 3 章的 `__vx_kentry_*` / `.vortex_kargs` 约定 | 完整 `VortexAddrSpaceMap` + `RISCVVortexLowerSharedMemPass.cpp` 与 IR 对照 |
 | 核对过的 `VX_CSR_CTA_{ID,SIZE,LMEM_ADDR}` 与 `VX_VOTE/SHFL` 编码 | `VX_BAR` 三层语义建模与 O2 防重排 `lit` 测试 |
 | — | `xvortex-atomics.ll`、`xvortex-warp.ll` 与裸机数学库链接契约 |
 

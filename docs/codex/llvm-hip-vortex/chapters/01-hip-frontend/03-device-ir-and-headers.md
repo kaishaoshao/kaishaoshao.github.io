@@ -85,16 +85,78 @@ inline constexpr __vx_detail::__tid_proxy threadIdx{};
 | `__shared__ int s[16]` | 宿主侧无真实分配 | 落在 `addrspace(3)` 全局符号（L06.1 降至 `VX_CSR_CTA_LMEM_ADDR`） |
 | `.hip_fatbin` 与 `FatbinWrapper` | 仅宿主侧生成并挂进 `llvm.global_ctors` | 设备侧无 |
 
+## 四、把 HIP 语法真正落到设备侧：freestanding 配方
+
+前三节证明了"设备 IR 能生成"，但那份输入没有任何 `#include`。真实的 `.hip` 会 `#include <hip/hip_runtime.h>`，而它又依赖 `<cstddef>` / `<cstdint>` —— 设备 target 是 `riscv64-unknown-elf`（裸机），没有宿主 libstdc++，于是直接编译会停在缺头：
+
+```text
+hip_runtime.h:5:10: fatal error: 'cstddef' file not found
+```
+
+**这不是语法不支持，而是设备侧缺一个最小 sysroot。** 三层支持矩阵（本机实测）：
+
+| 层 | 命令形态 | 今天 | 依赖 |
+|---|---|---|---|
+| host 侧前端 | `clang++ -x hip --offload-host-only -fsyntax-only -I examples/include` | ✅ exit 0 | 无 |
+| 设备侧（freestanding 源） | `clang -cc1 … -fcuda-is-device` | ✅ exit 0 | 本节的 shim |
+| 真实整程序 | `clang++ -mcpu=vortex x.hip` | ❌ | 第 7 章的 Driver 与设备 sysroot |
+
+### 最小 shim：两个头，二十行
+
+仓库里已经放了 [`examples/include/vortex-device-cxx/`](../../examples/include/vortex-device-cxx/)：`cstddef` 与 `cstdint` 只用编译器内建宏（`__SIZE_TYPE__`、`__UINT32_TYPE__` …）定义 `size_t` / `ptrdiff_t` / 定宽整数，不依赖任何宿主头。**只给设备侧 `-isystem`，宿主侧不要用。**
+
+### 可复制的设备侧编译命令
+
+```bash
+B=/home/kaikai/vortex-word/build/llvm/bin/clang
+D=/home/kaikai/private/kaishaoshao.github.io/docs/codex/llvm-hip-vortex
+
+$B -cc1 -triple riscv64-unknown-elf -target-cpu vortex \
+  -target-feature +m -target-feature +f -target-feature +d \
+  -target-feature +zicsr -target-feature +zifencei \
+  -target-feature +zicond -target-feature +xvortex \
+  -target-abi lp64d -x hip -fcuda-is-device -emit-llvm -O2 \
+  -isystem "$D/examples/include/vortex-device-cxx" \
+  -I "$D/examples/include" \
+  "$D/examples/l01/device_syntax_probe.hip" -o /tmp/probe.ll
+rg 'vortex-hip-kernel' /tmp/probe.ll   # 必须至少有 1 条
+```
+
+### 这个探针覆盖了什么
+
+[`examples/l01/device_syntax_probe.hip`](../../examples/l01/device_syntax_probe.hip) 是设备侧语法与内建的合集，覆盖：
+
+| 语法 / 内建 | 探针里的用法 |
+|---|---|
+| `__global__` / `__device__` | kernel 与 device helper |
+| `threadIdx` / `blockIdx` / `blockDim` | `i = blockIdx.x * blockDim.x + threadIdx.x` |
+| `__shared__` | `__shared__ float tile[16]` |
+| `__syncthreads()` | 共享写入后同步 |
+| 设备数学 | `fabsf` / `sqrtf` |
+| Warp 投票 | `__any(i < n)` |
+| 原子 | `atomicAdd(&hits[i], 1)`（设备头只保证 32 位整数） |
+| 分歧控制流 | `if (i < n && any_valid)` |
+
+本机实测：`-O0` 与 `-O2` 均 **exit 0**，IR 含 1 条 `vortex-hip-kernel`；编译期会打一条 "large atomic" 警告（`__atomic_fetch_add` 生成），属正常提示，不是错误。
+
+### 三条边界，别过度解读
+
+1. 这只证明**设备侧语法与内建可编**，不等于可执行：SIMT 转换、镜像、启动仍分别归第 4～7 章。
+2. **一键编译完整 `.hip` 程序**仍需第 7 章的 Driver 做 host/device 拆分。但 `examples/l09/` 的八个探针已按标准做法把宿主头、`HIP_CHECK` 与 `main` 放进 `#ifndef __HIP_DEVICE_COMPILE__` 守卫；本机实测它们 **host 与 device 双侧都编译通过**（device 侧用上面的命令）。
+3. `__shared__` 目前**不落 `addrspace(3)`**（第 6 章 L06.1 的地址空间映射尚未实现）：语法接受，语义还没接上。
+
 ## 常见反例
 
 | 反例 | 为什么危险 |
 |---|---|
+| 把宿主 libstdc++ 路径塞进设备侧 `-internal-isystem` | x86 头会拉进 `gnu/stubs-32.h`，在 RV64 上必然失败 |
+| 用 `#define` 伪造设备内建或 `__HIP_DEVICE_COMPILE__` | 把“缺 sysroot”伪装成“已支持”，错误推迟到执行期 |
 | 看到 `store42` 的设备 IR 里没有 `vx_*` 指令就认为前端没识别 HIP | `store42` 没有坐标与分歧，本来就是纯标量 IR |
 | 忘记用 `#ifdef __HIP_DEVICE_COMPILE__` 隔离设备内建函数 | host 侧（x86_64）解析到 `__builtin_riscv_vortex_*` 直接编译报错 |
 | 用 `uniform-work-group-size` 代替专属 kernel 标记 | helper 也可能带该属性，导致下游给普通函数生成多余 wrapper |
 
 ## 这一节的产出
-
+- 设备侧可编的语法探针与最小 shim（`examples/l01/device_syntax_probe.hip`、`examples/include/vortex-device-cxx/`），以及 `-O0/-O2` 的实测退出码。
 - `device.ll` 关键行摘录与“缺的是逻辑 kernel 标记，不是 GPU 指令”的书面结论。
 - 双端 `<hip/hip_runtime.h>` 的职责拆分蓝图（供第 4、6、7 章逐步填充）。
 

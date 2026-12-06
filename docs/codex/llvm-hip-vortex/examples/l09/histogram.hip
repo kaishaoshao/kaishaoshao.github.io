@@ -1,9 +1,12 @@
 // L09.1 Probe 5a (Stage 6a): Contended histogram (requires A-enabled build: -mattr=+a).
 // Compile with -DNON_ATOMIC for the mandatory negative test proving contention catches data races.
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -12,6 +15,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void hist_contended(const int* keys, int* bins, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -25,6 +29,7 @@ __global__ void hist_contended(const int* keys, int* bins, int n) {
   }
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 int main() {
   constexpr int kN = 4096;
   constexpr int kBins = 4;
@@ -62,3 +67,4 @@ int main() {
   std::puts("PASS: histogram");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

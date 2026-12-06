@@ -115,6 +115,8 @@ int main() {
 
 - Stream/Event 依赖与保活验收清单、`vecadd.hip` 空目录独立运行标准流程。
 
+下一章 [L08.1 LLVM/Clang 编译器排错实战：print-changed、opt-bisect、MIR 截断与 llvm-reduce](../08-debugging-and-profiling/01-llvm-ir-mir-debugging.md)学会把失败定位到具体 Pass 与模拟器状态。
+
 ---
 
 [上一节 · L07.2](02-native-hip-runtime-core.md) · [本章目录](README.md) · [下一节 · L08.1](../08-debugging-and-profiling/01-llvm-ir-mir-debugging.md)

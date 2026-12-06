@@ -96,7 +96,20 @@ __global__ void worker_block_queue(const int* tasks, int count, int* g_counter, 
 }
 ```
 
-## 三、正负例成对验证纪律
+## 三、双端可编：探针的 `__HIP_DEVICE_COMPILE__` 约定
+
+每个探针都是**整程序**（含 `main`、`<vector>`、`<cstdio>`）。要让同一份源同时满足 host 与 device 两次编译，宿主部分必须显式隔开：
+
+| 位置 | 处理 |
+|---|---|
+| 宿主头（`<cmath>`/`<cstdio>`/`<vector>`） | `#ifndef __HIP_DEVICE_COMPILE__ … #endif` |
+| `HIP_CHECK` 宏（含 `fprintf`、`return 1`） | 同上，单独包一段 |
+| 参考实现与 `int main()` | 同上，从最后一个 kernel 之后包到文件尾 |
+| `__global__` kernel 与 device helper | **不加守卫**，设备侧必须看到它们 |
+
+本机实测（`clang -cc1 -triple riscv64-unknown-elf -target-cpu vortex -fcuda-is-device` + [`examples/include/vortex-device-cxx`](../../examples/include/vortex-device-cxx/)）：八个探针 **host 与 device 均 exit 0**。再强一级的对象级证据（以 `vecadd.hip` 为例）：host 侧产出 x86-64 对象，符号里有 `__device_stub__vecadd_1d`；device 侧产出 **RISC-V 对象**，符号为 `_Z9vecadd_1dPKfS0_Pfi` 与 `_Z9coords_2dPiii`。Driver 未接通时用 `python3 run_suite.py --mode compile --allow-missing-driver` 会输出 SKIP 而不是 FAIL。
+
+## 四、正负例成对验证纪律
 
 每组算子必须同时定义**正例（必过）**和**破坏性负例（必败）**，用 [`examples/l09/run_suite.py`](../../examples/l09/run_suite.py) 统一驱动：
 

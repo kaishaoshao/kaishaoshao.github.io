@@ -1,8 +1,11 @@
 // L09.1 Probe 7 (Stage 7): Two-kernel async stream/event pipeline (producer -> event -> consumer).
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -11,6 +14,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void produce_scale(const int* in, int* mid, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -24,6 +28,7 @@ __global__ void consume_bias(const int* mid, int* out, int n) {
     out[i] = mid[i] + 7;
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 int main() {
   constexpr int n = 37;
   constexpr int block = 8;
@@ -76,3 +81,4 @@ int main() {
   std::puts("PASS: async_pipeline");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

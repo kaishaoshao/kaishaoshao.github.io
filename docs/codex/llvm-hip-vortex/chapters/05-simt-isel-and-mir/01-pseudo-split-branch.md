@@ -156,6 +156,9 @@ llc -mtriple=riscv64 -mcpu=vortex -run-pass=riscv-expand-pseudo \
   -verify-machineinstrs examples/l05/split-bundle.mir -o -
 ```
 
+> **判据不是“llc 退出 0”。** 在融合 Pass（`RISCVVortexFuseSplitBranchPass`）未实现时，`split-bundle.mir` 里不会出现 `PSEUDO_VX_SPLIT_BEQ`，`-run-pass=riscv-expand-pseudo` 也就无事可做。真正的通过条件是：MIR 里 `VX_SPLIT` 与 `BEQ/BNE` **物理紧邻**、`$tok != $cond`，且展开后没有指令插进这两条之间。
+
+
 ## 常见反例
 
 | 反例 | 为什么致命 |

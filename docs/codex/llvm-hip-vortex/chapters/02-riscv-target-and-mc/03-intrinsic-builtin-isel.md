@@ -138,6 +138,8 @@ cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang ll
 - `vx_vote_all` 的完整四层代码模板与 `lit` 测试。
 - 全书统一的 ISA 覆盖矩阵（精确区分支持/部分/未做/不支持）。
 
+下一章 [L03.1 独立 ELF 执行、check_store42.S 解剖与故障定位](../03-kernel-abi-and-image/01-standalone-elf.md)把这一节产出的 `store42.o` 变成能独立启动的 ELF。
+
 ---
 
 [上一节 · L02.2](02-mc-custom-isa.md) · [本章目录](README.md) · [下一节 · L03.1](../03-kernel-abi-and-image/01-standalone-elf.md)

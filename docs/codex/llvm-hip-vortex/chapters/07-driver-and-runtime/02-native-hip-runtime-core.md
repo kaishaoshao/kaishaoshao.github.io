@@ -224,6 +224,36 @@ int hipLaunchKernel_spt(const void*, dim3, dim3, void**, size_t, void*) {
 4. **复用 staging 连续提交**：同一 host 缓冲改值后连续提交两个 kernel 到不同输出地址，结果互不覆盖；
 5. **设备属性查询**：`hipGetDevice(&dev)` 与 `hipGetDeviceProperties(&prop, dev)` 返回的 `warpSize=4`、`maxThreadsPerBlock=16` 来自 `vortex2.h` 真实查询（`vx_device_query(dev, VX_CAPS_NUM_THREADS / VX_CAPS_NUM_WARPS, ...)`），绝非硬编码 32/256；模块直接走 `vx_module_load_bytes` 内存加载，启动走 `vx_launch_info_t` 原生 `args_host` + `lmem_size` 字段。
 
+## 五、构建与运行：默认编出来的是空桩
+
+`examples/l07/CMakeLists.txt` 用宏把“真 SDK”和“空桩”分开，**默认走空桩**：
+
+| 配置 | 宏 | 实际行为 |
+|---|---|---|
+| 默认（`USE_VORTEX_SDK=OFF`） | 不定义 `HAVE_VORTEX2_H` | 所有 `vx_*` 调用走 `#else` 空桩分支，不连 SimX |
+| `-DUSE_VORTEX_SDK=ON` | `HAVE_VORTEX2_H=1` | 链接 `build64/sw/runtime/libvortex.so`，真正驱动 SimX |
+
+照默认配置 build，单元测试可能全绿，但一次设备调用都没发生。正确做法：
+
+```bash
+# 在本书根目录执行
+cmake -S examples/l07 -B /tmp/hipv-build -DUSE_VORTEX_SDK=ON
+cmake --build /tmp/hipv-build -j4
+ldd /tmp/hipv-build/libhipvortex.so | grep vortex      # 必须解析到 libvortex.so
+/tmp/hipv-build/test_runtime_unit                     # 该工程没有注册 ctest，直接跑二进制
+```
+
+三条判据，缺一即说明你编的是空桩：`ldd` 能看到 `libvortex.so`；目标文件里存在未定义的 `vx_*` 符号；单元测试里设备打开返回 `VX_SUCCESS`。
+
+**两种配置下的实测结果（本机 2026-12-05）：**
+
+| 配置 | `test_runtime_unit` | 说明 |
+|---|---|---|
+| 默认（空桩） | **PASS：5 项不变式全绿** | 所有 `vx_*` 是空操作，验证的是 HIP 层逻辑（参数序列化、越界拒绝、`spt` 拒绝），**不涉及设备** |
+| `-DUSE_VORTEX_SDK=ON` | **失败于第 106 行 `hipLaunchKernel`** | 夹具用 4 字节合成 fatbin，真实 `vx_module_load_bytes` 无法加载；要过这一项必须换成第 3 章产出的真实 `kernel.vxbin` |
+
+这条差异正是本章要防的“假绿”：空桩配置下测试全过，只能证明 HIP 层写对了，不能证明连上了 SimX。
+
 ## 常见反例
 
 | 反例 | 为什么危险 |
@@ -238,7 +268,7 @@ int hipLaunchKernel_spt(const void*, dim3, dim3, void**, size_t, void*) {
 - 配套完整可编译、可运行单元测试的工程代码已落地本仓库：
   - 共享 `VXFATBIN` + `VXKARGS` 容器格式：[`examples/include/vortex_fatbin_format.h`](../../examples/include/vortex_fatbin_format.h)
   - 完整 25 接口 `libhipvortex` 实现：[`examples/l07/hip_vortex.cpp`](../../examples/l07/hip_vortex.cpp) 与 [`examples/l07/CMakeLists.txt`](../../examples/l07/CMakeLists.txt)
-  - 独立宿主单元测试（实测覆盖内存往返、偏移、越界/溢出拒绝、`VXFATBIN`/`VXKARGS` 解析、`static_lmem_bytes` 超限拒绝、Stream/Event 与 `hipLaunchKernel_spt` 拒绝）：[`examples/l07/test_runtime_unit.cpp`](../../examples/l07/test_runtime_unit.cpp)
+  - 独立宿主单元测试（**空桩配置下实测**覆盖内存往返、偏移、越界/溢出拒绝、`VXFATBIN`/`VXKARGS` 解析、`static_lmem_bytes` 超限拒绝、Stream/Event 与 `hipLaunchKernel_spt` 拒绝；真实 SDK 路径的启动用例需换真实 `kernel.vxbin`，尚未验收）：[`examples/l07/test_runtime_unit.cpp`](../../examples/l07/test_runtime_unit.cpp)
 
 ---
 

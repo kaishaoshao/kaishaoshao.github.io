@@ -20,7 +20,7 @@
 
 | 进入本章时 | 离开本章时 |
 |---|---|
-| 第 1 章剖析的 `CGCUDANV` 7 个隐藏符号 ABI | 完整 Clang 23 Driver 改动与 `-###` 全绿的 `hip-vortex-offload.hip` 测试 |
+| 第 1 章的 `CGCUDANV` 7 个隐藏符号 ABI、第 3 章的 `KernelArgDesc` 参数描述符、第 6 章的 `static_lmem_bytes` 语义 | 完整 Clang 23 Driver 改动与 `-###` 全绿的 `hip-vortex-offload.hip` 测试 |
 | 第 3 章的 `RISCVVortexKEntryPass` 与 `KernelArgDesc` | `libhipvortex` 核心 C++ 代码（内存映射、fatbin 注册、参数序列化、队列/事件保活） |
 | — | `vecadd.hip` 空目录独立运行验收规范 |
 
@@ -32,7 +32,7 @@
 
 ## 开始前
 
-> **当前真实状态**：`clang++ -mcpu=vortex vecadd.hip` 与 `--offload-arch=vortex` **目前均失败**（报 `invalid target ID 'vortex'`），`libhipvortex` 项目尚未创建。本章提供基于 Clang 23.1.4 与 `vortex2.h` 的完整拟实现代码，动手时建议**先实现并单测 `L07.2` 的 `libhipvortex`（用第 3 章已知的 `kernel.vxbin` 验收）**，再接通 `L07.1` 的 Driver 自动编排。
+> **当前真实状态**：两条命令**均失败**——`-mcpu=vortex` 报 `invalid target ID 'vortex'`，`--offload-arch=vortex` 报 `unsupported HIP gpu architecture: vortex`；`libhipvortex` 项目尚未创建。本章提供基于 Clang 23.1.4 与 `vortex2.h` 的完整拟实现代码，动手时建议**先实现并单测 `L07.2` 的 `libhipvortex`（用第 3 章已知的 `kernel.vxbin` 验收）**，再接通 `L07.1` 的 Driver 自动编排。
 
 ## 完成这一章
 

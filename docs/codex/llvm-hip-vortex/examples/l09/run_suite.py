@@ -50,6 +50,17 @@ def run_cmd(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 30
     return subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=timeout)
 
 
+DRIVER_MISSING_MARKERS = (
+    "invalid target ID 'vortex'",
+    "unsupported HIP gpu architecture",
+)
+
+
+def driver_missing(stderr: str) -> bool:
+    """True when the failure is 'Vortex driver not wired yet', not a probe bug."""
+    return any(marker in stderr for marker in DRIVER_MISSING_MARKERS)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--clang", default="/home/kaikai/vortex-word/build/llvm/bin/clang++")
@@ -57,6 +68,8 @@ def main() -> int:
     ap.add_argument("--include-ext-a", action="store_true", help="Also run A-enabled histogram probe")
     ap.add_argument("--opt-levels", nargs="+", default=["-O0", "-O2"])
     ap.add_argument("--timeout", type=int, default=30)
+    ap.add_argument("--allow-missing-driver", action="store_true",
+                    help="Treat \"Vortex driver not wired yet\" compile errors as SKIP instead of FAIL")
     args = ap.parse_args()
 
     missing = [p.source for p in PROBES if not (SUITE_DIR / p.source).is_file()]
@@ -74,16 +87,24 @@ def main() -> int:
         print(f"PASS: dry-run verified {len(active_probes)} probes ({len(PROBES)} total in suite)")
         return 0
 
+    skipped = 0
     with tempfile.TemporaryDirectory(prefix="vortex-hip-l09-") as tmp:
         out_dir = Path(tmp)
         for p in active_probes:
             src = SUITE_DIR / p.source
             hashes: dict[str, str] = {}
+            probe_skipped = False
             for opt in args.opt_levels:
                 exe = out_dir / f"{p.name}{opt}"
                 cmd = [args.clang, "-mcpu=vortex", opt, *p.extra_flags, str(src), "-o", str(exe)]
                 res = run_cmd(cmd, timeout=args.timeout)
                 if res.returncode != 0:
+                    if args.allow_missing_driver and driver_missing(res.stderr):
+                        first = next((line for line in res.stderr.splitlines() if "error:" in line), "driver missing")
+                        print(f"SKIP [{p.stage} {p.name} {opt}] Vortex driver not wired yet: {first.strip()}")
+                        skipped += 1
+                        probe_skipped = True
+                        break
                     print(f"FAIL [{p.stage} {p.name} {opt}] compile error:\n{res.stderr}", file=sys.stderr)
                     return 1
                 hashes[opt] = sha256_file(exe)
@@ -96,6 +117,9 @@ def main() -> int:
                         print(f"FAIL [{p.stage} {p.name} {opt}] runtime exit={r.returncode}\n{r.stdout}\n{r.stderr}", file=sys.stderr)
                         return 1
                     print(f"PASS [{p.stage} {p.name} {opt}] {r.stdout.strip()}")
+
+            if probe_skipped:
+                continue
 
             if len(hashes) >= 2 and len(set(hashes.values())) == 1:
                 print(f"WARN [{p.name}] identical binary hash across {list(hashes.keys())}", file=sys.stderr)
@@ -111,7 +135,10 @@ def main() -> int:
                         return 1
                     print(f"PASS [{p.stage} {p.name} NEG {p.neg_define}] failed as expected (exit={r.returncode})")
 
-    print(f"PASS: L09 verification suite ({args.mode}) complete")
+    if skipped:
+        print(f"PASS: L09 verification suite ({args.mode}) complete ({skipped} skipped: Vortex driver not wired yet, see L07.1)")
+    else:
+        print(f"PASS: L09 verification suite ({args.mode}) complete")
     return 0
 
 

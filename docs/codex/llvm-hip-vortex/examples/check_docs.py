@@ -143,11 +143,42 @@ def check_labels_and_prose(lessons):
                     f"retired document mentioned in {path.relative_to(ROOT)}")
 
         if path.resolve() in where:
-            sections = re.findall(r"^#{2,3}\s+(这一节的产出|验收判据|反例清单)\s*$", prose, re.M)
-            require(len(sections) == len(set(sections)),
-                    f"duplicate lesson headings {sections} in {path.relative_to(ROOT)}")
+            headings = [h.strip() for h in re.findall(r"^##\s+(.+?)\s*$", prose, re.M)]
+            duplicates = sorted({h for h in headings if headings.count(h) > 1})
+            require(not duplicates,
+                    f"duplicate H2 headings {duplicates} in {path.relative_to(ROOT)}")
+            require(headings, f"lesson has no H2 sections: {path.relative_to(ROOT)}")
             require("反例" in prose,
                     f"lesson missing 反例 discussion: {path.relative_to(ROOT)}")
+
+
+def check_orphan_examples():
+    """Every file under examples/ must be mentioned in docs or by a sibling file."""
+    docs = [*ROOT.glob("*.md"), *CHAPTERS.rglob("*.md")]
+    blob = "\n".join(path.read_text(encoding="utf-8") for path in docs)
+    for path in sorted((ROOT / "examples").rglob("*")):
+        if not path.is_file() or path.name == "README.md":
+            continue
+        if "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        if rel in blob or path.name in blob:
+            continue
+        siblings = "\n".join(
+            other.read_text(encoding="utf-8", errors="replace")
+            for other in path.parent.glob("*") if other.is_file() and other != path)
+        require(path.name in siblings, f"orphan example file: {rel}")
+
+
+def check_handoffs(chapters, lessons):
+    """Each chapter except the last must hand off to the next chapter's first lesson."""
+    for position, index in enumerate(chapters[:-1]):
+        pages = [page for page, owner in lessons if owner == index]
+        require(pages, f"chapter has no lessons: {index}")
+        last = pages[-1]
+        next_dir = chapters[position + 1].parent.name
+        require(f"](../{next_dir}/" in last.read_text(encoding="utf-8"),
+                f"missing handoff to {next_dir} at end of {last.name}")
 
 
 def main():
@@ -155,8 +186,16 @@ def main():
     link_count = 0
     for path in documents:
         text = path.read_text(encoding="utf-8")
-        require(not re.search(r"^[ ]{0,3}```", FENCED_CODE.sub("", text), re.M),
+        prose = FENCED_CODE.sub("", text)
+        require(not re.search(r"^[ ]{0,3}```", prose, re.M),
                 f"unbalanced fences: {path}")
+        prose_lines = prose.split("\n")
+        for index, line in enumerate(prose_lines):
+            if line.strip() != "---" or index == 0:
+                continue
+            previous = prose_lines[index - 1]
+            require(not previous.strip() or previous.lstrip().startswith(("#", "|", ">", "-", "*")),
+                    f"'---' needs a blank line before it: {path.relative_to(ROOT)}")
         for target in re.findall(r"\]\(([^)]+)\)", FENCED_CODE.sub("", text)):
             if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
                 continue
@@ -171,6 +210,8 @@ def main():
             link_count += 1
 
     chapters, lessons = check_book()
+    check_orphan_examples()
+    check_handoffs(chapters, lessons)
     check_labels_and_prose(lessons)
 
     cover = (ROOT / "tutorial.md").read_text(encoding="utf-8")
@@ -189,14 +230,16 @@ def main():
     require("-march=rv64imafd" not in l01_text, "standard baseline must not silently enable A")
 
     l01_fixtures = {path.name for path in (ROOT / "examples/l01").glob("*.hip")}
-    require(l01_fixtures == {"attributes.hip", "illegal-host-call.hip", "illegal-device-call.hip",
-                             "launch-ast.hip"}, "unexpected L01 fixture set")
+    require(l01_fixtures == {"attributes.hip", "device_syntax_probe.hip", "illegal-host-call.hip",
+                             "illegal-device-call.hip", "launch-ast.hip"}, "unexpected L01 fixture set")
     l03_fixtures = {path.name for path in (ROOT / "examples/l03").iterdir() if path.is_file()}
     require(l03_fixtures == {"store42.hip", "check_store42.S", "kernel_wrapper.cpp",
                              "host_store42.cpp", "build-00.sh", "run-sim.sh"},
             "unexpected L03 fixture set")
     expected_companion = [
         "examples/include/hip/hip_runtime.h",
+        "examples/include/vortex-device-cxx/cstddef",
+        "examples/include/vortex-device-cxx/cstdint",
         "examples/include/vortex_hip_device_runtime.h",
         "examples/include/vortex_fatbin_format.h",
         "examples/l02/xvortex-mc.s",
@@ -230,6 +273,7 @@ def main():
     print(f"PASS: {len(documents)} documents, {link_count} local links/anchors")
     print(f"PASS: {len(chapters)} chapters, {len(lessons)} lessons, chapter == directory == stage")
     print("PASS: inline/bare Lxx.y labels, retired doc guard, unique headings, and 反例 coverage")
+    print("PASS: no orphan example files; every chapter hands off to the next")
     print("PASS: L01-L09 companion fixtures, D/ABI observation options, Python syntax")
     print("Scope: static document/input checks; no compiler build or GPU execution.")
 

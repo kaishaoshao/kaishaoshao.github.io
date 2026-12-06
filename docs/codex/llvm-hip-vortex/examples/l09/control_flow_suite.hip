@@ -2,10 +2,13 @@
 // Exercises: single-arm if, if/else, multiple early returns, nested shared IPDOM LIFO join,
 // FP select (Zicond bitcast), and -O0 non-inlined __device__ helper divergence.
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -14,6 +17,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __device__ __attribute__((noinline)) float branchy_helper(float x, int idx) {
   if (idx & 1)
@@ -40,6 +44,7 @@ __global__ void control_flow_probe(const float* in, float* out, int n) {
   out[i] = v;
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 static float ref_eval(float v, int i) {
   if (v < 0.0f) {
     if ((i % 3) == 0) {
@@ -92,3 +97,4 @@ int main() {
   std::puts("PASS: control_flow_suite");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

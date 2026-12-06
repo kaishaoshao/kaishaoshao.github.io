@@ -2,12 +2,15 @@
 // Uses +1 column padding on shared tiles to avoid LMEM bank conflicts (L08.3).
 // Compile with -DNO_SECOND_BARRIER for the mandatory negative test.
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
 #define T 4
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -16,6 +19,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void tiled_sgemm(const float* A, const float* B, float* C, int M,
                             int N, int K) {
@@ -44,6 +48,7 @@ __global__ void tiled_sgemm(const float* A, const float* B, float* C, int M,
     C[row * N + col] = acc;
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 static bool test_case(int M, int N, int K) {
   std::vector<float> A(M * K), B(K * N), C(M * N, -1.0f);
   for (int i = 0; i < M * K; ++i)
@@ -93,3 +98,4 @@ int main() {
   std::puts("PASS: tiled_sgemm");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

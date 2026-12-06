@@ -1,10 +1,13 @@
 // L09.1 Probe 5b (Stage 6a): Block-level Hillis-Steele inclusive scan (BLOCK=16 = 4 warps).
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
 #define BLOCK 16
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -13,6 +16,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void block_inclusive_scan(const int* in, int* out, int* block_sums,
                                      int n) {
@@ -41,6 +45,7 @@ __global__ void add_block_offsets(int* out, const int* block_offsets, int n) {
     out[i] += block_offsets[blockIdx.x - 1];
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 int main() {
   for (int n : {16, 37, 256}) {
     std::vector<int> in(n), out(n, 0);
@@ -81,3 +86,4 @@ int main() {
   std::puts("PASS: scan");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

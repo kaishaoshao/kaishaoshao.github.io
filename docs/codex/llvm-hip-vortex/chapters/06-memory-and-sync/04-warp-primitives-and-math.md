@@ -206,6 +206,8 @@ define i64 @test_ballot_and_shfl(i64 %pred, i64 %val) "vortex-hip-kernel" {
 - `VX_VOTE_*` 与 `VX_SHFL_*` 的完整四层打通方案、`rs2` 打包公式与 4-lane Warp 规约代码。
 - 裸机设备数学库三层策略（原生 FD / `libm`+`compiler-rt` / 可选 TFU）及 `-fno-math-errno`、`-disable-loop-idiom-all`、预编译 `libm` 分歧风险治理。
 
+下一章 [L07.1 Clang 23 Driver 路由：OffloadArch::VORTEX 与 VortexHIPToolChain](../07-driver-and-runtime/01-clang-driver-and-offload.md)把这些能力接到一条命令的编译与运行链上。
+
 ---
 
 [上一节 · L06.3](03-atomics-and-globals.md) · [本章目录](README.md) · [下一节 · L07.1](../07-driver-and-runtime/01-clang-driver-and-offload.md)

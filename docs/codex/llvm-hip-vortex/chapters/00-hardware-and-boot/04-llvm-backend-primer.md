@@ -131,6 +131,8 @@ cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang ll
 - 熟悉 LLVM 23 六阶段编译流水线、5 类 `.td` 文件与 4 步 Pass 注册套路。
 - 能熟练使用 `-###`、`opt`、`llc -print-after=...`、`-debug-only=isel`、`llvm-mc` 与 `llvm-lit / FileCheck` 做分层定位。
 
+下一章 [L01.1 双端编译模型、宏属性 AST 与 Sema 双向诊断](../01-hip-frontend/01-dual-frontend-and-sema.md)把这些流水线知识用到真实的 `.hip` 双端编译上。
+
 ---
 
 [上一节 · L00.3](03-boot-chain-and-vxbin.md) · [本章目录](README.md) · [下一节 · L01.1](../01-hip-frontend/01-dual-frontend-and-sema.md)

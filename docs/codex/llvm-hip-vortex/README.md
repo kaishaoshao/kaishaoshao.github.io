@@ -2,9 +2,9 @@
 
 更新日期为 2026-11-26（Asia/Shanghai）。
 
-目标是在 **LLVM 23 的 `RISCV` 后端内**（`riscv64-unknown-elf` + `-mcpu=vortex` + `+xvortex`）构建一套能承载真实算子的原生 HIP 编译与运行时栈。全书按编译器子系统组织为 **四篇、10 章、32 节**，并配套覆盖全阶段的 [`examples/`](examples/) 代码库（双端 HIP 头文件、各章 `lit` `.ll`/`.mir`/`.s` 模板、`libhipvortex` CMake 骨架、LLVM/SimX 联动排错脚本与 7 组算子压测套）。[全书目录](tutorial.md#全书目录)
+目标是在 **LLVM 23 的 `RISCV` 后端内**（`riscv64-unknown-elf` + `-mcpu=vortex` + `+xvortex`）构建一套能承载真实算子的原生 HIP 编译与运行时栈。全书按编译器子系统组织为 **四篇、10 章、32 节**，并配套覆盖全阶段的 [`examples/`](examples/) 代码库（双端 HIP 头文件、各章 `lit` `.ll`/`.mir`/`.s` 模板、`libhipvortex` CMake 骨架、LLVM/SimX 联动排错脚本与 七组算子压测套）。[全书目录](tutorial.md#全书目录)
 
-> **当前真实状态**：公开命令 `clang++ -mcpu=vortex vecadd.hip -o vecadd` 与 `clang++ --offload-arch=vortex vecadd.hip -o vecadd` **目前均执行失败**（报 `invalid target ID 'vortex'`，device job 被路由成 `amdgcn-amd-amdhsa`）。L00～L03 的观察、MC 与单线程 `store42` 执行已有真实实验记录；L02 补齐项与 L04～L09 均为基于本机 LLVM 23.1.4 与 Vortex 源码核对的**拟实现设计代码与配套工程骨架**，尚未合入 `dev/vortex`。
+> **当前真实状态**：两条公开命令**均执行失败**——`clang++ -mcpu=vortex` 报 `invalid target ID 'vortex'`（device job 被路由成 `amdgcn-amd-amdhsa`），`clang++ --offload-arch=vortex` 报 `unsupported HIP gpu architecture: vortex`。已有真实实验记录的是：L00～L01 的观察、L02 的 CPU/MC（`2cbb216a2`、`0d3d3fcd2`、`d558c7fd0`）、以及 L03.1 的单线程 `store42` 执行；L02 的 ISel 补齐项、L03.2～L03.3 与 L04～L09 均为基于本机 LLVM 23.1.4 与 Vortex 源码核对的**拟实现设计代码与配套工程骨架**，尚未合入 `dev/vortex`。
 
 ## 十章一览
 
@@ -35,6 +35,23 @@
 | 5 | 数据复用 | 未验证 | 第 9 章 `T=4` 分块 SGEMM 尚未执行 |
 | 6 | 竞争、Warp 与数学库 | 未验证 | 第 6/9 章 A-enabled 原子、scan、vote/shfl 与 libm 尚未执行 |
 | 7 | 系统集成与剖析交付 | **未实现** | `clang++ -mcpu=vortex` / `--offload-arch=vortex` 当前失败 |
+
+## 今日可跑 vs 需先实现（按章）
+
+“可跑”指用本机工具链今天就能完成；其余章节的夹具是**规格**，要按章实现后才能验收。
+
+| 章 | 今天可跑 | 需先实现 | 关键判据 |
+|---|---|---|---|
+| 0 | 全程只读源码 | — | 能画产物链、算指令编码 |
+| 1 | `examples/run_l01.py` 七项观察；设备侧语法探针（L01.3 §四） | — | 七项 PASS、`device.ll` 有缺口结论 |
+| 2 | `vx_tmc` 单条 MC | 其余 `VX_*` 定义与反汇编、ISel | 全指令夹具整段通过（当前停在第 13 行） |
+| 3 | L03.1 独立 ELF（42→0、43→1） | L03.2/L03.3 的 `RISCVVortexKEntryPass` | 符号表出现 `__vx_kentry_*`、SDK 读回 42 |
+| 4 | 读 IR 与硬件语义 | `RISCVVortexDivergencePass` | 未实现时 `llc` 会“假成功” |
+| 5 | 读 MIR 与伪指令设计 | 融合 Pass + `expandMI` | `VX_SPLIT` 与 `BEQ` 物理紧邻 |
+| 6 | 读 LMEM/屏障源码 | LMEM 降低 Pass、A-enabled 重建 | A 配置下 `readelf -A` 可见 |
+| 7 | runtime 骨架可编译链接 | Driver 4 处改动、`USE_VORTEX_SDK=ON` | `ldd` 解析到 `libvortex.so` |
+| 8 | 排错/Trace 脚本 | 依赖前面产物 | `-opt-bisect-limit` 能定位到 Pass |
+| 9 | `run_suite.py --dry-run`；八个探针 host/device 双编译 | 依赖 Driver | device 编译全绿；`--mode compile --allow-missing-driver` 输出 7 个 SKIP |
 
 ## 已核对的事实（保留原始日期与提交）
 

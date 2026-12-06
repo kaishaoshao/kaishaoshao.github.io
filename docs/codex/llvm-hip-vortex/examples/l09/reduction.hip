@@ -1,11 +1,14 @@
 // L09.1 Probe 3 (Stage 4): Cross-warp shared-memory tree reduction (BLOCK=16 = 4 warps).
 // Compile with -DNO_BARRIER to construct the mandatory negative test.
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
 #define BLOCK 16
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -14,6 +17,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void reduce_sum(const int* in, int* block_out, int n) {
   __shared__ int buf[BLOCK];
@@ -34,6 +38,7 @@ __global__ void reduce_sum(const int* in, int* block_out, int n) {
     block_out[blockIdx.x] = buf[0];
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 int main() {
   for (int n : {16, 17, 31, 250, 256, 1000, 1024}) {
     std::vector<int> in(n);
@@ -68,3 +73,4 @@ int main() {
   std::puts("PASS: reduction");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

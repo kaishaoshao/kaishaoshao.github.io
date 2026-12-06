@@ -4,7 +4,7 @@
 
 ## 一、`check_store42.S` 逐行解剖
 
-完整夹具见 [`examples/l03/check_store42.S`](../../examples/l03/check_store42.S)：
+完整夹具见 [`examples/l03/check_store42.S`](../../examples/l03/check_store42.S)；下方是**加了逐行批注的版本**，需要复制粘贴时请用夹具文件本身：
 
 ```asm
 #include "VX_types.h"

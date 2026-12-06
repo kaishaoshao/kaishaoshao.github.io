@@ -15,5 +15,6 @@
 - 日期用 Asia/Shanghai；历史环境验证保留原日期，不能改写成当天重新验证。
 - 用户希望学习实现，文档更新不自动授权实现编译器/runtime。示意命令与拟新增接口要标明尚未实现，计划不能写成测试通过。
 - 明示参考 `common.mk` 的 `rv64imafd` 含 A、而默认 `VX_config.toml` 关闭 A/C；不要把“demo 跑通”写成“A 已验证”。
+- 探针与夹具必须 host/device 双侧可编：宿主头、`HIP_CHECK`、`main` 用 `#ifndef __HIP_DEVICE_COMPILE__` 隔开，device 侧配 `examples/include/vortex-device-cxx`；`examples/l09/run_suite.py --allow-missing-driver` 在 Driver 未接通时输出 SKIP 而非 FAIL。
 - `examples/l01` 的夹具与 `run_l01.py` 仅验证前端观察；`examples/l03` 的夹具用于第 3 章的独立 ELF 与 SDK 启动复现；`check_docs.py` 仅做静态文档与语法检查，不执行编译器构建或 GPU。
 - 单一事实源：环境与版本归 `build.md`，能力阶梯归第 0 章，ISA 覆盖归第 2 章（`L02.3`），证据归 `README.md` 的“已核对的事实”，源码级实现设计与教学归 `chapters/`。

@@ -67,7 +67,7 @@ Vortex 官方仓库（`/home/kaikai/vortex-word/vortex`）已有参考 HIP 示�
 
 ### 全书源码改动总览（按子系统映射）
 
-为了避免“边改边迷路”，下面把整本教程（第 1～9 章）会触及的所有源码位置集中在一张总图里：
+为了避免“边改边迷路”，下面把整本教程（第 1～9 章）会触及的所有源码位置集中在一张总图里（本表只做导航，**文件清单以各章正文为准**）：
 
 | 章节 | 修改 / 新增的核心文件 | 解决的问题 |
 |---|---|---|
@@ -79,7 +79,7 @@ Vortex 官方仓库（`/home/kaikai/vortex-word/vortex`）已有参考 HIP 示�
 | Ch06 | `RISCVVortexLowerSharedMemPass.cpp`、`RISCVInstrInfoXVortex.td`、`IntrinsicsRISCVXVortex.td` | `addrspace(3)` LMEM、`vx_bar`、A 扩展原子、Warp `vote`/`shfl` 与裸机 `libm` |
 | Ch07 | `clang/lib/Driver/Driver.cpp`、`ToolChains/HIPUtility.cpp`、`examples/l07/` (`libhipvortex`) | `--offload-arch=vortex` / `-mcpu=vortex` 单命令编译与原生运行时 |
 | Ch08 | `examples/l08/debug_pipeline.sh`、`trace_correlate.py` | LLVM IR/MIR 截断排错、SimX trace 反汇编联动、MPM 性能剖析与优化 |
-| Ch09 | `examples/l09/*.hip`、`run_suite.py` | 全阶梯 6 组算子探针回归、CI 门禁与真实 HIP 应用移植 |
+| Ch09 | `examples/l09/*.hip`、`run_suite.py` | 全阶梯七组（8 个探针源）算子回归、CI 门禁与真实 HIP 应用移植 |
 
 ## 四、“支持一条指令”的四层判据与统一矩阵口径
 

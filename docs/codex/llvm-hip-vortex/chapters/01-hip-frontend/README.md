@@ -18,7 +18,7 @@
 
 | 进入本章时 | 离开本章时 |
 |---|---|
-| 一个可运行的 `clang++`（推荐 LLVM 23.1.4） | 跑通 `examples/run_l01.py` 七项前端观察 |
+| 第 0 章的 HIP/Vortex 背景与八级阶梯，以及一个可运行的 `clang++`（推荐 LLVM 23.1.4） | 跑通 `examples/run_l01.py` 七项前端观察 |
 | 第 0 章建立的分层取证思维 | 读懂 `CGCUDANV.cpp` 自动生成的全套 host 注册与 launch IR 契约 |
 | — | 拿到 `device.ll` 并明确第 2 章要补的 `vortex-hip-kernel` 契约 |
 
@@ -28,7 +28,7 @@
 - [L01.2 Host 侧 CGCUDANV 解剖：Fatbin 结构体与 <<<>>> 启动 Stub](02-host-fatbin-and-stub.md)
 - [L01.3 Device 侧 IR、双端头文件与信息缺口](03-device-ir-and-headers.md)
 
-## 准备实验
+## 开始前
 
 ```bash
 export VORTEX_WORD_ROOT=/home/kaikai/vortex-word
@@ -41,7 +41,7 @@ export HIP_TUTORIAL_CLANG="$VORTEX_WORD_ROOT/build/llvm/bin/clang++"
 
 ## 完成这一章
 
-- **通过条件** 跑通 `run_l01.py` 全部 7 项检查；能逐字段写出 Clang `CGCUDANV.cpp` 产出的 `FatbinWrapper` 与 `hipLaunchKernel` 签名；能解释为什么 `-fcuda-include-gpubinary` 可以直接把 `.vxbin` 嵌进 host `.o` 而无需手写链接器黑魔法；能指出设备 IR 缺少的是逻辑 kernel 标记而非 GPU 指令。
+- **通过条件** **设备侧语法可编**：`examples/l01/device_syntax_probe.hip` 在 §四 的 freestanding 配方下 `-O0/-O2` 均编译通过（`-isystem examples/include/vortex-device-cxx`）；跑通 `run_l01.py` 全部 7 项检查；能逐字段写出 Clang `CGCUDANV.cpp` 产出的 `FatbinWrapper` 与 `hipLaunchKernel` 签名；能解释为什么 `-fcuda-include-gpubinary` 可以直接把 `.vxbin` 嵌进 host `.o` 而无需手写链接器黑魔法；能指出设备 IR 缺少的是逻辑 kernel 标记而非 GPU 指令。
 - **交付产物** `attributes.ast.txt`、双向非法调用诊断、host/device 两份 `.ll` 摘录。
 
 ---

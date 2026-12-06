@@ -99,6 +99,8 @@ export L03_RUN L03_OPT
 
 - `kernel.vxbin` 打包报告、`O0/O2` 双级别 42/43 实测日志与 SHA-256 对照。
 
+下一章 [L04.1 CTA 坐标 CSR Intrinsic 与 LLVM 23 ValueUniformity 分析](../04-simt-ir-and-cfg/01-cta-and-uniformity.md)从单线程镜像走到多线程语义。
+
 ---
 
 [上一节 · L03.2](02-kentry-wrapper-and-abi.md) · [本章目录](README.md) · [下一节 · L04.1](../04-simt-ir-and-cfg/01-cta-and-uniformity.md)

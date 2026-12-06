@@ -203,6 +203,10 @@ public:
    - 若 `total_lmem > prop.sharedMemPerBlock` 立刻返回 `hipErrorInvalidValue`；
    - 否则把 `total_lmem` 传入 Vortex CTA 派发配置（确保硬件 `CtaDispatcher` 为每个并发 CTA 分配互不重叠的 `total_lmem` 槽位，避免多 CTA 同核并发时动态 `__shared__` 互相踩踏）。
 
+配套 IR 模板 [`examples/l06/shared-lmem.ll`](../../examples/l06/shared-lmem.ll) 的 RUN 行用 `-stop-after=riscv-vortex-lower-shared` 同时检查两件事：出现 `call i64 @llvm.riscv.vortex.cta.lmem.addr()`，且 `CHECK-NOT: addrspace(3)` 成立。
+
+> **判据不是“llc 退出 0”。** 该 Pass 未实现时，`-stop-after=riscv-vortex-lower-shared` 会报 `pass is not registered`；不带该参数时 `llc` 退出 0，但 `addrspace(3)` 仍在输出里 —— 两种情况都不算通过。
+
 ## 常见反例
 
 | 反例 | 为什么致命 |

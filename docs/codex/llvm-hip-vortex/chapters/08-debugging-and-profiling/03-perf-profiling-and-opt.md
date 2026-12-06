@@ -95,6 +95,8 @@ __shared__ float As[T][T + 1], Bs[T][T + 1];
 - 掌握 `VORTEX_PROFILING` MPM 报告采集与瓶颈归因方法。
 - 建立面向 LLVM `RISCV` + Vortex 的 5 项系统化优化清单与 Before/After 量化记录规范。
 
+下一章 [L09.1 全阶梯算子压测套件：七组编译器 Bug 探针源码与正负例验收](../09-verification-and-porting/01-operator-verification-suite.md)用真实算子把前面所有子系统一次压爆。
+
 ---
 
 [上一节 · L08.2](02-simx-trace-and-disasm.md) · [本章目录](README.md) · [下一节 · L09.1](../09-verification-and-porting/01-operator-verification-suite.md)

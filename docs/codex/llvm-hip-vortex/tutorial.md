@@ -1,6 +1,6 @@
 # 《LLVM 后端实战：在 RISC-V Target 上为 Vortex GPGPU 构建原生 HIP 栈》
 
-基于 **LLVM 23.1.4 的 `RISCV` 后端**（`riscv64-unknown-elf` + `-mcpu=vortex` + `+xvortex`），为 Vortex GPGPU 构建原生 HIP 编译器与运行时栈。全书按编译器子系统组织为 **四篇、10 章、32 节**，并配套覆盖全阶段的 [`examples/`](examples/) 代码库（头文件、`lit` 测试模板、`libhipvortex` 骨架、排错/Trace 脚本与 7 组算子压测套），每章直接对齐本机 LLVM 23.1.4 与 Vortex 硬件源码。
+基于 **LLVM 23.1.4 的 `RISCV` 后端**（`riscv64-unknown-elf` + `-mcpu=vortex` + `+xvortex`），为 Vortex GPGPU 构建原生 HIP 编译器与运行时栈。全书按编译器子系统组织为 **四篇、10 章、32 节**，并配套覆盖全阶段的 [`examples/`](examples/) 代码库（头文件、`lit` 测试模板、`libhipvortex` 骨架、排错/Trace 脚本与 七组算子压测套），每章直接对齐本机 LLVM 23.1.4 与 Vortex 硬件源码。
 
 <a id="public-cli"></a>
 
@@ -20,7 +20,7 @@ clang++ --offload-arch=vortex vecadd.hip -o vecadd
 
 验收时只把单个 `./vecadd` 复制到空目录，清掉 `VORTEX_DRIVER` 与 `LD_LIBRARY_PATH` 执行，预期打印 `PASS` 退出 0。
 
-> **这两条命令目前均是失败的。** 2026-11-23 实测 `clang++ -### -mcpu=vortex` 报 `invalid target ID 'vortex'`，device job 被路由成 `amdgcn-amd-amdhsa`。把它接到 RV64 Vortex 正是 [第 7 章](chapters/07-driver-and-runtime/README.md) 的工作。
+> **这两条命令目前均是失败的。** 实测：`clang++ -### -mcpu=vortex` 报 `invalid target ID 'vortex'`（device job 被路由成 `amdgcn-amd-amdhsa`），`clang++ -### --offload-arch=vortex` 报 `unsupported HIP gpu architecture: vortex`。把它们接到 RV64 Vortex 正是 [第 7 章](chapters/07-driver-and-runtime/README.md) 的工作。
 
 [完整目标源码](chapters/07-driver-and-runtime/03-streams-events-and-lifetime.md#target-hip-program) · [最终验收](chapters/07-driver-and-runtime/03-streams-events-and-lifetime.md)
 

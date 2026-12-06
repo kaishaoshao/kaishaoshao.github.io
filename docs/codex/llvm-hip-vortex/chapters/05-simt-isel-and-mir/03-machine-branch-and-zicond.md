@@ -187,6 +187,8 @@ fmv.w.x   fa0, a1          # bitcast i32 -> float（零条件分支！）
 
 - `lowerSELECT` 浮点 bitcast+Zicond 方案与 `RISCVVortexVerifySIMTPass.cpp` 终检代码。
 
+下一章 [L06.1 VortexAddrSpaceMap（addrspace(3)）与 RISCVVortexLowerSharedMemPass](../06-memory-and-sync/01-shared-mem-and-addrspace.md)从寄存器与分支走到地址空间与共享内存。
+
 ---
 
 [上一节 · L05.2](02-token-ra-and-device-calls.md) · [本章目录](README.md) · [下一节 · L06.1](../06-memory-and-sync/01-shared-mem-and-addrspace.md)

@@ -2,10 +2,13 @@
 // Exercises L06.4: pred != 0 normalization (pred=2), 4-lane __shfl_down reduction,
 // hardware fsqrt.s (-fno-math-errno), and baremetal libm expf linking.
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -14,6 +17,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void warp_and_math_probe(const float* in, float* math_out,
                                     int* vote_out, int* shfl_out, int n) {
@@ -41,6 +45,7 @@ __global__ void warp_and_math_probe(const float* in, float* math_out,
   math_out[i] = vx_sqrtf(x + 1.0f) + vx_expf(-0.25f * x);
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 int main() {
   constexpr int n = 16; // 4 warps * 4 lanes
   constexpr int warps = n / 4;
@@ -90,3 +95,4 @@ int main() {
   std::puts("PASS: warp_and_math");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

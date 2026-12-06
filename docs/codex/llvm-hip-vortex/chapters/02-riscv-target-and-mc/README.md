@@ -19,7 +19,7 @@
 
 | 进入本章时 | 离开本章时 |
 |---|---|
-| 已增量构建的 LLVM 23.1.4（[build.md](../../build.md)） | `-mcpu=vortex` + `xvortex` + 收窄门控的 `vortex-hip-kernel` |
+| 第 1 章观察到的 `device.ll` 与属性缺口，以及已增量构建的 LLVM 23.1.4（[build.md](../../build.md)） | `-mcpu=vortex` + `xvortex` + 收窄门控的 `vortex-hip-kernel` |
 | 第 0 章核对的 CUSTOM0/1 编码表 | 全套 Vortex 核心自定义指令的 TableGen 定义与 MC 回归测试 |
 | — | `VX_VOTE_ALL` 四层端到端样例 + 完整 ISA 覆盖矩阵与拒绝策略 |
 | — | 第 3 章直接可用的 `store42.o`（ELF64, `lp64d`, `+xvortex`） |

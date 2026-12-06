@@ -145,6 +145,9 @@ cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 \
 
 ## 三、四类 MC `lit` 回归测试与首个设备对象 `store42.o`
 
+> **这份夹具是逐条解锁的。** 本地 `dev/vortex` 目前只合入 `VX_TMC`，所以把 `examples/l02/xvortex-mc.s` 直接交给今天的 `llvm-mc`，会在第 13 行的 `vx_split t0, a0` 处报错停下。这不是环境问题：补齐本节 4 个文件（`RISCVInstrInfoXVortex.td`、`RISCVInstrInfo.td` 的 include、`RISCVDisassembler.cpp` 的注册、两份 `lit` 夹具）并重建后，整段才会通过。
+
+
 正反例 `lit` 测试（`llvm/test/MC/RISCV/xvortex-valid.s` 与 `xvortex-invalid.s`）：
 
 ```asm

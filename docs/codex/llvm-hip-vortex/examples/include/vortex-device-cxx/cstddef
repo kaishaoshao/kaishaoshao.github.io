@@ -1,0 +1,7 @@
+// Minimal freestanding <cstddef> for the RV64 Vortex device target (see L01.4).
+// Purpose: let the device-side HIP headers build without a host libstdc++/sysroot.
+// Only the symbols those headers actually use are provided.
+#pragma once
+
+using size_t = __SIZE_TYPE__;
+using ptrdiff_t = __PTRDIFF_TYPE__;

@@ -290,6 +290,14 @@ addPass(createRISCVVortexDivergencePass(&getRISCVTargetMachine()));
 
 配套完整可运行 IR 模板见 [`examples/l04/divergence-diamond.ll`](../../examples/l04/divergence-diamond.ll)、[`examples/l04/divergence-nested-ipdom.ll`](../../examples/l04/divergence-nested-ipdom.ll) 与 [`examples/l04/divergence-loop-break.ll`](../../examples/l04/divergence-loop-break.ll)：
 
+> **先看今天会发生什么（重要）。** 在 `RISCVVortexDivergencePass` 尚未注册时，这套夹具会给出两个假信号：
+>
+> - 直接跑 `llc -mtriple=riscv64 -mcpu=vortex x.ll -o -`：**退出码 0**，但只会生成对未定义符号的普通 `call llvm.riscv.vortex.cta.tid.x`——没有 `vx_split`/`vx_join`，等于什么都没验证；
+> - 跑夹具里的 RUN 行 `-stop-after=riscv-vortex-divergence`：直接报 `LLVM ERROR: "riscv-vortex-divergence" pass is not registered.`
+>
+> 判据只有一个：**汇编里必须出现 `vx_split` 与 `vx_join`，否则说明你还停在实现之前**，而不是“测试通过”。
+
+
 ```bash
 cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target llc opt FileCheck
 /home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \

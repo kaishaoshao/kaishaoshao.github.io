@@ -1,9 +1,12 @@
 // L09.1 Probe 1 (Stage 2): 1D/2D coordinate enumeration + vecadd with tail sentinels.
 #include <hip/hip_runtime.h>
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#endif  // !__HIP_DEVICE_COMPILE__
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 #define HIP_CHECK(call)                                                        \
   do {                                                                         \
     hipError_t err = (call);                                                   \
@@ -12,6 +15,7 @@
       return 1;                                                                \
     }                                                                          \
   } while (false)
+#endif  // !__HIP_DEVICE_COMPILE__
 
 __global__ void vecadd_1d(const float* a, const float* b, float* c, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -26,6 +30,7 @@ __global__ void coords_2d(int* out, int width, int height) {
     out[y * width + x] = y * 1000 + x;
 }
 
+#ifndef __HIP_DEVICE_COMPILE__  // host-only section (stdlib / checks / main)
 int main() {
   constexpr int kPad = 16;
   constexpr float kSentinel = -1234.0f;
@@ -89,3 +94,4 @@ int main() {
   std::puts("PASS: vecadd + coords_2d");
   return 0;
 }
+#endif  // !__HIP_DEVICE_COMPILE__

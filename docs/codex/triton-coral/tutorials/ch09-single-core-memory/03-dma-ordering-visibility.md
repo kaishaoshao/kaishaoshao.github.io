@@ -94,4 +94,27 @@ PicoRV32 控制固件 controller.c::run_plan() 严格按 wait==completed 推进�
 
 构建控制器镜像和运行设备测试的命令见 [9.4 节](04-single-core-tiered.md)。核对同一组数据的三次可见完成和一次 kernel 完成，确认任意一步失败后下游都不会继续执行。
 
+### 具体 MLIR IR 示例：`EmitTieredDmaPlan.cpp` 产出的 4 步有序事件链
+
+[examples/ch09/EmitTieredDmaPlan.cpp](../../examples/ch09/EmitTieredDmaPlan.cpp) 将每个逻辑 tile 的片外搬运与 core0 启动发射为可被 MLIR Verifier 检查的显式事件链（SSA 值 `%e1..%e4` 强制定义先于使用，从源头杜绝乱序 DMA）：
+
+```mlir
+// 单核 core0（owner = 0, core_mask = 1）单个 64B tile 的有序计划 IR：
+%e1 = coral_mem.copy {src_region = "hbf",  dst_region = "dram", bytes = 64 : i32} : () -> !coral_rt.event
+%e2 = coral_mem.copy %e1 {src_region = "dram", dst_region = "dtcm", owner = 0 : i32, bytes = 64 : i32} : (!coral_rt.event) -> !coral_rt.event
+%e3 = coral_rt.launch @add7(%e2) {core_mask = 1 : i32, pid = 0 : i32} : (!coral_rt.event) -> !coral_rt.event
+%e4 = coral_mem.copy %e3 {src_region = "dtcm", dst_region = "dram", owner = 0 : i32, bytes = 64 : i32} : (!coral_rt.event) -> !coral_rt.event
+coral_rt.wait %e4 : !coral_rt.event
+```
+
+用 [examples/ch10/check_dialects.py](../../examples/ch10/check_dialects.py) 可在宿主直接编译校验 `CoralMem`、`CoralRT` 与 `EmitTieredDmaPlan.cpp`：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch10/check_dialects.py \
+  --sdk "${CORAL_LLVM_ROOT:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install}" \
+  --out /tmp/coral-ch09-dialects
+```
+
+预期输出：`PASS control dialects, tiered DMA emitter, and serial/multicore lowering (TableGen and C++ objects)`。
+
 下一节在 core0 上跑通完整分层搬入、计算与写回闭环：[9.4 节：先让一核完整搬入、计算并写回](04-single-core-tiered.md)。

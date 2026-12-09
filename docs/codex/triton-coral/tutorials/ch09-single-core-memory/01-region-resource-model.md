@@ -85,4 +85,29 @@ python3 experiments/multicore/tools/ncoral.py storage --build --test \
 
 2026-11-20 使用匹配历史 SHA256 的仿真器复跑 `smoke_storage_fabric`，25 项通过。2026-11-17 的整机报告还记录了 10 项 HBF/DRAM top 和 9 项旧 SRAM top 兼容用例通过。[版本化报告](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/hbf_3ddram_validation.json)
 
+## 3.5 在你的 `triton-coral` 仓库中注册 `CoralMem` 方言与区域模型
+
+进入第二阶段（片外多级存储）时，`examples/ch09/`（如 [CoralMem.td](../../examples/ch09/CoralMem.td)） 已经给出了完整可编译的 `coral_mem` 方言源码，复制到 `triton-coral` 的映射路径如下：
+
+| 教程参考文件 | `triton-coral` 目标路径 | 作用 |
+| --- | --- | --- |
+| `examples/ch09/CoralMem.td` / `CoralMem.h` | `third_party/coral/include/Dialect/CoralMem/` | 定义 `coral_mem.copy`（显式源/目标区域、owner、字节长度与输入/输出 `coral_rt.event` 依赖） |
+| `examples/ch09/CoralMem.cpp` | `third_party/coral/lib/Dialect/CoralMem/` | 方言注册与 `verify()` 静态合法性校验（拒绝写 HBF、拒绝非 4B 对齐） |
+| `examples/ch09/EmitTieredDmaPlan.cpp` | `third_party/coral/lib/TritonCoralToLLVM/` | 把逻辑 tile 计划发射为 `coral_mem.copy` + `coral_rt.event` IR |
+| `examples/ch09/plan.py` / `model.py` | `third_party/coral/backend/multicore/` | 宿主 preflight 区间校验器与差分故障模型 |
+
+### 一键宿主验证（无需 Verilator 与 `triton-coral` 编译状态）
+
+直接运行 [examples/ch09/check_dma_model.py](../../examples/ch09/check_dma_model.py)，验证 257 元素（17 tile × 4 步 = 68 任务、4B 尾块）、二维 strided `row_spans`、中途故障 `NC_DMA_ERROR`、旧句柄 `NC_STALE` 与复位恢复：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch09/check_dma_model.py
+```
+
+实测预期输出：
+
+```text
+PASS ch09 DMA model: 68 tasks (257 elems, 4B tail), 2D strided row_spans, partial-fault NC_DMA_ERROR, NC_STALE & reset recovery
+```
+
 下一节根据 mask 与 stride 推导合法 tile 和 DMA 段：[9.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](02-tile-dma-range.md)。

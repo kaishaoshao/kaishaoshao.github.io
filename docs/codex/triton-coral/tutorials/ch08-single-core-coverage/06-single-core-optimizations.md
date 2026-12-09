@@ -315,6 +315,15 @@ python3 -B docs/codex/triton-coral/examples/ch08/torch_coral_backend.py
 
 ---
 
+## 10.5 在你的 `triton-coral` 仓库中挂接全部 8 个优化 Pass
+
+当你在 `triton-coral` 中完成了第 5–7 章结构化/RVV/Zvt 主线后，可以按以下步骤把 `examples/ch08/passes/` 里的 8 个优化 Pass 与 `libdevice.py` 一次性并入工程：
+
+1. **拷贝源码**：将 `examples/ch08/passes/*.{h,cpp}` 复制到 `third_party/coral/lib/TritonCoralToLLVM/`，把 `examples/ch08/libdevice.py`、`flaggems_adapter.py`、`torch_coral_backend.py` 复制到 `third_party/coral/backend/`，把 `examples/ch08/coral_libm.c` 与 `abi_v4_table.h` 复制到 `third_party/coral/backend/runtime/`。
+2. **CMake 注册**：在 `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt` 加入 8 个 `.cpp` 文件，并确认链接 `MLIRTensorTilingInterfaceImpl`、`MLIRBufferizationAllExtensions`、`MLIRMathToLibm`、`MLIRAffineToStandard`。
+3. **`triton_coral.cc` 暴露 Pass 开关**：依次注册 `add_qdq_fusion`、`add_elementwise_fusion`、`add_dtcm_tiling`、`add_zvt_packing`、`add_loop_interchange`、`add_static_memory_planner`、`add_software_pipelining`、`add_kernel_entry`，并在 `CoralBackend.get_module_map()` 返回 `{"triton.language.extra.libdevice": libdevice}`。
+4. **链接 `libcoral_math.a`**：在 `compiler.py::make_elf()` 中用 `-ffunction-sections -fdata-sections -fno-builtin` 编译 `coral_libm.c`，并通过 `ld.lld --gc-sections` 静态裁剪未调用的数学函数，保证 ITCM 始终低于 8 KiB。
+
 ## 11. 一键编译验证与前后数据复现
 
 在教程仓库根目录运行 [examples/ch08/check_optimizations.py](../../examples/ch08/check_optimizations.py)，它会一次性完成：
@@ -342,4 +351,4 @@ PASS Opt8 QDQ Fusion + FileCheck lit: input DTCM 4096B->1024B (-75.0%), FileChec
 
 > **挂接建议**：等你的主线后端跑通第 5 章（[5.6 节](../ch05-structured-tts/06-converge-structured.md)）与第 7 章（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md)）后，即可按需把 `examples/ch08/passes/` 中的 8 个 C++ Pass（含 `CoralOptPasses.h`） 直接并入 `third_party/coral/lib/TritonCoralToLLVM/`，后续进入片外分层存储与物理多核阶段时，可结合 [11.2 节](../ch11-multicore-memory/02-profiling-baseline.md) 的设备 `mcycle`/`minstret` 计数器做硬件周期级对照。
 
-至此，**完整单核 Triton 编译器与 7 大 MLIR 优化 Pass 已全部收口**；接下来最后 3 章进入片外多级存储与物理多核扩展（可按需延后实施）：[第 9 章：单核多级存储与显式 DMA](../ch09-single-core-memory/README.md)。
+至此，**完整单核 Triton 编译器与 8 大 MLIR 优化 Pass 已全部收口**；接下来最后 3 章进入片外多级存储与物理多核扩展（可按需延后实施）：[第 9 章：单核多级存储与显式 DMA](../ch09-single-core-memory/README.md)。

@@ -65,6 +65,19 @@ int coral_grid_coord(CoralGrid grid, uint32_t linear, CoralGrid *coord) {
 
 预期：退出码 0（仅语法与类型检查）。队列行为、非法 mask 与 75 个 PID 的检查见 10.3 的宿主队列测试。
 
+## 4.5 单核与多核的本质边界：以及 PyTorch 接入为何与之完全解耦
+
+在动手从第 1–8 章单核扩展到第 10–11 章多核之前，必须把**计算核编译器**与**控制面多核调度**的边界彻底划清：
+
+| 层次 | 单核模式（Ch01–08，core0） | 多核模式（Ch10–11，core0–core3） | 是否需要重编 Kernel ELF / 改模型？ |
+| --- | --- | --- | --- |
+| **PyTorch 模型 & `@triton.jit` 源码** | 同一份 Python 代码与逻辑 `tl.program_id` | **完全一致**，一行不改 | **不需要** |
+| **单核编译产物（TTIR → LLVM → RV32 ELF）** | 核内局部链接脚本（ITCM `0x0`，DTCM `0x10000`） | **复用同一份 ELF**，分别装载到各核私有 ITCM | **不需要** |
+| **Grid 切分策略（`CoralExecutionPolicy`）** | 可用较大 tile 降低循环开销 | 自动收窄 tile，使总 program 数 `>= num_cores` 避免核空转 | 仅切换运行期 `policy` |
+| **宿主/控制面运行时（`driver` / `controller`）** | 顺序向 core0 提交每个 PID | 按 `core_mask` 轮转分派给 1/2/4 核并追踪每核事件槽 | **仅差异在这一层** |
+
+对应到 [examples/ch08/torch_coral_backend.py](../../examples/ch08/torch_coral_backend.py)：通过 `make_coral_backend(CoralExecutionPolicy(num_cores=1, core_mask=1))` 与 `CoralExecutionPolicy(num_cores=4, core_mask=15, tiered_dma=True)` 即可在不改上层 PyTorch 代码的情况下无缝切换单核与四核执行。
+
 ## 5. 接入真正的队列分派
 
 [dispatch.c](../../examples/ch10/dispatch.c) 按允许的 core 列表循环分配线性 PID，每提交一个任务只设置一位 `core_mask`。计算 `gx * gy * gz` 前检查 RV32 溢出。长度为 0 时不产生任务。运行 `coral_grid_coord` 得到的 3 个坐标进入参数帧，`core_id` 另填。复用 [11.3](../ch11-multicore-memory/03-double-buffering-overlap.md) 的构建命令，检查 1、2、4 核，非连续 mask 以及 75 个逻辑 PID。

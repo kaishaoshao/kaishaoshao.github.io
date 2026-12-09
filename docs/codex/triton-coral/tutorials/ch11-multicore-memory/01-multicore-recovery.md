@@ -56,6 +56,26 @@
 
 通过后带着同一输入、配置和单缓冲结果进入 [11.2 性能基线](02-profiling-baseline.md)。
 
+## 3.5 `tile_queue.c` 槽位生命周期与一键固件/队列联调
+
+[examples/ch11/tile_queue.c](../../examples/ch11/tile_queue.c) 用定长槽位数组把 4 步分层任务（`HBF→DRAM`、`DRAM→DTCM`、`kernel`、`DTCM→DRAM`）绑定到独立物理核与独立 staging 地址：
+
+- **提交阶段（`submit_tile`）**：仅当目标 `slot` 空闲（上一个 tile 的写回事件已 `retire_tile` 回收）时，依次向 `NcQueue` 入队 4 条带链式 `wait_id` 的描述符，并把 `slot->out_ev` 记录为最后一条写回 DMA 的事件句柄；
+- **回收阶段（`retire_tile`）**：查询 `slot->out_ev` 完成后，一次性回收该槽位关联的全部 4 个队列事件与 DTCM/DRAM staging 区间；
+- **出错隔离**：任一事件返回 `NC_DMA_ERROR`，`retire_tile` 立即中止并向上返回错误码，触发上述 5 步静默排空与 `generation` 递增。
+
+在宿主机直接编译固件镜像（`tile_add.elf`、`controller-1.elf`、`controller-2.elf`）并链接芯片仓库真实的 `coralnpu/experiments/multicore/die/firmware/queue.c` 运行全套分派与故障恢复测试：
+
+```bash
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+python3 -B docs/codex/triton-coral/examples/ch11/check_firmware.py \
+  --sdk "$workspace/coralnpu-compiler/out/llvm-zvt/install" \
+  --coralnpu "$workspace/coralnpu" \
+  --out /tmp/coral-ch11-fw
+```
+
+预期生成 RV32 计算核 `tile-add.elf`、单/双通道控制固件 `controller-1.elf` / `controller-2.elf`，并在 ASan/UBSan 下跑通 `check_dispatch.c` 全部 75-PID 轮转与故障注入恢复断言。
+
 ## 4. 故障分支和重跑代码
 
 [check_dispatch.c](../../examples/ch11/check_dispatch.c) 的 `check_recovery()` 对输出 DMA 注入部分写，测试等待返回错误、旧 token 无效，以及重新运行后覆盖完整输出。另一个负例把 pump 预算设为 0，验证函数返回时队列仍持有未完成任务。设备错误时保留队列和 buffer，只有确认 DMA 和 core 已经停止，再回收任务并清掉旧会话。若重建 `NcQueue`，还需更新外层会话标识，因为 `nc_queue_init` 会清零队列内 generation。命令见 [11.3](03-double-buffering-overlap.md)。

@@ -65,7 +65,26 @@ c[row * sc + col] = acc;
 
 复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 9 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
 
-完成单核覆盖后，进入第 9 章单核多级存储与显式 DMA：[9.1 节：定义存储区域、权限、owner 及容量](../ch09-single-core-memory/01-region-resource-model.md)。
+### 实战拼装：FP16 Dot + `libcoral_math.a` 在线 Softmax 与 8 KiB ITCM 实测
+
+在单核上实现简化版 FlashAttention（`Q @ K^T` → 在线 Softmax `max / expf / sum / div` → `P @ V`）时，FP16 矩阵叶函数（`HalfMatmul.c` + `PortableWorkloadLeaves.c`）与 freestanding 数学归档（`libcoral_math.a` + `ld.lld --gc-sections`）共享同一套静态链接框架。运行零依赖验证脚本 [examples/ch08/check_coral_libm.py](../../examples/ch08/check_coral_libm.py) 可同时验证：
+1. `coral_libm.c`（13 个 freestanding 函数，含 `expf`/`exp2f`/`logf`/`log2f`/`tanhf`/`erff`/`sinf`/`cosf`/`asinf`/`floorf`/`ceilf`/`sqrtf`/`__coral_rsqrt_f32`）按 `-ffunction-sections` 打成 `libcoral_math.a` 后，与 `ld.lld --gc-sections` 配合在 8 KiB ITCM 内的实际 `.text` 字节占用；
+2. `abi_v4_table.h` 经 RV32 `clang -Wall -Wextra -Werror` 静态断言零告警通过；
+3. 在 `qemu-riscv32` 上**真实执行 RV32F ELF**，逐项核对全部 13 个数学函数及 Fused Softmax、GELU、LayerNorm、RoPE 共 27 组浮点结果。
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch08/check_coral_libm.py \
+  --sdk "${CORAL_LLVM_ROOT:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install}" \
+  --qemu /usr/bin/qemu-riscv32
+```
+
+实测预期输出：
+
+```text
+PASS ch08 libcoral_math.a + ABI v4: ITCM --gc-sections (softmax=512B, gelu=768B, rope=768B, layernorm=256B <= 8192B); QEMU-RV32 LIVE 27 checks PASS (max_abs_err=4.63e-05)
+```
+
+> **提示**：由于 `linux_link.ld` 使用了 `KEEP(*(.text.start))`，给 `qemu=True` 伴生 ELF 同时开启 `--gc-sections` 也不会误回收入口 `_start`。
 
 ## 完整的 FP16 矩阵调用包装
 
@@ -92,4 +111,4 @@ void _mlir_ciface_coral_accumulate_f16(const MatrixDescriptor *a_desc,
 }
 ```
 
-完成单核全部算子与官方工作负载后，进入单核编译器进阶优化总收口（7 大 MLIR 优化 Pass 与零 `entry.c` IR 级入口内联）：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)。
+完成单核全部算子与官方工作负载后，进入单核编译器进阶优化总收口（8 大 MLIR 优化 Pass 与零 `entry.c` IR 级入口内联）：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)。

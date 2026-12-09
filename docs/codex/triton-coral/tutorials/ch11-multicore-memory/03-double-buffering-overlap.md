@@ -109,6 +109,25 @@ python3 -B docs/codex/triton-coral/examples/ch11/analyze_overlap.py
 "$CORAL_PYTHON" -B "$CORAL_TUTORIAL/run_stage.py" --stage S10   --case S9.overlap.jit --emit-only --output "$CORAL_TEST_OUT/s10-overlap-req"
 ```
 
+### 跨核双缓冲（`lanes=2`）时间轴重叠示意图
+
+```text
+时间轴 (cycles) ──►
+DMA 通道 (单通道串行): [T0 in][T1 in]  [T0 out][T2 in]  [T1 out][T3 in]  [T2 out]...
+core0 (DTCM0 槽位 0) :        [=== T0 compute ===]       [=== T2 compute ===]
+core1 (DTCM1 槽位 1) :               [=== T1 compute ===]       [=== T3 compute ===]
+                              ▲                  ▲
+                              └─ core0 计算 T0 与 DMA 搬入 T1 严格跨核重叠；同核零重叠！
+```
+
+### 全书闭环自检（零依赖 `triton-coral` 状态）
+
+完成全部 11 章学习与参考代码核对后，可在教程仓库根目录运行全书总验证入口 [examples/verify_all_standalone.py](../../examples/verify_all_standalone.py)，一次性回归第 1–11 章全部 14 项独立验证（含文档链接检查、44 项宿主单测、RVV 1.0 反汇编、`Coral`/`CoralMem`/`CoralRT` 三大方言编译、`libcoral_math.a` 真实 `qemu-riscv32` 浮点实测、8 大 MLIR 优化 Pass + `FileCheck`、以及 Ch11 多核队列与双缓冲重叠）：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py
+```
+
 接通真实 G10 多核分层适配器后，执行完整 S10 阶段门禁（同时回归单缓冲、矩阵、故障恢复与双缓冲重叠）：
 
 ```bash

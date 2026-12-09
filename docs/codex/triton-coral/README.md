@@ -1,6 +1,6 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-12-08（Asia/Shanghai）。
+更新日期：2026-12-09（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
@@ -20,8 +20,18 @@
 ## 全书目录导航
 
 全书清晰划分为**两大阶段**，方便你先吃透完整单核编译器，再按需推进硬件存储与物理多核：
-- **第一阶段（第 1–8 章 · 纯单核编译器 + 7 大 MLIR 优化 Pass）**：始终在 core0 单核上运行（多 program Grid 顺序执行），覆盖骨架、标量、Block/Mask、JIT、TTS/Linalg 结构化编译、RVV 向量、Zvt 矩阵、单核语义全覆盖与 FlagGems 适配，并在第 5–7 章及 [8.6 节](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) 收口全部 **7 个单核 MLIR 优化 Pass**（融合、DTCM Tiling、静态内存复用、Zvt Packing、软件流水、RVV 循环交换、IR 级入口内联）。
+- **第一阶段（第 1–8 章 · 纯单核编译器 + 8 大 MLIR 优化 Pass）**：始终在 core0 单核上运行（多 program Grid 顺序执行），覆盖骨架、标量、Block/Mask、JIT、TTS/Linalg 结构化编译、RVV 向量、Zvt 矩阵、单核语义全覆盖与 FlagGems/PyTorch 适配，并在第 5–7 章及 [8.6 节](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) 收口全部 **8 个单核 MLIR 优化 Pass**（融合、DTCM Tiling、静态内存复用、Zvt Packing、软件流水、RVV 循环交换、IR 级入口内联、QDQ 量化融合）。
 - **第二阶段（最后 3 章：第 9–11 章 · 片外分层存储与物理多核，可延后实施）**：第 9 章接入 core0 片外多级存储与显式 DMA（`coral_mem`），第 10 章引入共享 SRAM 物理多核调度（`coral_rt`），第 11 章合龙多核分层双缓冲与硬件剖析。环境初始化见 [环境搭建与验收清单](setup.md)，首条命令见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
+
+> **一键全书参考实现验证（不改动你的 `triton-coral` 动手实践仓库）**：
+> ```bash
+> # 仅宿主自检（零外部工具链依赖，CI 同步执行）：
+> python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py --host-only
+>
+> # 完整自检（含锁定 LLVM 24 SDK、qemu-riscv32 实测 libcoral_math.a Softmax/GELU/LayerNorm/RoPE、
+> # RVV 1.0 反汇编、Coral/CoralMem/CoralRT 三大方言、8 大 MLIR 优化 Pass + FileCheck 与 Ch11 多核队列固件）：
+> python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py
+> ```
 
 ### [第 0 章：前置知识全景与学习路线](tutorials/ch00-triton-ir/README.md)（导读与基础）
 - [0.1 节：读懂 Triton 源码、TTIR 与后端中间产物](tutorials/ch00-triton-ir/01-triton-ir-basics.md)

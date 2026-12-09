@@ -39,6 +39,14 @@ def log(arg0, _semantic=None):
 
 
 @core.extern
+def log2(arg0, _semantic=None):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): ("log2f", core.dtype("fp32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
 def tanh(arg0, _semantic=None):
     return core.extern_elementwise(
         "coral_libm", "", [arg0], {

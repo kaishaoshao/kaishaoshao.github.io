@@ -88,6 +88,34 @@ coral_start_mask(task->core_mask);
 
 通过条件：`test_grid` 单测全通过；真实 G6 报告中 `S6.grid.*` 与 `S6.dot.shared.mask15.jit` 的全部输出与独立参考逐项一致，且轨迹证明每个 program 在合法核上唯一执行、同核无重叠。通过后进入 [第 11 章：多核分层与执行优化](../ch11-multicore-memory/README.md)。
 
+## 4.5 `LowerMulticorePlan.cpp` 如何把逻辑 Grid 降成四核轮转 + `coral_rt.join`
+
+在 [10.2 节](02-coral-rt-dialect.md) 的 `LowerControlPlan.cpp` 验证完单核串行事件链后，[examples/ch10/LowerMulticorePlan.cpp](../../examples/ch10/LowerMulticorePlan.cpp) 进一步把多个独立 `coral_rt.launch` 按 `core_mask` 展开成真正的多核并发提交并在出口用 `coral_rt.join` 收口：
+
+```mlir
+// 降级前（逻辑并行 Grid：4 个无数据依赖的 tile）：
+%t0 = coral_rt.launch @vector_add() {pid = 0 : i32} : () -> !coral_rt.event
+%t1 = coral_rt.launch @vector_add() {pid = 1 : i32} : () -> !coral_rt.event
+%t2 = coral_rt.launch @vector_add() {pid = 2 : i32} : () -> !coral_rt.event
+%t3 = coral_rt.launch @vector_add() {pid = 3 : i32} : () -> !coral_rt.event
+
+// LowerMulticorePlan (core_mask = 15) 降级后：分配独立物理核号并显式汇聚
+%e0 = coral_rt.launch @vector_add() {core = 0 : i32, pid = 0 : i32} : () -> !coral_rt.event
+%e1 = coral_rt.launch @vector_add() {core = 1 : i32, pid = 1 : i32} : () -> !coral_rt.event
+%e2 = coral_rt.launch @vector_add() {core = 2 : i32, pid = 2 : i32} : () -> !coral_rt.event
+%e3 = coral_rt.launch @vector_add() {core = 3 : i32, pid = 3 : i32} : () -> !coral_rt.event
+%done = coral_rt.join %e0, %e1, %e2, %e3 : (!coral_rt.event, !coral_rt.event, !coral_rt.event, !coral_rt.event) -> !coral_rt.event
+coral_rt.wait %done : !coral_rt.event
+```
+
+编译校验整套控制方言与多核降级 Pass（包含 `CoralMem`、`CoralRT`、`EmitTieredDmaPlan`、`LowerControlPlan` 与 `LowerMulticorePlan`）：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch10/check_dialects.py \
+  --sdk "${CORAL_LLVM_ROOT:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install}" \
+  --out /tmp/coral-ch10-dialects
+```
+
 ## 5. 区分控制队列通过和 kernel 运行通过
 
 [宿主测试](../../examples/ch11/check_dispatch.c) 从真实队列的 start/poll 回调读取 PID 和 core，检查 75 个坐标各执行一次，并断言选中的核都被使用。这一层能发现调度与 ABI 参数中的问题。G6 还需要用设备轨迹和原始 `tl.program_id` kernel 结果证明地址和写回正确。

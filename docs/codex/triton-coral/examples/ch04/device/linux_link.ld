@@ -7,7 +7,7 @@ PHDRS {
 }
 SECTIONS {
   . = 0x10000;
-  .text : { *(.text.start) *(.text .text.*) *(.rodata .rodata.*) } :text
+  .text : { KEEP(*(.text.start)) *(.text .text.*) *(.rodata .rodata.* .srodata .srodata.*) } :text
   . = ALIGN(4096);
   .data : { *(.data .data.* .sdata .sdata.*) } :local
   .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.*) } :local

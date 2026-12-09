@@ -74,6 +74,22 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
 
 2026-11-20 复跑通过，覆盖依赖顺序、环形队列回绕、generation、资源互斥、重叠、失败传播、死锁和容量。四核队列与独立 DMA 的 RTL 用例见 [9.3 节](../ch09-single-core-memory/03-dma-ordering-visibility.md)。
 
+## 4.5 四核物理地址隔离映射与队列背压处理
+
+四核并发执行绝对不允许共用同一块参数帧或栈。控制核按物理 `core_id`（0..3）把每核的 ELF 镜像、ABI 参数帧、完成字与私有 scratch 严格映射到互不重叠的片上总线窗口：
+
+| 物理核 | 系统总线 ITCM（8 KiB） | 系统总线 DTCM ABI 帧（256 B） | DTCM 数据与栈（31.75 KiB） | 队列独立状态 |
+| --- | --- | --- | --- | --- |
+| `core0` | `0x40000000` | `0x40010000` | `0x40010100..0x40018000` | `completed[0]` + 独立 `session_seq` |
+| `core1` | `0x40100000` | `0x40110000` | `0x40110100..0x40118000` | `completed[1]` + 独立 `session_seq` |
+| `core2` | `0x40200000` | `0x40210000` | `0x40210100..0x40218000` | `completed[2]` + 独立 `session_seq` |
+| `core3` | `0x40300000` | `0x40310000` | `0x40310100..0x40318000` | `completed[3]` + 独立 `session_seq` |
+
+**有界队列背压规则（32 槽环形队列支持 75+ program）**：
+1. 当 `nc_submit()` 因 32 槽已满返回 `NC_FULL` 时，[dispatch.c](../../examples/ch10/dispatch.c) 不得丢弃任务或覆写未回收槽位，而是调用 `nc_pump()` 推进硬件完成轮询；
+2. 每当某核 `completed[core]` 就绪，释放其旧事件槽并立刻向该核提交下一个线性 PID；
+3. [mmio_backend.c](../../examples/ch10/mmio_backend.c) 仅负责把抽象队列表单翻译成真实集群 CSR/DMA MMIO 寄存器读写，与 [control_abi.c](../../examples/ch10/control_abi.c) 的 ABI 参数打包完全解耦。
+
 ## 5. 测试教程的提交方
 
 [check_dispatch.c](../../examples/ch11/check_dispatch.c) 实际链接同一份 `queue.c`，用 `dispatch.c` 连续提交 75 个 program，超过队列的 32 个槽。在每个 core 的上一任务完成后才提交它的下一次启动。检查掩码、PID 去重和队列清空。执行命令见 [11.3](../ch11-multicore-memory/03-double-buffering-overlap.md)。

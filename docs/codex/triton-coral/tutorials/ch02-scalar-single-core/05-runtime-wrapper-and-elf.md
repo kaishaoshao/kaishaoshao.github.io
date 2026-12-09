@@ -350,7 +350,7 @@ def _sdk_tool(name: str) -> Path:
   if root:
     sdk_root = Path(root).resolve()
   else:
-    repo_root = _BACKEND_DIR.parents[3]  # third_party/coral/backend -> triton-coral
+    repo_root = _BACKEND_DIR.parents[2]  # third_party/coral/backend -> triton-coral
     sdk_root = (repo_root.parent / "coralnpu-compiler/out/llvm-zvt/install").resolve()
   tool = sdk_root / "bin" / name
   if not tool.is_file() or not os.access(tool, os.X_OK):

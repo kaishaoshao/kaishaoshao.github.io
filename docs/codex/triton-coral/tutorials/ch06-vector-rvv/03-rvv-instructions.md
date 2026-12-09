@@ -55,6 +55,33 @@ cat "$out/summary.json"
 "$CORAL_LLVM_BUILD/bin/llc" -mtriple=riscv32-unknown-elf   -mattr=+m,+f,+zve32x,+zvl128b -O2   "$CORAL_TEST_OUT/masked-copy.ll" -o - | grep -E "vset|vle|vse|vmv"
 ```
 
+### C. 无需 RVV QEMU 的独立编码与 C++ 编译自检（Ubuntu/WSL QEMU 6.2 推荐）
+
+如果宿主机默认安装的 `qemu-riscv32` 低于 7.2（不支持 `-cpu rv32,v=true`），可以直接运行本节配套的零依赖验证脚本 [examples/ch06/check_rvv_codegen.py](../../examples/ch06/check_rvv_codegen.py)，它会一次完成三项实测：
+1. 用锁定 LLVM 24 SDK 把 [collectives.c](../../examples/ch06/collectives.c) 交叉编译成 `rv32imf_zve32x_zvl128b` 目标文件，并用 `llvm-objdump` 逐条核对 7 种 RVV 1.0 必查指令计数；
+2. 把 [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp) 针对锁定 LLVM 24 MLIR 头文件编译成真实 `.o` 目标文件，保证 C++ API 零退化；
+3. 将一段 16 元素 `vector<4xf32>` 加法经 `mlir-opt --convert-scf-to-cf --expand-strided-metadata --convert-to-llvm` + `mlir-translate` + `llc -mattr=+m,+f,+zve32f,+zvl128b` 降成真实 RV32V 汇编并断言生成 `vsetivli` / `vle32.v` / `vfadd.vv` / `vse32.v`。
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch06/check_rvv_codegen.py \
+  --sdk "${CORAL_LLVM_ROOT:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install}"
+```
+
+实测预期输出：
+
+```text
+PASS ch06 RVV codegen: vsetvli=4, vle32.v=4, vse32.v=1, vredsum.vs=1, vredmax.vs=2, vslideup.vx=1, vslidedown.vx=1; RVVVectorizePipeline.o=47504B; MLIR->RV32V(vfadd.vv)=OK
+```
+
+### D. 在你的 `triton-coral` 仓库中动手接入 RVV 管线清单
+
+当你在自己的 `triton-coral` 练习仓库推进到第 6 章时，按以下 4 步即可把上述 RVV 能力接入正式主线：
+
+1. **拷贝文件**：把 `examples/ch06/RVVVectorizePipeline.cpp` 放入 `third_party/coral/lib/TritonCoralToLLVM/`，把 `examples/ch06/collectives.c` 放入 `third_party/coral/backend/runtime/`。
+2. **更新 `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt`**：在 `add_triton_library(TritonCoralToLLVM ...)` 中加入 `RVVVectorizePipeline.cpp`，并在 `LINK_LIBS` 补充 `MLIRVectorTransforms`、`MLIRVectorToSCF`、`MLIRVectorToLLVM`、`MLIRVectorToLLVMPass`（注意 LLVM 24 将 Pass 入口与转换模式拆在后两个库中）。
+3. **更新 `third_party/coral/triton_coral.cc`**：向 Python 暴露 `coral.passes.add_rvv_to_llvmir(pm, vlen_bits=128, scalable=False)`，在 `backend/compiler.py` 中根据 `CoralOptions.enable_rvv` 切换 `add_rvv_to_llvmir`，并按 [6.1 节](01-vlen-vectorization.md#35-接入-coral-后端startscompilerpy-与-standardpipeline-升级) 启用 `start.S` 中的 `mstatus.VS = 0x6600`。
+4. **验证编译与反汇编**：执行 `cmake --build build/coral-llvm24 --target triton -j12` 后，用 `llvm-objdump -d --mattr=+m,+f,+zve32x,+zvl128b` 检查导出的 ELF 包含 `vsetvli` 与向量算术/归约指令。
+
 ## 3. 正式设备累计门禁（G5）
 
 正式后端接通 [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp) 与 Coral 设备适配器后，执行完整累计回归（同时回归第 2–5 章标量/Block/JIT/结构化用例）：

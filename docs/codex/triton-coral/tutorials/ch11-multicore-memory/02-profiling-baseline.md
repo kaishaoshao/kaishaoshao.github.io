@@ -51,6 +51,13 @@ python3 -B docs/codex/triton-coral/examples/ch11/analyze_overlap.py
 - **257 元素 `tile_add`（17 tiles，单缓冲）**：总跨度 `3,400 cyc`，其中 DMA 占 `1,530 cyc`（利用率 `45.0%`）、计算核占 `1,870 cyc`（利用率 `55.0%`），**跨核重叠周期 = `0`**；
 - **`17×19×35` 分块矩阵（16 tiles，单缓冲）**：总跨度 `6,400 cyc`，其中 DMA 占 `2,240 cyc`（`35.0%`）、计算核占 `4,160 cyc`（`65.0%`），**跨核重叠周期 = `0`**。
 
+| 工作负载 | 缓冲策略 | 总周期跨度 | DMA 活跃周期 | 计算核活跃周期 | 跨核重叠周期 | 相对单缓冲加速比 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 257 元素 `tile_add`（17 tiles） | `lanes=1`（单缓冲基线） | `3,400 cyc` | `1,530 cyc` (45.0%) | `1,870 cyc` (55.0%) | `0 cyc` | `1.00×` |
+| 257 元素 `tile_add`（17 tiles） | `lanes=2`（跨核双缓冲） | `2,000 cyc` | `1,530 cyc` (76.5%) | `1,870 cyc` (93.5%) | `1,300 cyc` | **`1.70×`** |
+| `17×19×35` `tiled_matmul`（16 tiles） | `lanes=1`（单缓冲基线） | `6,400 cyc` | `2,240 cyc` (35.0%) | `4,160 cyc` (65.0%) | `0 cyc` | `1.00×` |
+| `17×19×35` `tiled_matmul`（16 tiles） | `lanes=2`（跨核双缓冲） | `3,580 cyc` | `2,240 cyc` (62.6%) | `4,160 cyc` (116.2% 双核) | `1,540 cyc` | **`1.79×`** |
+
 > **对接第 4 章 `triton.autotune`**：将本节 `CoralCounterSample` 读出的设备 `mcycle` 差值暴露为传输层的 `transport.last_cycles()` 后，[4.1 节 `CoralDriver.get_benchmarker()`](../ch04-jit-runtime/01-driver-dispatch.md) 会自动从宿主墙钟时间切换为**真实芯片周期排序**，使 `@triton.autotune` 不再受仿真器宿主速度干扰。
 
 ## 6. 进阶优化：入口层内联与 IR 级包装（ThinLTO 与 CoralKernelEntryPass）

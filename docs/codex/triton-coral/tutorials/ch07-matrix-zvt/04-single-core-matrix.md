@@ -46,6 +46,47 @@
 
 单核结果接到 [ch08 累计验收](../ch08-single-core-coverage/02-single-core-acceptance.md)。后续共享 SRAM 多核和四核分层章沿用同一个矩阵 kernel。
 
+## 3.5 在你的 `triton-coral` 仓库中注册 `Coral` 方言与 `CoralTilePass`
+
+在自己动手把第 7 章落地到 `triton-coral` 仓库时，需要新增方言目录并把两阶段降级接入 `libtriton.so`：
+
+```text
+third_party/coral/
+├── include/Dialect/Coral/
+│   ├── CMakeLists.txt        # add_mlir_dialect(Coral coral)
+│   ├── Coral.td              # examples/ch07/Coral.td (定义 coral.tile_mma)
+│   └── Coral.h               # examples/ch07/Coral.h
+├── lib/Dialect/Coral/
+│   ├── CMakeLists.txt        # add_triton_library(CoralDialect Coral.cpp ...)
+│   └── Coral.cpp             # examples/ch07/Coral.cpp
+└── lib/TritonCoralToLLVM/
+    ├── LowerCoralTile.h      # examples/ch07/LowerCoralTile.h
+    ├── LowerCoralTile.cpp    # examples/ch07/LowerCoralTile.cpp
+    └── CoralTilePass.cpp     # 薄包装 Pass：调用 populateLowerCoralTilePatterns()
+```
+
+接入检查清单：
+1. **`triton_coral.cc` 注册方言与 Pass**：在 `coral.load_dialects(context)` 中加载 `mlir::coral::CoralDialect`（并在 `CoralBackend.load_dialects(context)` 中调用它），再暴露 `coral.passes.add_coral_tile_lowering(pm)`。
+2. **静态叶函数链接**：将 `examples/ch07/MatrixDescriptor.h`、`examples/ch07/matmul.c` 与 [8.5 节](../ch08-single-core-coverage/05-fp16-dot-and-attention.md) 的 `HalfMatmul.c` 放入 `backend/runtime/`，按目标精度链接 `_mlir_ciface_coral_accumulate_i8`（Zvt INT8 `16×16×32`）或 `_mlir_ciface_coral_accumulate_f16`（FP16 `16×16×16`）。
+3. **零依赖方言自检（不依赖 `triton-coral` 编译状态）**：直接运行 [examples/ch07/check_coral_dialect.py](../../examples/ch07/check_coral_dialect.py)，验证 `mlir-tblgen` 生成 `.inc` 与全部 C++ 文件零报错编译：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch07/check_coral_dialect.py \
+  --sdk "${CORAL_LLVM_ROOT:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install}" \
+  --out /tmp/coral-ch07-dialect
+```
+
+预期输出：`PASS coral compute dialect and tile_mma lowering (TableGen + C++ objects)`。
+
+### `17×19×35` 尾块补零与状态守恒核对表
+
+| 检查维度 | 对齐块（`16×16×32`） | 尾块（`17×19×35`） |
+| --- | --- | --- |
+| M / N / K 切分数 | `1 × 1 × 1`（1 个 tile） | `2 × 2 × 2`（4 个输出 tile，每个沿 K 累加 2 轮） |
+| K 尾块打包补零 | 无需补零 | 第 2 轮 K 仅有效 `35 - 32 = 3` 列，打包缓冲其余 29 列清零 |
+| 输出写回保护 | 精准写回 `16×16` i32 | `row >= 17` 或 `col >= 19` 禁止写回；尾哨兵字保持初值 |
+| 状态切换（`S8.state-reload`） | 单次 Zvt 调用 | `RVV(37) → Zvt matmul → RVV(19)` 切换后 `vtype` / `mtype` / `mstatus` 零串扰 |
+
 ## 4. 编译新增 C++ 和验证 MemRef 调用
 
 在教程仓库根目录运行：

@@ -5,7 +5,7 @@
 2.1–2.4 节导出的 `.ll` 文件还只是孤立的函数（没有栈指针初始化、没有读取 ABI 参数帧、没有停核指令）。本节把裸机运行所需的底层文件放进 `third_party/coral/backend/runtime/`，编写统一的动态入口生成器 `third_party/coral/backend/entry_codegen.py`，并替换你已有 `third_party/coral/backend/compiler.py` 里的占位 `make_elf()`，让 `triton.compile()` 直接产出静态 RV32 ELF：
 
 ```text
-start.S (_start: 设栈 + 开启 FP + 传帧地址 a0 -> 调 kernel_entry -> wfi)
+start.S (_start: 设栈 + 开启 FP + 传帧地址 a0 -> 调 kernel_entry -> mpause / wfi)
   │
   ▼
 entry.c (由 backend/entry_codegen.py 按函数签名动态生成，校验 ABI v2 帧并直接调用 <name>)
@@ -68,9 +68,10 @@ _start:
   /* 4. 跳转到 C 语言入口包装函数。 */
   call kernel_entry
 
+  /* 5. Coral 单核 RTL（core_mini_axi / coral-rvv-sim）通过自定义停核指令 mpause
+   *    (0x08000073) 正常停机；紧随其后的 wfi / j 1b 作为多核控制面（WFI 判停）兜底。 */
+  .word 0x08000073
 1:
-  /* 5. kernel_entry 返回后进入 WFI（Wait For Interrupt）停核状态，死循环兜底。
-   *    控制核通过“完成字 == 1 且 核处于 WFI”来判断本次任务结束。 */
   wfi
   j 1b
 .size _start, .-_start
@@ -608,4 +609,4 @@ bash third_party/coral/unittest/L02/2-4.sh
 - `llvm-nm -n` 显示 `_start` 在 `00000000`，`kernel_entry` 与 `scalar_add`（或 `scalar_sum_positive`）均已静态链接进 `.text`，且 `llvm-nm -u` 为空（零未定义符号）。
 - `2-1.sh` ~ `2-4.sh` 全部无报错回归通过。
 
-下一节直接把生成的 LLVM IR / ELF 放到仿真器里跑通并核对真实内存读回：[2.6 单核标量执行验证闭环](06-single-core-execution.md)。
+下一节验收 2.5 生成的 ABI v2 ELF：先做静态检查，再用 `coral-rtl-sim` 仿真完整 ELF：[2.6 验收 2.5 的 ABI v2 ELF](06-single-core-execution.md)。

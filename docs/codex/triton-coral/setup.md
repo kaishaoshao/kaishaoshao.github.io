@@ -16,7 +16,7 @@
 ```bash
 sudo apt update
 sudo apt install -y build-essential clang lld cmake ninja-build ccache git curl \
-  zlib1g-dev python3.10 python3.10-venv qemu-user
+  zlib1g-dev liblz4-dev python3.10 python3.10-venv qemu-user
 ```
 
 `qemu-user` 在 Ubuntu 22.04 上是 QEMU 6.2，不包含 RVV 1.0。第 6 章需要 7.2 静态版，命令见 [README 的第 6–9 章参考测试](README.md#第-6-到-9-章参考测试)。

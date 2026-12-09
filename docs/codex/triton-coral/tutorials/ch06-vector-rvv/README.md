@@ -2,6 +2,8 @@
 
 围绕目标物理 VLEN 与动态 VL 建立向量化语义，实现 sum/max、并列 argmax 与整数前缀扫描，并将设备 RVV 指令证据纳入验收。
 
+> **可运行性**：`examples/ch06/` 的 22 项 RVV 检查可直接运行（需要支持 RVV 1.0 的 QEMU 7.2）；G5 的正式验收需要设备/RTL 指令轨迹。
+>
 > **本章定位**：设计规范 + 独立 C/RVV 参考原型：`examples/ch06/` 提供直接用 Clang 编译的 RVV 1.0 参考内核并在多 VLEN QEMU 下验证；正式 MLIR→RVV lowering 随后端主线接入。
 
 ## 本章小节目录

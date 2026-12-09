@@ -34,10 +34,11 @@ def main():
         subprocess.run([tools / "clang++", "-std=c++20", "-O1", "-fno-rtti", "-I", args.sdk / "include",
                         "-I", out, "-I", HERE, "-c", directory / (base + ".cpp"),
                         "-o", out / (base + ".o")], check=True)
-    subprocess.run([tools / "clang++", "-std=c++20", "-O1", "-fno-rtti", "-I", args.sdk / "include",
-                    "-I", out, "-I", MEM, "-I", HERE, "-c", HERE / "LowerControlPlan.cpp",
-                    "-o", out / "LowerControlPlan.o"], check=True)
-    print("PASS control dialects and serial conversion (TableGen and C++ objects)", flush=True)
+    for cpp_path in (HERE / "LowerControlPlan.cpp", MEM / "EmitTieredDmaPlan.cpp", HERE / "LowerMulticorePlan.cpp"):
+        subprocess.run([tools / "clang++", "-std=c++20", "-O1", "-fno-rtti", "-Wall", "-Wextra", "-Werror",
+                        "-isystem", args.sdk / "include", "-isystem", out, "-I", MEM, "-I", HERE,
+                        "-c", cpp_path, "-o", out / (cpp_path.stem + ".o")], check=True)
+    print("PASS control dialects, tiered DMA emitter, and serial/multicore lowering (TableGen and C++ objects)", flush=True)
     if args.verify_opt:
         subprocess.run([args.verify_opt, HERE / "control-plan.mlir",
                         "--verify-diagnostics", "--split-input-file", "-o", "/dev/null"], check=True)

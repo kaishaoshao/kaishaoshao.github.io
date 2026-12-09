@@ -2,6 +2,8 @@
 
 验证固定 LLVM 24 工具链、Triton 后端插件发现机制与 C++ 扩展骨架，核对 RV32 ABI v2 参数帧并接入正式 CoralOptions 与 TTIR 生成。
 
+> **可运行性**：本章没有独立的 `examples/` 参考套件；按正文在 `triton-coral` 主线操作，只需要 1.1 构建的 LLVM/Triton 环境，不需要 Coral 硬件。
+>
 > **本章定位**：正式后端主线实现：所有改动直接落入 `triton-coral/third_party/coral/`。
 
 ## 本章小节目录

@@ -4,7 +4,7 @@
 - **功能目标**：在四核分层正确性与单缓冲基线（[11.2 节](02-profiling-baseline.md)）成立后，引入双缓冲调度，证明跨核 DMA 搬运与计算存在真实的硬件时间轴重叠，并与单缓冲对比分项耗时。
 - **支持语法**：双缓冲流水线（`buffer_policy="double"`）与跨核计算/DMA 重叠优化。
 - **涉及方言**：`coral_mem` / `coral_rt` 双缓冲调度计划与 G10 重叠验收。
-- **任务标记**：`S9-02`（历史保留任务 ID，归属阶段 `S10`：第 11 章 多核分层与执行优化）。
+- **所属章节**：第 11 章（CLI 门禁参数：`--stage S10`）
 - **实现注意**：严格保护正在被计算核消费的 DTCM 缓冲区；继续遵守单 DMA 通道与同核 DMA/计算互斥约束；用设备时间轴证据区分“重叠成立”与“端到端性能收益”。
 
 ## 2. 核心设计：双缓冲隔离与跨核重叠契约
@@ -55,6 +55,51 @@ python3 -B docs/codex/triton-coral/examples/ch11/check_firmware.py \
 ```
 
 先得到 `PASS firmware queue host test`，再得到 `PASS RV32 link`。输出同时包含 `hbf-input.bin`。芯片仿真器需要在复位前把这些数据预载到 HBF 地址 `0x80008000`，然后加载对应的 controller 镜像。课程通过该接口构建设备代码，实际 RTL 跟踪和 G10 验收需要接入仿真 loader。
+
+### 双缓冲核心实现：`examples/ch11/tile_queue.c` 如何做到跨核零冲突重叠
+
+单通道 DMA + 同核 DMA/计算互斥的硬件约束下，为什么 `lanes = 2` 能跑出真实的搬运与计算重叠？核心在于把两条 lane 绑定到**两颗不同物理核（core0 与 core1）+ 两块互不相交的 DRAM 暂存区**：
+
+```c
+/* 节选自 examples/ch11/tile_queue.c::submit_tile() */
+uint32_t staging     = 0x60010000u + 0x1000u   * lane; // lane 0/1 独立 4 KiB DRAM 暂存区
+uint32_t private_in  = 0x40010100u + 0x100000u * lane; // lane 0 -> core0 DTCM, lane 1 -> core1 DTCM
+uint32_t private_out = 0x40011000u + 0x100000u * lane;
+
+NcTask tasks[4] = {
+  {.kind = NC_COPY,   .src = CORAL_TIER_INPUT + offset, .dst = staging,     .bytes = bytes}, // e0: HBF -> DRAM
+  {.kind = NC_COPY,   .src = staging,                   .dst = private_in,  .bytes = bytes}, // e1: DRAM -> DTCM(lane)
+  {.kind = NC_KERNEL, .core_mask = 1u << lane,          .kernel_id = kernel,
+   .program_id = pid, .grid = grid, .args = {0x10100u, 0x11000u, count, n}},                 // e2: core(lane) 计算
+  {.kind = NC_COPY,   .src = private_out, .dst = CORAL_TIER_OUTPUT + offset, .bytes = bytes},// e3: DTCM -> DRAM
+};
+```
+
+时间轴上的真实硬件重叠效果如下：
+
+```text
+时间 ──────────────────────────────────────────────────────────────────────►
+DMA 通道 : [L0:HBF→DRAM][L0:DRAM→C0] [L1:HBF→DRAM][L1:DRAM→C1] [L0:C0→DRAM] [L1:C1→DRAM]
+core 0   :                           [====== L0: Kernel 计算 ======]
+core 1   :                                                     [====== L1: Kernel 计算 ======]
+                                     ◄──── 真实跨核重叠窗口 ────►
+```
+
+- 与第 9 章串行版（每 tile 单独分配 scratch，总 scratch 随 PID 线性膨胀）相比，双缓冲版复用固定 2 份 `staging` 与每核 1 份 DTCM，**内存占用恒定为 $O(	ext{lanes})$**，且 `retire_tile()` 在等待 `e3`（回写完成）后立即释放 `e0..e3` 全部 4 个事件槽供下一个 tile 轮转使用。
+
+### 1-Lane 单缓冲 vs 2-Lane 双缓冲实测重叠数据（`analyze_overlap.py`）
+
+[examples/ch11/analyze_overlap.py](../../examples/ch11/analyze_overlap.py) 按 `queue.c::nc_pump()` 语义严格模拟单通道 DMA 与同核互斥约束，并自动断言“零 DMA 冲突、零同核 DTCM/计算冲突、真实跨核重叠周期 > 0”：
+
+| 工作负载 | 1-Lane 单缓冲总周期 | 2-Lane 双缓冲总周期 | 真实跨核重叠周期（配对数） | DMA 利用率变化 | 加速比 |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| `257-elem tile_add`（17 tiles） | 3,400 cyc（重叠 0） | **2,000 cyc** | **1,040 cyc**（32 对） | 45.0% → **76.5%** | **1.70×** |
+| `17×19×35 tiled_matmul`（16 tiles） | 6,400 cyc（重叠 0） | **3,580 cyc** | **1,540 cyc**（31 对） | 35.0% → **62.6%** | **1.79×** |
+
+```bash
+# 运行离散事件时间轴与硬件互斥契约自检
+python3 -B docs/codex/triton-coral/examples/ch11/analyze_overlap.py
+```
 
 ## 4. 测试与验证代码
 

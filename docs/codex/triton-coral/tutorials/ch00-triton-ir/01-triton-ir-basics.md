@@ -59,6 +59,8 @@ dump="$CORAL_TEST_OUT/ch00"
 rg -n 'tt\.(func|make_range|addptr|load|store)|arith.cmpi' "$dump/S2.vector-add.0.ttir"
 ```
 
+预期：`dump_ttir.py` 打印 `FRONTEND ONLY (coral): 3 TTIR specializations verified.`；两条 `FileCheck`/`rg` 命令退出码 0。
+
 比较 `S1.add.0.ttir` 和 `S2.vector-add.0.ttir` 的签名、常量、访存类型。`FileCheck` 用捕获变量（如 `[[MASK:%.+]]`）跟踪同一个 mask 的 SSA 值，避免仅凭 op 数量判断正误。`FRONTEND ONLY` 表示仅生成并验证了 TTIR，尚未做设备执行。
 
 ## 3. 在正式编译入口按阶段与按 Pass 打印
@@ -81,6 +83,8 @@ print(sorted(compiled.asm))
 PY
 find "$log_dir" -maxdepth 3 -type f | sort
 ```
+
+预期：`print(sorted(compiled.asm))` 输出包含 `ttir`、`llir`、`elf` 等阶段名；`find` 列出 `stages/`、`cache/` 下的文件。
 
 | 要找什么 | 打开哪里 |
 | --- | --- |

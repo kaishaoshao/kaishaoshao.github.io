@@ -2,6 +2,8 @@
 
 移植 Triton Ascend 最小 `tts` 方言子集，建立二维步长指针分析、动态循环/分支与 Tensor/Linalg → Bufferization → LLVM 结构化降级主线。
 
+> **可运行性**：`examples/ch05/` 的 7 项宿主用例与 RV32 回读可直接运行；G4 的正式验收需要适配器与 Coral 设备/RTL。
+>
 > **本章定位**：正式结构化编译主线设计 + 独立参考实验：`examples/ch05/` 包含结构化 MLIR 管道、C++ 构造片段和 QEMU 二维回读测试。
 
 ## 两个方言的接入点

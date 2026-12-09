@@ -38,6 +38,22 @@ assert row_spans(0x60000000, 1, 0, 7) == []
 
 下一节落地 `coral_mem` 方言并把搬运、执行与写回串成有序计划：[9.3 节：把 copy、launch、wait 和回写串成有序计划](03-dma-ordering-visibility.md)。
 
+```bash
+"$CORAL_PYTHON" - "$CORAL_TUTORIAL/ch09" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from plan import build_plan, row_spans, validate
+
+assert row_spans(0, 2, 3, 7) == [(0, 12), (28, 12)]
+tasks = build_plan(16, 16)
+validate(tasks)
+assert [task.kind for task in tasks] == ["copy", "copy", "kernel", "copy"]
+print("PASS: row spans and four-task plan")
+PY
+```
+
+预期：`PASS: row spans and four-task plan`；两段各 12 字节，第二段从偏移 28 开始。
+
 ## 完整的单核 DMA 范围规划
 
 这是 9.3 单核断言实际调用的文件。范围以字节计，逻辑 program 按 pid 排序，DTCM 的 owner 固定为 0。先运行 9.3 的单 program 断言，再运行 9.4 的 68 项串行计划和边界矩阵。
@@ -139,3 +155,13 @@ def validate(tasks):
             raise ValueError("NC_VERSION_REUSE")
         produced[dst] = task.signal
 ```
+
+## 与上游编译器（Ch05.5 / 8.6）的衔接与尾块对齐清单
+
+在 [5.5 节](../ch05-structured-tts/05-bufferization-llvm.md) / [8.6 节](../ch08-single-core-coverage/06-single-core-optimizations.md) 中，`CoralDTCMTilingPass` 已经按 32 KiB DTCM 预算求出了合法块尺寸 `BLOCK`。本节的 `plan.py` 承接该分块决策，将每个逻辑 `pid` 的有效范围转为物理 DMA 描述：
+
+| 边界场景 | 合法/拒绝规则 | 典型样例 |
+| --- | --- | --- |
+| **非整除尾块** | 最后一个 tile 有效长度 `count = min(BLOCK, N - pid * BLOCK)`，DMA 字节数 `bytes = count * elem_bytes` 必须精确裁剪，绝不越过源缓冲末尾 | `N=257, BLOCK=16` → 共 17 个 tile，末 tile `count=1`、`bytes=4 B` |
+| **4 字节 DMA 对齐** | 硬件 DMA 要求 `src`、`dst`、`bytes` 均满足 `(x & 3) == 0`；窄类型（`i8`/`i16`）尾块不足 4 B 时须向上补齐到合法暂存槽并由 kernel 掩码截断 | `BLOCK=3` 且元素非 4B 对齐时在 preflight 阶段即报错 `NC_DMA_ALIGNMENT` |
+| **零工作 / 超分区** | `N == 0` 不提交任何 DMA/kernel；单块超 DTCM 窗口或写 HBF 在执行前被 `Span.check()` 拦截 | `NC_REGION_RANGE` / `NC_READ_ONLY` / `NC_OWNER` |

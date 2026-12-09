@@ -74,6 +74,8 @@ addCoralDotPatterns(converter, patterns);
   --input-file="$CORAL_TEST_OUT/s8-dot-ir/S8.dot.16x16x32.mask1.0.ttir"
 ```
 
+完成本节 `CoralOptions` 字段后，预期：`dump_ttir.py` 打印 `FRONTEND ONLY ...`；`FileCheck --check-prefix=DOT` 退出码 0（成功时无输出）。若尚未补字段，会报 `'CoralOptions' object has no attribute 'allowed_dot_input_precisions'`，先按本节补齐。
+
 参考脚本含 `--tutorial-dot-contract`，只用于已确定的 dot 下界预览。正式编译应由本节 callback 生效。
 
 ## 完整的 TTIR dot 转换

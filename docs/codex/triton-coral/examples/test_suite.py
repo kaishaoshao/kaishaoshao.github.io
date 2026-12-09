@@ -168,6 +168,25 @@ class TutorialContractTests(unittest.TestCase):
     def test_docs_links_and_coverage_config_agree(self):
         self.assertTrue(validate_docs()["consistent"])
 
+
+    def test_adapter_stub_rejects_without_device(self):
+        request = request_for(cases()[0])
+        with tempfile.TemporaryDirectory() as temp:
+            request_path = Path(temp) / "request.json"
+            response_path = Path(temp) / "response.json"
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            command = [sys.executable, str(HERE / "adapter_stub.py"),
+                       "--request", str(request_path), "--response", str(response_path)]
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("STUB_NO_DEVICE", result.stderr)
+            tampered = json.loads(request_path.read_text(encoding="utf-8"))
+            tampered["nonce"] = "tampered"
+            request_path.write_text(json.dumps(tampered), encoding="utf-8")
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("STUB_BAD_REQUEST", result.stderr)
+
     def test_frontend_dump_diagnostic_case_requires_adapter(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "frontend"

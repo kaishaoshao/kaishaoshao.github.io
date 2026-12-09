@@ -4,7 +4,7 @@
 - **功能目标**：接通有界队列、核内隔离及回收。
 - **支持语法**：`长 Grid 任务队列与每核参数隔离`
 - **涉及方言**：控制固件调度协议
-- **阶段标记**：`S6-03`（所属章节：第 10 章：共享 SRAM 上的多核调度（coral_rt））
+- **所属章节**：第 10 章（CLI 门禁参数：`--stage S6`）
 - **实现注意**：每核参数、scratch、ELF 身份和提交序号独立。等待完成后才回收。
 
 ## 2. 核心代码实现
@@ -22,6 +22,40 @@ typedef struct {
 
 ## 3. 解释说明与注释
 每个任务最多两个前驱事件。描述符使用带 generation 的 token，旧 token 和仍被引用的事件有各自的错误返回。扫描就绪任务时检查 `cores_busy` 和 `dma_busy`，等待中的任务不会阻止可独立启动的后续任务，完成记录按 FIFO 回收。COPY 的资源掩码根据两端地址推导。前驱错误传播成 `NC_DEPENDENCY`。共享地址依赖由提交方声明。
+
+### 有界队列事件生命周期与每核隔离规则
+
+当 Triton Grid 规模（如 `5×3×5 = 75` 个 program）远超队列深度（32 槽）与事件表容量（64 槽）时，调度器绝不能无界入队或覆盖尚未完成的事件。完整实现见 [examples/ch10/dispatch.c](../../examples/ch10/dispatch.c) 的 `coral_wait_event()`：
+
+```c
+/* 轮询事件状态并受 pump_budget 步数上限保护：
+ * - NC_SUCCESS -> 立即 nc_event_release() 回收槽位，供后续 PID 复用；
+ * - NC_ERROR   -> 回收槽位并向上传播设备错误码，停止提交新任务；
+ * - NC_PENDING -> 扣减 pump_budget 并推进一次 nc_pump()；预算耗尽返回 NC_EXHAUSTED 防止死锁。 */
+int coral_wait_event(NcQueue *queue, const NcBackend *backend, uint32_t token,
+                     uint32_t *pump_budget) {
+  for (;;) {
+    int32_t error;
+    int state = nc_event_status(queue, token, &error);
+    if (state == NC_SUCCESS) return nc_event_release(queue, token);
+    if (state == NC_ERROR) {
+      int released = nc_event_release(queue, token);
+      return released ? released : error;
+    }
+    if (state != NC_PENDING) return state < 0 ? state : NC_INVALID;
+    if (!*pump_budget) return NC_EXHAUSTED;
+    --*pump_budget;
+    int pumped = nc_pump(queue, backend);
+    if (pumped < 0) return pumped;
+  }
+}
+```
+
+四条核间隔离硬约束：
+1. **私有地址窗口隔离**：核 `i` 的 ABI 参数帧与 DTCM 位于独立总线窗口 `0x40010000 + i * 0x100000`，共享 SRAM 完成槽位于 `0x20000C00 + i * 4`，互不踩踏。
+2. **每核独立事件槽**：`completed[core]` 只在 `coral_wait_event` 返回成功后才允许向同一核提交下一个 PID。
+3. **跨会话代际号（Generation）防误回收**：队列槽位与事件句柄带有会话代际号，故障复位后旧句柄自动失效。
+4. **故障隔离与静默排空**：任一任务返回 `NC_ERROR` 后立即停止提交新任务，等待在途 DMA 与计算核全部停止后再整体回收。
 
 ## 4. 测试与验证代码
 在本地 `coralnpu` 仓库独立运行宿主队列测试。

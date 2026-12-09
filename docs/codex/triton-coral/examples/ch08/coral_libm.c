@@ -58,6 +58,11 @@ float ceilf(float x) {
   return -floorf(-x);
 }
 
+/* Export C99 sqrtf so bare-metal callers without -fno-math-errno link cleanly. */
+float sqrtf(float x) {
+  return coral_sqrtf(x);
+}
+
 float __coral_rsqrt_f32(float x) {
   return 1.0f / coral_sqrtf(x);
 }

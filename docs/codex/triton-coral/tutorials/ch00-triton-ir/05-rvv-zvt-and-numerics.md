@@ -18,6 +18,31 @@
 | `VLMAX` | 当前配置下一次最多可处理的元素数：`LMUL × VLEN / SEW` | 例如 `VLEN=128, e32, m1` 时 `VLMAX=4` |
 | `vl` | 本轮实际处理的元素数，由 `vsetvli vl, avl, e32, m1` 返回 `min(avl, VLMAX)` | 运行时循环动态更新 |
 
+### 经典 RVV 1.0 VLA 分段循环（Strip-Mining）长什么样？
+
+下面这段 10 行 RV32V 汇编是第 6 章所有向量内核的基本骨架——同一份机器码在 `VLEN=128`（每轮 4 个 `i32`）和 `VLEN=256`（每轮 8 个 `i32`）上自动以最大硬件宽度全速跑完，尾块零越界：
+
+```asm
+# void vadd_i32(const int32_t *a0, const int32_t *a1, int32_t *a2, size_t a3 /* n */)
+vadd_loop:
+  beqz   a3, vadd_done
+  vsetvli t0, a3, e32, m1, ta, ma   # 请求 a3 个 32-bit 元素，实际本轮处理数返回到 t0 (vl)
+  vle32.v v1, (a0)                  # 只从 a0 读 t0 个 i32（尾块天然不越界）
+  vle32.v v2, (a1)                  # 只从 a1 读 t0 个 i32
+  vadd.vv v3, v1, v2                # 逐 lane 整数加法
+  vse32.v v3, (a2)                  # 只向 a2 写 t0 个 i32
+  sub    a3, a3, t0                 # 剩余元素数 -= vl
+  slli   t1, t0, 2                  # 字节步进 = vl * sizeof(int32_t)
+  add    a0, a0, t1
+  add    a1, a1, t1
+  add    a2, a2, t1
+  j      vadd_loop
+vadd_done:
+  ret
+```
+
+- **`ta` / `ma`（Tail/Mask Agnostic）vs `tu` / `mu`（Undisturbed）**：`ta/ma` 表示超出 `vl` 或被掩码屏蔽的 lane 允许硬件覆盖为全 1（更利于乱序重命名）；当 Triton `tl.load(..., mask=m, other=val)` 需要**明确保留 `other`** 时，必须先用 `vmv.v.x` 将目标寄存器填为 `other`，再使用 **`mu`（mask-undisturbed）** 策略执行带掩码的 `vle32.v v1, (a0), v0.t`！
+
 ### 连续前缀 vs 带空洞的 Mask
 
 - **连续有效前缀**（如 `offsets < N` 的尾块）：直接把剩余合法元素数 `n` 作为 AVL 传给 `vsetvli`，硬件自动只访问 `0..vl-1` 个元素，天然不越界。
@@ -30,11 +55,20 @@
 
 ## 2. Coral Zvt 矩阵扩展与状态切换约束
 
-Coral NPU 在 RVV 之外通过自定义扩展 **Zvt** 提供矩阵乘加速（工具链参数如 `--mattr=+m,+zve32x,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm`）：
+Coral NPU 在 RVV 之外通过自定义扩展 **Zvt** 提供矩阵乘加速（`llc`/`llvm-objdump` 的 `-mattr=+m,+zve32x,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm`；clang 用 `-march` 或 `-Xclang -target-feature`，不要直接传 `-mattr`）：
 
 - **逻辑 Tile vs 硬件微内核子块**：
   - 第 7 章的 Triton 前端契约 `min_dot_size` 约定 INT8 逻辑 tile 下界为 **`16×16×32`**（累加器为 INT32）。
   - 现有硬件 Zvt 叶微内核每次执行 **`16×16×4`**，输入 `A`/`B` 需要按 **K-major**（4 行 × 16 字节）在局部缓冲打包并对超出 `M/N/K` 的尾块补零，外层沿 `K` 步进累加，写回 `C` 时严格只写 `[0, valid_m) × [0, valid_n)`，保护 padding。
+- **Zvt `16×16×4` K-major 微内核执行时序**（第 7.3 节核心指令链）：
+
+```text
+1. 宿主/软件打包：将 A[16×4] 与 B[4×16] 按 K-major 连续排入局部 DTCM 缓冲（越界行/列补 0）
+2. msetmtype     ：锁存矩阵累加器 tile 形状与元素类型（INT8 × INT8 -> INT32）
+3. vtmms.tvv     ：沿 K 维以步长 4 连续做 INT8→INT32 矩阵乘累加（活跃区内严禁插入 vsetvli！）
+4. vtmv.v.t      ：把 16×16 累加器逐行搬回向量寄存器，并按 [0, valid_m) × [0, valid_n) 裁剪写回 C
+```
+
 - **关键指令**：
   - `msetmtype`：配置矩阵 tile 类型与形状状态；
   - `vtmms.tvv`：执行有符号 INT8→INT32 矩阵乘累加；

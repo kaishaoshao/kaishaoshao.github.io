@@ -25,7 +25,7 @@ kernel.elf (ITCM 0x00000000 RX + DTCM DATA 0x00010100 RW)
 | --- | --- | --- |
 | **静态手写 `entry.c` + `--defsym`** | 只能硬编码单一签名（如两指针 `*i32`），且链接期 `--defsym` 绕过 C 类型检查，遇到 2.4 多参数/FP32 或 3.0 `context` 立刻失效。 | 不采用（避免维护废弃分支） |
 | **动态 C 入口生成（`entry_codegen.py`）** | **当前多数 CPU / 裸机 NPU Triton 后端的主流实用标准**：一套代码覆盖 2.1–8.x 所有签名、数据类型、MemRef 描述符与 ABI v2/v3/v4；直接 `#include "task_abi.h"` 配合 `_Static_assert` 锁死布局，可读好调。 | **第 2–8 章统一采用** |
-| **IR 级入口包装（`CoralKernelEntryPass`）** | **成熟 AOT / NPU 编译器的终极标准**：在 MLIR/LLVM IR 层直接生成 `@kernel_entry` 并将原 kernel 标为 `internal` 以便内联，省掉额外 `clang` 调用与调用栈帧（节省 8 KiB ITCM）。 | **进阶优化**：待第 8 章 ABI v2/v3/v4 全部定型后，在 [11.2 节](../ch11-multicore-memory/02-profiling-baseline.md) 配合性能与 ITCM 基线落地（也可先用 `-flto=thin` 过渡） |
+| **IR 级入口包装（`CoralKernelEntryPass`）** | **成熟 AOT / NPU 编译器的终极标准**：在 MLIR/LLVM IR 层直接生成 `@kernel_entry` 并将原 kernel 标为 `internal` 以便内联，省掉额外 `clang` 调用与调用栈帧（节省 8 KiB ITCM）。 | **进阶优化**：待第 8 章 ABI v2/v3/v4 全部定型后，在 [8.6 节](../ch08-single-core-coverage/06-single-core-optimizations.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp) 落地 `CoralKernelEntryPass`（也可先用 `-flto=thin` 过渡） |
 
 > **一条直线演进，零返工**：本节 `make_elf()` 统一调用 `emit_entry(name, kinds, version=2, with_context=False)`；到了 [3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 只需把 `with_context=False` 改成 `with_context=True`（改 1 行），第 4/8 章只需平滑扩展到 ABI v3/v4。
 
@@ -585,12 +585,13 @@ print(f"PASS: wrote sum_positive.elf ({len(sum_compiled.asm['elf'])} bytes)")
 运行验证并检查 ELF 结构与符号表：
 
 ```bash
+set -euo pipefail
 sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install}"
 
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L02/build_elf.py
 
 # 确认 2.1~2.4 全部旧脚本在接入真实 make_elf() 后依然全部通过！
-bash third_party/coral/unittest/L02/2.4.sh
+bash third_party/coral/unittest/L02/2-4.sh
 
 # 1. 检查 ELF 头（ELF32 / RISC-V / EXEC / Entry=0x0）与 PT_LOAD 段地址权限
 "$sdk/bin/llvm-readelf" -h -l /tmp/coral-ch02/add7.elf
@@ -605,6 +606,6 @@ bash third_party/coral/unittest/L02/2.4.sh
 - `llvm-readelf -h` 显示 `ELF32`、小端、`RISC-V`、`EXEC`，入口地址 `0x0`。
 - `llvm-readelf -l` 显示 `R E` 代码段位于 `[0x00000000, 0x00002000)`，无动态段。
 - `llvm-nm -n` 显示 `_start` 在 `00000000`，`kernel_entry` 与 `scalar_add`（或 `scalar_sum_positive`）均已静态链接进 `.text`，且 `llvm-nm -u` 为空（零未定义符号）。
-- `2-1.sh` ~ `2.4.sh` 全部无报错回归通过。
+- `2-1.sh` ~ `2-4.sh` 全部无报错回归通过。
 
 下一节直接把生成的 LLVM IR / ELF 放到仿真器里跑通并核对真实内存读回：[2.6 单核标量执行验证闭环](06-single-core-execution.md)。

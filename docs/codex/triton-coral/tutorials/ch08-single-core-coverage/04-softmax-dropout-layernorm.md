@@ -58,7 +58,7 @@ struct BytePointerBitcastLowering : OpConversionPattern<tt::BitcastOp> {
 ```bash
 cmake --build build/coral-llvm24 --target triton --parallel 4
 export CORAL_LLVM_ROOT="$PWD/../coralnpu-compiler/out/llvm-zvt/install"
-docs=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral
+docs="$(dirname "${CORAL_TUTORIAL:?set CORAL_TUTORIAL to docs/codex/triton-coral/examples}")"
 .venv/bin/python "$docs/examples/ch08/core0_gallery.py" --repo "$PWD" \
   --out "$(mktemp -d /tmp/coral-core0-gallery-XXXXXX)/report"
 ```

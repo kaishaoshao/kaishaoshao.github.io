@@ -7,11 +7,11 @@
 > **与第 2–3 章的直接承接（无需重复造轮子）**：
 > 在你已经完成的 [2.4 节](../ch02-scalar-single-core/04-full-scalar-and-scf.md)、[2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 和 [3.1 节](../ch03-block-mask/01-vector-add-loop.md) 中，**正式后端已经原生具备跑通官方 FP32 `add_kernel` 的全部能力**：
 > - `2.4` 已支持 `*f32` 全局指针、`AddPtrLowering`、`arith.addf` 与带 `scf.if` 保护的 `Load/StoreLowering`；
-> - `2.5` 的 `start.S` 已开启 RV32F 浮点状态（`mstatus.FS = 0x6000` + `fscsr zero`），`entry_codegen.py` 已支持 `*f32` 指针与 `i32` 标量；
+> - `2.5` 的 `start.S` 已开启 RV32F 浮点状态（`mstatus.FS = 0x6000` + `csrw 0x003, zero`），`entry_codegen.py` 已支持 `*f32` 指针与 `i32` 标量；
 > - `3.0` 已接通 `tl.program_id(0)` 与 `with_context=True`；
 > - `3.1` 的通用 `BlockLowering.cpp` 已把一维 `tensor<BLOCK x f32>` 自动标量化进 `scf.for` 复用 2.4 降级。
 >
-> 因此，**本节不需要再往 `TritonCoralToLLVM.cpp` 塞入专用的 `Fp32VectorAdd.cpp`，也不需要新建重复的 `fp32_start.S` 或 `fp32_entry.c`**——直接用现有后端即可把上游官方源码编成 RV32F ELF！
+> 因此，**本节不需要再往 `TritonCoralToLLVM.cpp` 塞入专用的 `Fp32VectorAdd.cpp`，也不需要新建重复的 `fp32_start.S` 或 `fp32_entry.c`**——直接用现有后端即可把上游官方源码编成 RV32F ELF！（本节实际上在学完第 4 章后即可提前运行；放在 8.3–8.5 是为了将 Triton 官方 `python/tutorials` 端到端实战检验集中编排：`01-vector-add` → `02-fused-softmax` / `04-dropout` / `05-layer-norm` → `03-matmul` / `06-fused-attention`。）
 
 ## 2. 用现有主线后端直接编译官方 `01-vector-add.py`
 
@@ -73,7 +73,7 @@ sdk="${LLVM_SYSPATH:-${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/
 
 ```bash
 export CORAL_LLVM_ROOT="$PWD/../coralnpu-compiler/out/llvm-zvt/install"
-guide="/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral/examples"
+guide="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to docs/codex/triton-coral/examples}"
 report="$(mktemp -d /tmp/coral-fp32-qemu-XXXXXX)/report"
 .venv/bin/python "$guide/ch08/core0_gallery.py" --repo "$PWD" --out "$report" \
   --case vector.add.b64 --case vector.add.b128

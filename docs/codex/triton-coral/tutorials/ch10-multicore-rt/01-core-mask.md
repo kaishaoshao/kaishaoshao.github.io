@@ -4,7 +4,7 @@
 - **功能目标**：参数化核数及有效核掩码。
 - **支持语法**：`多核配置参数与 Core Mask (1, 3, 15)`
 - **涉及方言**：TargetSpec 多核拓扑描述
-- **阶段标记**：`S6-01`（所属章节：第 10 章：共享 SRAM 上的多核调度（coral_rt））
+- **所属章节**：第 10 章（CLI 门禁参数：`--stage S6`）
 - **实现注意**：物理容量来自实际 TargetSpec。运行掩码选择可用核的子集。
 
 先通过 [ch08 的 G9 单核语法验收](../ch08-single-core-coverage/02-single-core-acceptance.md) 和 [ch09 的 G7 单核 DMA 验收](../ch09-single-core-memory/04-single-core-tiered.md)。本章复用已验收的 kernel，逻辑坐标沿用 [3.3](../ch03-block-mask/03-sequential-multi-program.md) 的定义。此章从共享 SRAM 验证 1/2/4 核 placement。
@@ -25,8 +25,45 @@ void coral_start_mask(unsigned mask) {
 ## 3. 解释说明与注释
 现有 `nc_submit()` 校验四核掩码、非空 grid 和选中核数能否覆盖在剩余的逻辑 program 区间。启动时以 `program_id + rank` 分配逻辑索引，以位序得到物理 `core_id`。Triton 端的拓扑能力声明与通用三维 grid 调度仍由本章完成。[队列校验](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queue.c) · [启动调用方](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/die/firmware/queued_demo.c)
 
+### 核心代码：`examples/ch10/dispatch.c` 的三维坐标拆解与核掩码轮转
+
+控制面如何把任意三维 Triton Grid `(gx, gy, gz)` 映射到合法的 `core_mask`（`1..15` 的 4-bit 位图），同时绝不混淆逻辑 `program_id` 与物理 `core_id`？直接看 [examples/ch10/dispatch.c](../../examples/ch10/dispatch.c) 中的关键实现：
+
+```c
+/* 1. 计算三维总 program 数前做 RV32 32 位无符号乘法溢出检查，拒绝非法超大 Grid。 */
+static int grid_size(CoralGrid grid, uint32_t *size) {
+  if (!grid.x || !grid.y || !grid.z) { *size = 0; return 0; }
+  if (grid.x > UINT32_MAX / grid.y) return NC_INVALID;
+  uint32_t plane = grid.x * grid.y;
+  if (plane > UINT32_MAX / grid.z) return NC_INVALID;
+  *size = plane * grid.z;
+  return 0;
+}
+
+/* 2. 线性 PID -> (pid_x, pid_y, pid_z)，填入目标核 ABI 参数帧的 program_id[0..2]。 */
+int coral_grid_coord(CoralGrid grid, uint32_t linear, CoralGrid *coord) {
+  uint32_t total;
+  if (!coord || grid_size(grid, &total) || linear >= total) return NC_INVALID;
+  coord->x = linear % grid.x;
+  coord->y = (linear / grid.x) % grid.y;
+  coord->z = (linear / grid.x) / grid.y;
+  return 0;
+}
+```
+
+分派主循环 `coral_dispatch_grid()` 先从 `core_mask` 提取有效核列表 `allowed[0..num_cores-1]`（支持非连续掩码如 `0b1010` → 仅使用 core1 与 core3），再按 `core = allowed[pid % num_cores]` 轮转分派；每个任务只设置单比特 `1u << core`，并先等待该核上一次的 `completed[core]` 事件完成后再复用该核 DTCM 参数帧，保证多核并发时**每核零重叠、每 PID 恰好执行一次**。
+
 ## 4. 测试与验证代码
 用 [10.3 节](03-bounded-queue-isolation.md) 的宿主队列测试复查非法 mask 与 program 范围，再结合设备侧 [23 项多核 RVV 运行记录](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/profiling_verification.md) 查看空分片和非均匀分片。Triton 端需再复跑 `S6.grid.*`。
+
+```bash
+"${CC:-cc}" -std=c11 -fsyntax-only \
+  -I "$CORAL_TUTORIAL/ch10" \
+  -I "${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu/experiments/multicore/die/firmware" \
+  "$CORAL_TUTORIAL/ch10/dispatch.c"
+```
+
+预期：退出码 0（仅语法与类型检查）。队列行为、非法 mask 与 75 个 PID 的检查见 10.3 的宿主队列测试。
 
 ## 5. 接入真正的队列分派
 

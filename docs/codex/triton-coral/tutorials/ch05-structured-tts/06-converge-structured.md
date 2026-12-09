@@ -610,3 +610,7 @@ cmake --build build/coral-llvm24 --target triton --parallel 4
 ```
 
 实际适配器为 `S4.stride-broadcast.jit` 保存 structured、bufferized、LLVM 和 ELF，分别检查动态 stride、物理 padding、是否出现意外的 alloc/copy，以及输出。再对照 `S1.copy.jit` 和 `S2.inplace.jit`。阶段名只说明编译经过了哪个入口，G4 还要核对生成的 IR、真实设备结果和能力范围。
+
+## 可选进阶优化：2 级循环软件流水（Pass 5）
+
+结构化主线经 `ConvertLinalgToLoopsPass` 生成最内层 `scf.for` 后，可在 `SCFToControlFlow` 之前挂接 [CoralSoftwarePipeliningPass.cpp](../../examples/ch08/passes/CoralSoftwarePipeliningPass.cpp)，利用 LLVM 24 `scf::pipelineForLoop()` 将串行 `load → compute → store` 自动拆成 **Prologue → Steady-State → Epilogue**，在稳态循环中提前发射下一拍预取、解开 Load-to-Use 停顿（完整汇编对照见 [8.6 节第 6 节](../ch08-single-core-coverage/06-single-core-optimizations.md#6-优化五2-级循环软件流水coralsoftwarepipeliningpasscpp)）。

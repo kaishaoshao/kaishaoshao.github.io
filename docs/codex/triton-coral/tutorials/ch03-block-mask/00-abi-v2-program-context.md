@@ -15,7 +15,7 @@
 
 > **对第 2 章 LLVM IR 签名的预期影响（重要）**：
 > 从本节起，`appendAbiContextArgument()` 会给每个公开 void `tt.func` 的参数列表末尾追加一个隐藏的 ABI 帧指针（`!llvm.ptr`）。因此 `scalar_copy(X, Y)` / `scalar_add(X, Y)` 生成的 LLVM IR 签名会从 `(ptr %0, ptr %1)` 变为 `(ptr %0, ptr %1, ptr %2)`。
-> - `2-1.sh` ~ `2.4.sh`（检查 IR/汇编与 `fsqrt.s`）和 `build_elf.py` 全部继续正常通过；
+> - `2-1.sh` ~ `2-4.sh`（检查 IR/汇编与 `fsqrt.s`）和 `build_elf.py` 全部继续正常通过；
 > - 因为 `make_elf()` 同步改为了 `with_context=True`，ELF 入口会自动把 `args` 传进最后一个参数，与新签名严格对齐。
 
 ## 2. 在 `backend/compiler.py` 打开 `with_context=True`

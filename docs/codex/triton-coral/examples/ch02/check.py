@@ -1,4 +1,9 @@
-"""Run a Chapter 2 checkpoint from the triton-coral repository root."""
+"""Run a Chapter 2 checkpoint from the triton-coral repository root.
+
+The ``elf``, ``pack`` and ``core0`` lessons require the 2.5 runtime wrapper.
+Against the skeleton backend they fail with "not ELF32 little endian" because
+``make_elf()`` still returns placeholder bytes; that failure is expected.
+"""
 
 import argparse
 from contextlib import contextmanager

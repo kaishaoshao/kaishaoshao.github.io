@@ -6,6 +6,7 @@ from base64 import b64decode
 from hashlib import sha256
 from itertools import count
 from threading import Lock
+from time import perf_counter
 
 from .grid import iter_program_ids
 from .runtime_abi import canonical_arg_kind, pack_frame, pack_runtime_args
@@ -147,13 +148,52 @@ class CoralDriver(DriverBase):
         return 0  # 首版只有一条串行流。
 
     def get_active_torch_device(self):
-        raise NotImplementedError("Torch device integration is outside G3")
+        # Coral 设备端使用显式 DeviceBuffer（或由适配层将 CPU torch.Tensor 同步进共享区）；
+        # 若宿主机安装了 PyTorch，返回 CPU 设备以便前端工具查询默认 dtype/shape。
+        import torch
+        return torch.device("cpu")
 
     def get_benchmarker(self):
-        raise NotImplementedError("Core0 G3 uses explicit execution measurements")
+        # 对接 triton.autotune：返回 (fn, quantiles=...) -> list[float] | float。
+        # 第 4 章用宿主 wall-clock 先跑通 autotune 流程；第 11.2 节接入硬件 mcycle 后，
+        # 若 transport 提供 last_cycles() 则优先按设备周期排序，避免仿真耗时干扰选型。
+        session = self.session
+
+        def bench(fn, quantiles=None, warmup=1, rep=3):
+            for _ in range(warmup):
+                fn()
+            samples = []
+            for _ in range(rep):
+                t0 = perf_counter()
+                fn()
+                t1 = perf_counter()
+                cycles = getattr(session.transport, "last_cycles", None)
+                samples.append(float(cycles()) if callable(cycles) else (t1 - t0) * 1e3)
+            samples.sort()
+            if quantiles is None:
+                return samples[len(samples) // 2]
+            return [samples[min(len(samples) - 1, int(q * len(samples)))] for q in quantiles]
+
+        return bench
 
     def get_current_target(self):
         return GPUTarget("coral", "coral-rv32", 1)
 
     def map_python_to_cpp_type(self, ty):
-        return {"i32": "int32_t", "*i32": "int32_t *"}[ty]
+        # 覆盖 2.4–8.5 全类型标量与指针，确保 FP32/FP16/BF16/I8 等内核无需再改 Driver。
+        base = {
+            "i1": "uint8_t", "i8": "int8_t", "i16": "int16_t",
+            "i32": "int32_t", "i64": "int64_t",
+            "u1": "uint8_t", "u8": "uint8_t", "u16": "uint16_t",
+            "u32": "uint32_t", "u64": "uint64_t",
+            "fp16": "uint16_t", "f16": "uint16_t", "bf16": "uint16_t",
+            "fp32": "float", "f32": "float",
+            "fp64": "double", "f64": "double",
+        }
+        if ty.startswith("*"):
+            inner = ty[1:]
+            if inner in base:
+                return f"{base[inner]} *"
+        if ty in base:
+            return base[ty]
+        raise KeyError(f"unsupported Coral driver type: {ty!r}")

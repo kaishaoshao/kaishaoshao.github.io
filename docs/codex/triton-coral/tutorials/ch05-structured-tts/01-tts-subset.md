@@ -132,6 +132,8 @@ static mlir::LogicalResult resolveStructuredState(
   --output "$CORAL_TEST_OUT/s4-structured-inputs"
 ```
 
+预期：打印 `FRONTEND ONLY (coral): 2 TTIR specializations verified.`；输出目录含 `S4.stride-broadcast.0.ttir` 与 `S4.loop.r3.0.ttir`。
+
 转换组件注册后，用 lit 核对四点：二维行步长仍由运行时参数决定，循环回边携带 offset，零次迭代保留初值，进入 Bufferization 前结构状态占位已经消除。设备测试沿用相同源码和参考值，分别检查二维 padding 与循环结果。 [阶段用例与参考](../../examples/stage_cases/s4_structured.py)
 
 接下来做 [5.2 二维地址分析](02-stride-layout.md)。Coral 自己的拟议方言从 [ch07 的核内 tile 表示](../ch07-matrix-zvt/02-tile-representation.md) 开始。

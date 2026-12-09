@@ -97,6 +97,8 @@ Value emitColumnSum(OpBuilder &builder, Location loc, Value input,
   --input-file="$CORAL_TEST_OUT/s4-control/S4.while.1.0.ttir"
 ```
 
+完成本节转换并复制 `dynamic-control.mlir` 后，预期：`mlir-opt`、`dump_ttir.py` 与两次 `FileCheck` 均退出码 0；`FileCheck` 成功时不输出内容。
+
 检查回边参数的数量、顺序和类型。`R=1` 保持运行时值，避免整数 1 被 JIT 隐式特化。真实 AOT/JIT 用例逐项对照 R 为 0、1、3 以及 FLAG 为 0、1 的结果。 [用例和参考](../../examples/stage_cases/s4_structured.py)
 
 ## 完整的循环状态检查代码

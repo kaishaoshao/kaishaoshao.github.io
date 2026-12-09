@@ -424,7 +424,7 @@ struct ConvertTritonCoralToLLVM
 复用 [1.1 的构建目录](../ch01-skeleton/01-toolchain-discovery.md)。在已有 `build/coral-llvm24` 上一次性配置输出目录，之后修改 C++ 只需构建 `triton` target。当前输出目录已对准 `python/triton/_C` 时，从第二条命令开始。
 
 ```bash
-cd /home/kaikai/work/coral/triton-coral
+cd "${CORAL_WORKSPACE:-$HOME/work/coral}/triton-coral"
 
 cmake -S "$PWD" -B "$PWD/build/coral-llvm24" \
   -DCMAKE_LIBRARY_OUTPUT_DIRECTORY:PATH="$PWD/python/triton/_C"
@@ -510,7 +510,7 @@ for name in (args.case,) if args.case else cases:
     print(f"PASS: {name} LLVM IR verified")
 ```
 
-### C. 回归 `third_party/coral/unittest/L02/2.4.sh`
+### C. 回归 `third_party/coral/unittest/L02/2-4.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -530,7 +530,7 @@ TRITON_ALWAYS_COMPILE=1 "$PWD/.venv/bin/python" "$PWD/third_party/coral/unittest
   /tmp/coral-ch02/scalar_hypot_f32.ll -o - | grep -wF fsqrt.s
 ```
 
-从仓库根目录运行 `bash "$PWD/third_party/coral/unittest/L02/2.4.sh"`。预期旧回归通过、三个 kernel 各打印一条 `PASS`、最后显示 `fsqrt.s`。这是编译验证。真、假掩码的实际读写行为在 [2.6 仿真测试](06-single-core-execution.md) 中用空指针和输出断言进一步验证。
+从仓库根目录运行 `bash "$PWD/third_party/coral/unittest/L02/2-4.sh"`。预期旧回归通过、三个 kernel 各打印一条 `PASS`、最后显示 `fsqrt.s`。这是编译验证。真、假掩码的实际读写行为在 [2.6 仿真测试](06-single-core-execution.md) 中用空指针和输出断言进一步验证。
 
 ## 4. 用转换日志调试 2.4
 
@@ -577,4 +577,4 @@ rg -n 'getelementptr|br i1|load float|phi float|store float' /tmp/coral-ch02/mas
 
 沿 `br i1` 的目标标签读 IR。读内存的 `load float` 应在第一个真分支，假分支直接进入汇合块。汇合块的 `phi float` 从真分支取加载结果，从假分支取 `0.0`。继续看第二个条件分支，`store float` 应只位于真分支。可以在分支外计算地址，内存访问本身必须受掩码保护。
 
-单个用例通过后，重跑 `2.4.sh` 做全节回归。下一节用这些 LLVM IR 接上裸机入口并链接静态 RV32 ELF。[2.5 裸机入口与 ELF](05-runtime-wrapper-and-elf.md)
+单个用例通过后，重跑 `2-4.sh` 做全节回归。下一节用这些 LLVM IR 接上裸机入口并链接静态 RV32 ELF。[2.5 裸机入口与 ELF](05-runtime-wrapper-and-elf.md)

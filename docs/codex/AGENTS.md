@@ -10,35 +10,41 @@
 
 ## Triton Coral 的固定文件
 
-- `triton-coral/plan.md`：第一次运行、逐阶段练习及实施参考。每课给出源码、命令、观察点和验收信号。
-- `triton-coral/tutorial.md`：后端开发实战教程总览与大纲。`triton-coral/tutorials/ch01-skeleton/`：已实现骨架的冒烟与调用链。`triton-coral/tutorials/ch02-scalar-single-core/`：正式选项、标量降低和首个单核 ELF 闭环。
-- `triton-coral/plan.json`：结构化计划数据，维护阶段、任务 ID、依赖、交付物、验收与状态。
-- `triton-coral/tasks.xlsx`：可筛选、可跟踪的任务表，以及方言、阶段验收和存储契约。
-- `triton-coral/examples/`：固定的语法样例、输入及独立参考、前端检查、阶段执行协议和测试框架自检。教程正文持续更新在 `plan.md`，不另建版本副本。
+- `triton-coral/README.md`：唯一的全书总目录与运行入口，包含完成度快照、章节导航、第一次运行、阶段验收、设计理念和常见问题。
+- `triton-coral/setup.md`：环境搭建与验收清单，记录工具链版本、固定提交、构建命令和常见故障。
+- `triton-coral/tutorials/`：`ch00-triton-ir/` 前置知识与 `chNN-*/` 章节目录；每章一个 README，每节按“目标与约束 → 核心代码 → 原理说明 → 验证步骤”组织。
+- `triton-coral/examples/`：可执行参考、ABI/协议实现、用例清单与文档校验器（`suite.py`、`stage_cases/`、`coverage_config.json`、`check_docs.py`、`test_suite.py`）。
+- Triton Coral 不再维护 `plan.md`、`tutorial.md`、`plan.json`、`tasks.xlsx` 和 `examples/check_plan.py`：它们在 `4daf766` 已合并进 README 与 tutorials，不要重新引入或引用。
 
-动手章节先列修改文件和插入点，再给代码、原理、增量编译命令及预期结果。优先在现有后端入口复用仓库已有的 MLIR/LLVM 转换。需要增加源文件时说明它在正式构建中的职责。
+## LLVM Coral Zvt 的固定文件
 
-源码布局统一见 `triton-coral/plan.md` 的「源码目录与职责」。每个改动批次标明何时建文件、由哪层调用、如何单独验证。S0-03、原生转换和正式编译接入各自验收。
+- `llvm-coral-zvt/README.md`：主题首页，说明补丁基线、`-mcpu`/调度模型的边界与阅读路径。
+- `llvm-coral-zvt/tutorial.md`：全书目录、每章产物、验收矩阵与最终命令。
+- `llvm-coral-zvt/chapters/`：第 0–7 章正文；每章一个 README，节文件按 `NN-topic.md` 命名。
+- `llvm-coral-zvt/examples/check_docs.py`：相对链接、锚点与代码围栏自检；改正文后运行。
 
-修改计划时，按变更范围同步上述文件，保持任务 ID、阶段、依赖和验收标准一致。状态以 `plan.json` 为准；若用户先在 Excel 中修改状态，应先核对并回写数据，不能用旧数据覆盖用户进度。
+## 状态与证据
 
-语法或测试范围变化时，同时核对 `plan.json` 的 `syntax_stages` 与 `examples/suite.py` 汇总的用例 ID。kernel 按首次引入的阶段放在 `examples/kernels/`，各阶段数据、参考值及负例放在 `examples/stage_cases/`。跨阶段共享同一 kernel。每个语法增量包含真实 Triton 源程序、独立参考、边界/负例设计、对应 lowering 与方言职责。测试框架自检和仅 TTIR 验证不得计作 Coral 执行通过；缺少真实适配器或证据应明确失败。类型扩展任务 S9-03 在 G5 后可独立推进，不以多核/DMA/Zvt/双缓冲为技术前置。 G9（S9-04）汇总单核矩阵与类型覆盖，是物理多核前置。按 plan.json 的 execution_policy.main_order 选择累计用例，保留任务与用例 ID；迁移记录的所属阶段以计划数据和用例清单为准。
-
-维护 `syntax_stages[].lesson_entry` 的开课命令、`tutorial_checkpoints` 的小阶段目标及测试和 `standard_test_gates` 的阶段出口。小阶段对应稳定任务 ID，区分源码检查、主机自检、设备用例及待补测试。S1/S2 用标准源程序做 AOT，S3 后累计验证 `kernel[grid](...)`。能从源码生成的 IR 用 `examples/lit` 核对。非法 IR 和内部边界用 verifier fixture，ABI 和运行行为用断言核验。
-
-任务要求、阶段和语法白名单统一维护在 `plan.json`，再同步正文和任务表，运行 `examples/check_plan.py --workbook` 防止漂移。测试协议2按逻辑访存及数据版本检查依赖；已验收的可选能力按执行模式登记并进入累计回归。ABI v3 的参考 codec 不代表固件已实现，必须由 S3-02 完成双端解析与真实六参数验收。
-
-## 保留进度和证据
-
-- 保留既有任务 ID、状态、完成证据和有意义的用户修改，不因重新生成而全部重置。
-- 新增任务使用新的唯一 ID。任务范围变化时明确说明需要复核的内容。
-- 区分计划、静态检查、构建成功和真实执行通过。不能把占位 ELF、手写固件的已有结果或模型规划写成 Triton 生成代码已经通过。
-- 日期使用 `Asia/Shanghai`。文件名保持稳定，更新日期写入正文或结构化字段。
-
-## 修改和提交检查
-
-- 修改前检查 Git 状态及适用的仓库说明，仅提交本次相关变更。
-- 检查本地相对链接、JSON 语法、任务 ID 唯一性和依赖无环；修改任务顺序时核对阶段出口。
+- 状态标签只使用四种：`[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]`，含义见 `triton-coral/README.md` 顶部。
+- 状态以 README 的章节清单为准。修改某节状态时同步章 README 与总目录两处，避免漂移；小节正文不带状态标签。
+- `[已验证]` 表示主线代码已按本节命令跑通并留下可复现产物；宿主编译、打包或 QEMU 验证也算，但正文必须写明未启动设备。
+- `[本地已验证]` 表示只在本地工作区验证，尚未进入主线，或缺少可复现命令与产物。
+- 阶段门禁（G2–G10）通过必须有设备或 RTL 证据，不能用宿主结果代替。
+- 区分计划、静态检查、构建成功和真实执行通过。占位 ELF、手写固件结果、模型规划不得写成 Triton 生成代码已通过。
+- 测试协议 2 按逻辑访存及数据版本检查依赖；ABI v3 的参考 codec 不代表固件已实现，真实六参数验收仍需设备证据。
 - 当前路线中，首个 AOT 单核闭环不得新增 TTS、Linalg、RVV、DMA、多核调度或自定义方言作为必要前置。
-- 修改 Excel 时保留表格、筛选、冻结窗格、公式和状态验证，并核对内容及显示效果。
-- 文档维护不夹带生成后的博客 HTML、带哈希的 CSS/JS、临时图片、缓存、调试日志或历史版本副本。
+
+## 写作约定
+
+- 动手章节先列修改文件与插入点，再给代码、原理、增量编译命令和预期结果。
+- 优先复用后端已有的 MLIR/LLVM 转换；新增源文件时说明它在正式构建中的职责。
+- 每节的验证命令必须给出可观察的通过字符串，不能只写“应成功”。
+- 能从源码生成的 IR 用 `examples/lit` 核对；非法 IR 和内部边界用 verifier fixture，ABI 与运行行为用断言核验。
+
+## 修改与校验
+
+- 修改正文后运行 `python3 -m unittest discover -s examples -p test_suite.py -q`。它包含链接与锚点检查、覆盖率配置一致性和主机自检。
+- 语法或用例变化时，同时核对 `examples/coverage_config.json` 与 `examples/suite.py` 的用例 ID；kernel 放在 `examples/kernels/`，各阶段数据、参考值和负例放在 `examples/stage_cases/`。
+- 新增章节时同步总目录、章 README 的小节目录、上一章/下一章导航，以及 `examples/check_docs.py` 可解析的相对链接。
+- 日期使用 `Asia/Shanghai`，并更新 `triton-coral/README.md` 顶部的“更新日期”。
+- 修改前检查 Git 状态，仅提交本次相关变更；不夹带生成后的博客 HTML、带哈希的 CSS/JS、临时图片、缓存、调试日志或历史版本副本。

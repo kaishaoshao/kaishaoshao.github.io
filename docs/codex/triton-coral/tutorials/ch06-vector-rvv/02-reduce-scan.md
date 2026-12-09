@@ -17,7 +17,17 @@
 
 累加使用 i32 位模式；每轮的输入指针、输出指针和余量同步更新。G5 首批用例只处理连续有效区。一般 mask 带空洞时仍要保留逐 lane 谓词，并明确 masked load 的 `other` 如何参与归约。
 
-下面是 `collectives.c` 的归约和扫描实现。将完整文件作为 RV32 设备叶函数交叉编译时，需要 ch04 的 `task_abi.h`。正式转换需要先从 `tt.reduce/tt.scan` 验证 combine、axis 和有效长度，才能用对应的设备入口。
+### 主线 MLIR 降级路由：何时走标准 Vector IR，何时走 RVV 叶函数？
+
+从第 5 章的结构化主线出发，`tt.reduce` 与 `tt.scan` 并不是直接跳过 MLIR 跳进 C 代码，而是按算子语义分两条清晰路径收敛到同一套 RVV 指令：
+
+| Triton 算子 | 推荐主线 MLIR 路径 | 最终 RVV 指令 / 备选叶函数 |
+| --- | --- | --- |
+| `tl.sum` / `tl.max` / `tl.min`（标准二元结合归约） | `tt.reduce` → `linalg.reduce` → [6.1 节 `RVVVectorizePipeline.cpp`](../../examples/ch06/RVVVectorizePipeline.cpp)（`vector.multi_reduction` → `llvm.vector.reduce.{add,smax,fmax}`） | LLVM RVV 后端直接生成 `vredsum.vs` / `vredmax.vs` / `vfredmax.vs`；也可在固定连续 `i32` 场景下路由到 `collectives.c` 校验基线 |
+| `tl.argmax` / `tl.argmin`（双返回：值 + 最左索引并列规则） | `tt.reduce` 含 `(val, idx)` 双路状态，标准 `llvm.vector.reduce` 无法直接表达“并列取最左索引” | 优先走 RVV 两遍叶函数（`vredmax.vs` 求极值 + `vmseq.vx` + `vfirst.m` 定位最左匹配），或降成带条件更新的 `scf.for` |
+| `tl.cumsum` / `tl.cumprod`（前缀扫描） | MLIR `vector` 方言无通用 `vector.scan` 直出 RVV `vslideup` | 在 `TritonToLinalg` / `LowerCollectives` 中校验轴与连续性后，发射对 RVV 叶函数（Hillis-Steele `vslideup.vx` + 跨段 `vslidedown.vx` carry 传递）的调用 |
+
+下面给出配套的 `collectives.c` 归约和扫描实现。将完整文件作为 RV32 设备叶函数交叉编译时，需要 ch04 的 `task_abi.h`。正式转换需要先从 `tt.reduce/tt.scan` 验证 combine、axis 和有效长度，才能用对应的设备入口。
 
 ```c
 static int32_t reduce(const int32_t *x, uint32_t n, int maximum) {
@@ -66,7 +76,15 @@ static void scan(const uint32_t *x, uint32_t *y, uint32_t n) {
 
 ## 3. 验证
 
-直接运行 [6.3 的命令](03-rvv-instructions.md#2-编译运行并检查指令)。覆盖 `N=1/3/37/1000` 的 sum/max、两个 argmax 边界和 37 个前缀结果。`rvv.dis` 保存归约和扫描指令，`ttir/` 供核对 combine 与 axis。
+直接运行 [6.3 的命令](03-rvv-instructions.md#2-编译运行并检查指令)：
+
+```bash
+qemu_rvv="${qemu_rvv:-qemu-riscv32}"
+"$CORAL_PYTHON" -B "$CORAL_TUTORIAL/ch06/run.py" \
+  --sdk "$CORAL_LLVM_ROOT" --out "$CORAL_TEST_OUT/ch06" --qemu "$qemu_rvv"
+```
+
+预期：`PASS ch06: 22 RV32/QEMU checks, VLEN 128 and 256`。QEMU 7.2 的准备见 README 的 6–9 章测试。覆盖 `N=1/3/37/1000` 的 sum/max、两个 argmax 边界和 37 个前缀结果。`rvv.dis` 保存归约和扫描指令，`ttir/` 供核对 combine 与 axis。
 
 ## 完整的单核 RVV 叶函数
 

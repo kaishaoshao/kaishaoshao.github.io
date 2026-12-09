@@ -4,7 +4,7 @@
 - **功能目标**：定义存储区域、权限、owner 及容量。
 - **支持语法**：`HBF, 3D DRAM, SRAM, DTCM 存储建模`
 - **涉及方言**：coral_mem 资源模型
-- **阶段标记**：`S7-01`（所属章节：第 9 章：单核多级存储与显式 DMA（coral_mem））
+- **所属章节**：第 9 章（CLI 门禁参数：`--stage S7`）
 - **实现注意**：HBF 对计算平面只读，3D DRAM 承担存储，DTCM 归对应核。地址窗口与物理容量分别记录。
 
 先通过 [ch08 单核语法验收](../ch08-single-core-coverage/02-single-core-acceptance.md)。ch09 的执行只使用 core0。后续四核路径见 [11.1](../ch11-multicore-memory/01-multicore-recovery.md)。
@@ -49,6 +49,27 @@ class Span:
         if (self.address | self.size) & 3:
             raise ValueError("NC_DMA_ALIGNMENT")
 ```
+
+### 编译期表示：`coral_mem` 方言如何把存储契约写进 IR
+
+为了让编译器在生成 DMA 计划之前就能静态捕获非法区域/方向/owner 错误，[examples/ch09/CoralMem.td](../../examples/ch09/CoralMem.td) 定义了显式数据搬运操作 `coral_mem.copy`（依赖 `coral_rt.event` 事件类型，可在第 10 章直接复用于多核控制面）：
+
+```tablegen
+def CoralMem_CopyOp : Op<CoralMem_Dialect, "copy"> {
+  let arguments = (ins I32:$source, I32:$target, I32Attr:$bytes,
+                       StrAttr:$from_region, StrAttr:$to_region,
+                       OptionalAttr<I32Attr>:$owner,
+                       Variadic<CoralRT_Event>:$dependencies);
+  let results = (outs CoralRT_Event:$done);
+  let hasVerifier = 1;
+}
+```
+
+`CoralMem_CopyOp::verify()`（见 [CoralMem.cpp](../../examples/ch09/CoralMem.cpp)）在 MLIR 验证阶段就强制执行与上面 `Span.check()` 完全一致的 4 条硬件铁律：
+1. `bytes > 0` 且 `bytes % 4 == 0`（4 字节 DMA 对齐）；
+2. `to_region != "hbf"`（HBF 对计算平面只读）；
+3. 源/目标涉及 `"dtcm"` 时必须提供合法 `owner`（本章限定 `owner == 0`）；
+4. 仅允许合法区域名（`hbf`、`dram`、`sram`、`dtcm`），提前拦截拼写或越权搬运。
 
 ## 4. 测试与验证代码
 使用固定 SDK 构建并运行现有模型。下列命令复跑该仓库的功能验证。

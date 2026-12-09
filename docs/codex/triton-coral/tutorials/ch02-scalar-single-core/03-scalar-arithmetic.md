@@ -244,6 +244,8 @@ struct ConvertTritonCoralToLLVM
 
 ## 3. 单元测试与一键验证（对应 `unittest/L02/scalar_add.py` 与 `2-3.sh`）
 
+本节验收在宿主完成（Triton 编译与宿主工具链检查），不启动 Coral 设备；设备执行见 [2.6 节](06-single-core-execution.md)。
+
 ### A. 编译测试脚本：`third_party/coral/unittest/L02/scalar_add.py`
 
 与你提交 `3704741e` 保持完全一致的目录和写法（在脚本内设置 `TRITON_BACKENDS_IN_TREE=1`，打印 TTIR 与 LLIR，并保存 `/tmp/coral-ch02/scalar_add.ll`）：

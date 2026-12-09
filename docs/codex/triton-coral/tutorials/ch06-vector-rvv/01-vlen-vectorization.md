@@ -4,7 +4,7 @@
 - **功能目标**：按目标 VLEN 和动态 VL 分段向量化。
 - **支持语法**：`跨 VLEN 逻辑块向量化切分`
 - **涉及方言**：vector 方言 / RVV 目标配置
-- **阶段标记**：`S5-01`（所属章节：第 6 章：向量归约、前缀扫描与 RVV 指令生成）
+- **所属章节**：第 6 章（CLI 门禁参数：`--stage S5`）
 - **实现注意**：物理 VLEN 来自当前配置。尾块必须使用动态 VL 或有效 mask，不得越界读取物理字节。
 
 ## 2. 把每轮长度和逐 lane 掩码分开
@@ -51,7 +51,7 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
    * 对应 bit[14:13]=11 与 bit[10:9]=11。第 7 章开启 Zvt 时再补充矩阵状态位。 */
   li t0, 0x6600
   csrs mstatus, t0
-  fscsr zero
+  csrw 0x003, zero
 ```
 
 ### 2) 升级 `third_party/coral/backend/compiler.py`（RVV 编译参数与叶函数静态链接钩子）
@@ -97,14 +97,63 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
 
 两个链接命令分别保留在各自的分支。将叶函数用到的项目头文件名登记进 `_RUNTIME_EXTRA_HEADERS`，预编译对象登记进 `_RUNTIME_EXTRA_OBJECTS`，让对应输入变化时缓存能失效。
 
-### 3) 在 5.6 的 `addCoralStandardLLVM()` 中挂载 Vector → LLVM
+### 3) 主线 MLIR 向量化管线：`Linalg → MLIR Vector → RVV LLVM IR`
 
-先在 5.6 已验证的布局与掩码契约上生成 Vector IR。若由 Linalg 向量化，应在对应运算退化为普通循环前执行。C++ 集成时，以 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp) 的 `addCoralStandardLLVM()` 为模板，在 `createConvertSCFToControlFlowPass()` 之后、`createFinalizeMemRefToLLVMConversionPass()` 之前加入 Vector→LLVM，并链接 `MLIRVectorToLLVM`。
+仅仅加一行 `createConvertVectorToLLVMPass()` 还不够——你必须把第 5 章 Bufferization 之后的 `linalg.generic` / `linalg.reduce` 真正向量化到 MLIR `vector` 方言，并在降到 LLVM IR 时锁死 **RV32 32-bit 索引**与**严格 IEEE-754 浮点归约顺序**。
+
+完整可编译实现已保存在 [examples/ch06/RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp)（已通过锁定 LLVM 24 `clang++ -std=c++20 -Wall -Wextra -Werror` 编译验证），核心 Pass 顺序如下：
+
+```text
+Bufferized Linalg (第 5 章产出)
+  │
+  ▼ 1. CoralLinalgVectorizePass      按 VLEN / elemBits 调用 linalg::vectorize()
+  │                                  （支持定长 vector<4xi32> 与可伸缩 vector<[4]xi32>）
+  ▼ 2. LowerVectorMultiReductionPass 把多维归约拆成 vector.reduction（InnerReduction）
+  ▼ 3. LowerVectorMaskPass           消解高阶 vector.mask 区域，保留 maskedload/store
+  ▼ 4. ConvertVectorToSCFPass        把带步长的 transfer_read/write 降为 SCF + masked 访存
+  ▼ 5. ConvertLinalgToLoopsPass      未向量化的复杂 Linalg Op 自动标量循环兜底（零回退风险）
+  ▼ 6. ConvertMathToLibm + SCF/MemRef + ConvertVectorToLLVM(force32BitVectorIndices=true)
+  │
+  ▼ LLVM RVV 后端 (llc/clang -march=rv32imf_zicsr_zve32x_zvl128b) -> vsetvli / vle32.v / vredsum.vs
+```
+
+关键 C++ 管线代码（节选自 [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp)）：
 
 ```cpp
-  // [6.1 新增] 把 vector.maskedload / maskedstore / reduction 降成 LLVM 向量与 masked intrinsic。
-  pm.addPass(mlir::createConvertVectorToLLVMPass());
+void addCoralVectorToRVVLLVM(mlir::PassManager &pm,
+                             unsigned vlenBits = 128,
+                             bool useScalable = false) {
+  // 1. 优先将规则 Linalg 运算与归约向量化到 MLIR Vector 方言（保留 vector.mask）。
+  pm.addNestedPass<mlir::func::FuncOp>(
+      createCoralLinalgVectorizePass(vlenBits, useScalable));
+  pm.addPass(mlir::createCanonicalizerPass());
+
+  // 2. 降级高维归约（vector.multi_reduction -> vector.reduction）与显式 vector.mask。
+  pm.addNestedPass<mlir::func::FuncOp>(mlir::vector::createLowerVectorMultiReductionPass(
+      mlir::vector::VectorMultiReductionLowering::InnerReduction));
+  pm.addNestedPass<mlir::func::FuncOp>(mlir::vector::createLowerVectorMaskPass());
+
+  // 3. 将带步长/掩码的 vector.transfer_{read,write} 拆成 SCF 循环或 maskedload/store。
+  pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertVectorToSCFPass());
+
+  // 4. 未被向量化的剩余 Linalg Op 自动回退标量循环兜底。
+  pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
+
+  // 5. 沿用第 5 章标准收口顺序，并在 Vector->LLVM 中禁用浮点重结合、锁定 32 位索引。
+  pm.addPass(mlir::createConvertMathToLibmPass());
+  pm.addPass(mlir::createSCFToControlFlowPass());
+  pm.addPass(mlir::memref::createExpandStridedMetadataPass());
+  pm.addPass(mlir::createLowerAffinePass());
+
+  mlir::ConvertVectorToLLVMPassOptions vectorOptions;
+  vectorOptions.reassociateFPReductions = false;
+  vectorOptions.force32BitVectorIndices = true;
+  pm.addPass(mlir::createConvertVectorToLLVMPass(vectorOptions));
+  // 后续接 FinalizeMemRefToLLVM / ArithToLLVM / MathToLLVM / FuncToLLVM / CFToLLVM / UBToLLVM。
+}
 ```
+
+> **为什么把 `reassociateFPReductions` 设为 `false`？** 浮点加法不满足结合律；开启重结合会改变 `tl.sum` 的舍入误差，破坏第 8 章严格的 IEEE-754 数值对齐。CMake 中需补充链接 `MLIRVectorTransforms`、`MLIRVectorToSCF`、`MLIRVectorToLLVM`。
 
 ## 4. 核对 lowering 与设备证据
 
@@ -122,3 +171,7 @@ rg 'llvm\.intr\.masked\.(load|store)' "$CORAL_TEST_OUT/masked-copy-llvm.mlir"
 ```
 
 第一组命令应看到 LLVM masked load 和 store。若后续 lowering 需要同时传递 mask 和有效向量长度，可查看 LLVM `llvm.vp.*` 对应操作。手写的 `vector<8xi32>` 只用于观察语义，后端根据 VLEN 和实际 `vl` 生成分段代码。第二组命令生成现有 37 元素用例的 TTIR。调试后端时可另做非连续 mask 对照。在输出的未选 lane 和尾部预填哨兵值，检查只有选中的位置被写回；同时检查访存轨迹或边界保护，防止被屏蔽的地址实际发生读取。设备指令证据的核对步骤见 [6.3](03-rvv-instructions.md)。
+
+## 可选进阶优化：面向 RVV 单位步长的循环交换（Pass 6）
+
+在进入 `CoralLinalgVectorizePass` 之前，若 2D `linalg.generic` 沿列遍历行主序张量，RVV 后端只能发射低效跨步加载 `vlse32.v`。挂接 [CoralLoopInterchangePass.cpp](../../examples/ch08/passes/CoralLoopInterchangePass.cpp) 按 stride-1 打分并调用 `linalg::interchangeGenericOp()` 后，实测 `32×32×i32` 列主序加法 **`vlse32.v` 从 `2 → 0`（−100%）、转为连续 `vle32.v`（`0 → 2`）**，RV32V 指令数从 `70 → 60`（**−14.3%**），详见 [8.6 节第 7 节](../ch08-single-core-coverage/06-single-core-optimizations.md#7-优化六面向-rvv-单位步长的循环交换coralloopinterchangepasscpp)。

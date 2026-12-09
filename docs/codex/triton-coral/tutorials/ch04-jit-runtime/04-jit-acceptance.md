@@ -196,4 +196,7 @@ finally:
 
 把 `CORAL_ADAPTER` 设置为真正驱动 Coral RTL 或硬件的绝对脚本路径。想先看请求可用 `--emit-only`，此时只会产生请求文件。`examples/ch04/run.py` 是单独的参考验收入口，它的报告不能作为协议 2 的设备响应。
 
-先看 `S1.copy.jit` 和 `S2.vector-add.jit` 的真实读回，随后确认 `S3.zero-grid` 的 launch 数为零、输出仍是哨兵。`S3.abi-v3.jit` 应返回 11，`S3.abi-v3-order.jit` 应返回 −2004195。AOT 的 `S3.abi-v2-capacity` 确认旧容量被明确诊断。主机测试只验证调用顺序，阶段通过还须检查这些设备记录。下一课进入 [TTS 与结构化 lowering](../ch05-structured-tts/01-tts-subset.md)。
+先看 `S1.copy.jit` 和 `S2.vector-add.jit` 的真实读回，随后确认 `S3.zero-grid` 的 launch 数为零、输出仍是哨兵。`S3.abi-v3.jit` 应返回 11，`S3.abi-v3-order.jit` 应返回 −2004195。AOT 的 `S3.abi-v2-capacity` 确认旧容量被明确诊断。主机测试只验证调用顺序，阶段通过还须检查这些设备记录。
+> **提前体验官方教程与 `@triton.autotune`**：因为第 2.4–4.3 节已经打通 FP32 标量/1D Block、`CoralDriver` 全类型映射与 `get_benchmarker()`，完成本节后你就可以提前跳到 [8.3 节](../ch08-single-core-coverage/03-official-fp32-vector-add.md) 试跑 Triton 官方 `01-vector-add.py`（FP32 Vector Add），也可以直接测试 `@triton.autotune` + `triton.Config` 的配置选择流程。
+
+下一课进入 [TTS 与结构化 lowering](../ch05-structured-tts/01-tts-subset.md)。

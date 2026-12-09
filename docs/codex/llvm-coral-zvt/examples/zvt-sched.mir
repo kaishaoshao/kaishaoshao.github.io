@@ -1,0 +1,14 @@
+---
+name: zvt_sched_test
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $x10, $x11, $x12, $x13, $v8, $v9
+
+    MSETMTYPE $x10, $x11, implicit-def $vtype, implicit-def $vl
+    PseudoVTZERO $t0, implicit $vtype, implicit $vl
+    PseudoVTLE8 $x12, $x13, implicit $vtype, implicit $vl
+    PseudoVTMMS_TVV $t0, killed renamable $v8, killed renamable $v9, implicit $vtype, implicit $vl
+    renamable $v8 = PseudoVTMV_V_T_E8 $x12, implicit $vtype, implicit $vl
+    PseudoRET implicit $v8
+...

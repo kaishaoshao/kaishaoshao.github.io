@@ -4,7 +4,7 @@
 - **功能目标**：完成 Bufferization、资源检查及 LLVM 降低。
 - **支持语法**：`张量内存化与 LLVM 降级`
 - **涉及方言**：bufferization / memref -> LLVM
-- **阶段标记**：`S4-05`（所属章节：第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization））
+- **所属章节**：第 5 章（CLI 门禁参数：`--stage S4`）
 - **实现注意**：临时 buffer 必须在 DTCM 容量内，并能证明释放或复用。降低后的 LLVM IR 要通过目标 verifier。
 
 ## 2. 从 Linalg tensor 跑到 MemRef
@@ -186,3 +186,11 @@ void kernel_entry(const void *frame) {
   *(volatile uint32_t *)(uintptr_t)args->done = 1u;
 }
 ```
+
+## 可选进阶优化：DTCM 约束 Tiling 与静态内存复用（Pass 2 & Pass 3）
+
+本节基础版 `scratch.py` 采用“全体同时存活”线性累加，复杂算子很容易撞 32 KiB DTCM 红线。可在 Bufferization 前后挂接两个可编译 MLIR C++ Pass：
+1. **DTCM 预算驱动自动 Tiling（Bufferization 之前）**：[CoralDTCMTilingPass.cpp](../../examples/ch08/passes/CoralDTCMTilingPass.cpp) 按可用 DTCM（24 KiB 安全上限，双缓冲折半）自动切分 `linalg.matmul` / 大 `linalg.generic`——实测 `128×128×64` INT8 Matmul 工作集从 `81,920 B → 2,048 B`（**−97.5%**），严丝合缝装入 DTCM；
+2. **基于存活区间的静态 Arena 复用（Bufferization 之后）**：[CoralStaticMemoryPlanner.cpp](../../examples/ch08/passes/CoralStaticMemoryPlanner.cpp) 用 First-Fit 区间着色把互不重叠的 `memref.alloc` 改写为单一静态 `memref.alloca` + `memref.view`——实测 4 阶段 4 KiB 流水缓冲峰值从 `16,384 B → 8,192 B`（**−50.0%**），**`malloc` 调用 `4 → 0`**，RV32 指令 `90 → 63`（**−30.0%**）。
+
+完整实测 IR 与验证命令见 [8.6 节：单核编译器进阶优化总览](../ch08-single-core-coverage/06-single-core-optimizations.md)。

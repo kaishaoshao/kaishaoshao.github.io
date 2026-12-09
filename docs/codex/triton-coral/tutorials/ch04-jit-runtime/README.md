@@ -2,6 +2,8 @@
 
 接通标准 `kernel[grid](...)` JIT 分派、设备 Buffer 生命周期管理、支持多运行参数的 ABI v3 帧以及可复现的 JIT 特化缓存。
 
+> **可运行性**：`examples/ch04/` 的 11 项 QEMU 参考可直接运行；G3 的正式验收需要适配器与 Coral 设备/RTL。
+>
 > **本章定位**：正式后端单核 JIT 练习与独立参考原型：`examples/ch04/` 提供独立可运行的 Python 受限 TTIR→C 参考编译器与 QEMU 测试，便于提前核对 driver/ABI/缓存契约。
 
 先完成第 3 章的 C++ lowering 和静态 ELF。按 4.1–4.3 保存完整源码后，4.4 直接运行正式后端，在 QEMU 上核对同一 kernel 对象的结果。

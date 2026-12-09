@@ -4,7 +4,7 @@
 - **功能目标**：把 copy、launch、wait 和回写串成有序计划。
 - **支持语法**：`coral_mem.copy` 与数据版本依赖
 - **涉及方言**：DMA 计划方言
-- **阶段标记**：`S7-03`（所属章节：第 9 章：单核多级存储与显式 DMA（coral_mem））
+- **所属章节**：第 9 章（CLI 门禁参数：`--stage S7`）
 - **实现注意**：消费者等待生产者可见完成。每次搬入和回写都要关联实际 buffer 版本。
 
 ## 2. 生成单核串行计划
@@ -33,7 +33,7 @@ PY
 ## 3. 解释说明与注释
 
 [controller.c](../../examples/ch09/controller.c) 给出单核串行执行器。它先写 DMA 地址、长度和 tag，再启动并等待最终状态、tag 与 progress。到达可见完成后才放行后继。kernel 用 v2 帧启动 core0，等待 done 和 WFI 后才回写。任一任务出错立刻终止本次计划；平台必须确认停止或复位后才重启下一会话。
-DMA 校验地址和长度至少 4 字节对齐、范围合法且不重叠。最后一个写响应成功后发布完成。固件同时核对 `DONE_TAG` 与搬运进度，再让依赖开始。满四核的分层用例提交 28 个任务，包含 24 次 DMA。最后的 SRAM 搬运供测试台读回。Triton 端的 copy/launch/wait lowering 仍需要对接这套 C 接口。
+DMA 校验地址和长度至少 4 字节对齐、范围合法且不重叠。最后一个写响应成功后发布完成。固件同时核对 `DONE_TAG` 与搬运进度，再让依赖开始。本章严格限定在单核 core0 串行执行（每个 tile 固定提交 4 步任务：3 次 DMA + 1 次 core0 计算）；满四核分层调度（28 个任务、24 次 DMA）见 [11.1 节](../ch11-multicore-memory/01-multicore-recovery.md)。Triton 端的 copy/launch/wait lowering 仍需要对接这套 C 接口。
 
 控制器真正消费的是 `PlanTask` 数组。下面是 [controller.c](../../examples/ch09/controller.c) 中的串行调度入口。只有 `copy_sync()` 或 `launch_sync()` 成功返回才推进 `completed`，下一条任务才能使用新版本的数据。
 
@@ -60,6 +60,26 @@ uint32_t run_plan(const PlanTask *tasks, unsigned count, uint32_t entry,
   return 0;
 }
 ```
+
+### 主线编译器如何对接这套 4 步有序计划？
+
+第 2–8 章生成的计算核 ELF **完全不用重写**——核内 kernel 仍然假设输入/输出已在自己本地 DTCM（`0x00010100` / `0x00011000`）。第 9 章在宿主/控制面新增的是一层**外层数据搬运与启动计划**：
+
+```text
+Triton Kernel (Ch05/Ch08 已编译为 core0 ELF) + 9.2 节推导出的合法 Tile/DMA 段
+  │
+  ▼ 控制面计划构造 (coral_mem + coral_rt IR -> PlanTask[] 数组)
+  │   Step 1: %e1 = coral_mem.copy  HBF[src]  -> DRAM[stage]       (wait=0, signal=1)
+  │   Step 2: %e2 = coral_mem.copy  DRAM[stage] -> DTCM0[in]       (wait=1, signal=2, owner=0)
+  │   Step 3: %e3 = coral_rt.launch @kernel core_mask=1 args=(...) (wait=2, signal=3)
+  │   Step 4: %e4 = coral_mem.copy  DTCM0[out] -> DRAM[dst]        (wait=3, signal=4, owner=0)
+  │   Step 5:       coral_rt.wait   %e4
+  ▼
+PicoRV32 控制固件 controller.c::run_plan() 严格按 wait==completed 推进并核对 DONE_TAG
+```
+
+- **同核严格串行**：在 core0 单核模式下，Step 2 搬入 DTCM 完成后才允许 Step 3 启动 core0，Step 3 看到 `done=1` 且 core0 进入 `WFI` 后才允许 Step 4 回写，彻底杜绝 DMA 与计算核争用同一块 DTCM。
+- **向上演进到第 11 章双缓冲**：第 11.3 节只需把同一个 4 步模板复制到两个不同核（core0 + core1）的两条 lane，就能在不违反同核互斥的前提下让一条 lane 的 DMA 与另一条 lane 的计算真正硬件重叠。
 
 ## 4. 测试与验证代码
 

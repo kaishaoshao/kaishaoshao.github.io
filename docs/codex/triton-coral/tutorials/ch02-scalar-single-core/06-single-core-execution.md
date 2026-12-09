@@ -167,6 +167,6 @@ done
 
 关于原本分散在底层集成中的两部分内容，已按职责归位到更合适的章节：
 - **ELF32 `PT_LOAD` 段解析与 `.bss` 清零加载器**：放在 [第 4 章 4.1 节](../ch04-jit-runtime/01-driver-dispatch.md)（`runtime_elf.py`），随 `CoralUtils.load_binary()` 一起实现。
-- **多级存储 DMA 与多核队列联调**：放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)；已有宿主 AOT 打包与整机核验脚本仍保留在 [examples/ch02/check_pack.py](../../examples/ch02/check_pack.py) 与 [examples/ch02/check.py](../../examples/ch02/check.py) 供查阅。
+- **多级存储 DMA 与多核队列联调**：放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)；已有宿主 AOT 打包与整机核验脚本仍保留在 [examples/ch02/check_pack.py](../../examples/ch02/check_pack.py) 与 [examples/ch02/check.py](../../examples/ch02/check.py) 供查阅。（`elf`/`pack`/`core0` 是 2.5 之后的检查点；骨架阶段会因 `make_elf()` 返回占位字节而失败，属预期。）
 
 下一步进入 [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](../ch03-block-mask/00-abi-v2-program-context.md)，把单标量扩展到一维规则张量 Block 与三维逻辑 Grid。

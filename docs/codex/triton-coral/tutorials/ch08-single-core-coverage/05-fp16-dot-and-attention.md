@@ -91,3 +91,5 @@ void _mlir_ciface_coral_accumulate_f16(const MatrixDescriptor *a_desc,
   coral_dot_f16_f32(a, b, c, 16, 16, 16, 16, 16, 16);
 }
 ```
+
+完成单核全部算子与官方工作负载后，进入单核编译器进阶优化总收口（7 大 MLIR 优化 Pass 与零 `entry.c` IR 级入口内联）：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)。

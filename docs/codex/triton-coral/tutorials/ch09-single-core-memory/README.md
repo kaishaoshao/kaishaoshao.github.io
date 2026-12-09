@@ -2,6 +2,8 @@
 
 为 HBF、3D DRAM、共享 SRAM 与核私有 DTCM 建立区域权限和容量模型，从 mask/stride 推导合法 DMA 段，在 core0 验证完整搬入、计算、写回与故障恢复。
 
+> **可运行性**：`examples/ch09/` 的 68 项 DMA 模型与 Coral ELF 生成可直接运行；G7 的正式验收需要真实 DMA 与设备/RTL。
+>
 > **本章定位**：阶段号说明：保留 `S7` 阶段编号，置于单核语法收口（第 8 章）之后，先在单核验证多级存储再进入物理多核。`examples/ch09/` 提供宿主 DMA 模型与 Coral RV32 ELF 构建。
 
 ## 本章小节目录

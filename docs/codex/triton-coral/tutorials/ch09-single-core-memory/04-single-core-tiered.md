@@ -32,6 +32,31 @@
 
 参考 runner 只为主用例生成真实镜像；边界矩阵在模型中执行。选其中的尾块、超容量和输出失败用例接真实 RTL，再把 [官方教程盘点](../ch08-single-core-coverage/02-single-core-acceptance.md#5-用官方-pythontutorials-交叉检查) 中已通过 G9 的 kernel 纳入多级存储回归。
 
+### 编译器侧 C++ 发射器：`examples/ch09/EmitTieredDmaPlan.cpp`
+
+除了 Python 原型 `plan.py`，正式 MLIR 后端直接通过 [EmitTieredDmaPlan.cpp](../../examples/ch09/EmitTieredDmaPlan.cpp) 把每个合法 tile 的地址描述构造成可静态校验的 `coral_mem` + `coral_rt` 控制面 IR（已集成进 [check_dialects.py](../../examples/ch10/check_dialects.py) 随 TableGen 头文件一并通过 LLVM 24 `-Wall -Wextra -Werror` 编译校验）：
+
+```cpp
+// 按顺序发射 core0 单核分层 5 步控制面 IR（自动触发 CopyOp::verify 与 LaunchOp::verify）：
+// 1. HBF -> 3D DRAM（无前驱，不涉及 DTCM 故 owner 为空）
+auto copyInDram = mem::CopyOp::create(
+    builder, loc, eventTy, c32(tile.hbfInputAddr), c32(tile.dramStageAddr),
+    bytesAttr, hbfAttr, dramAttr, IntegerAttr{}, ValueRange{});
+// 2. 3D DRAM -> core0 DTCM（等待 Step 1，强制绑定 owner = 0）
+auto copyInDtcm = mem::CopyOp::create(
+    builder, loc, eventTy, c32(tile.dramStageAddr), c32(tile.dtcmInBusAddr),
+    bytesAttr, dramAttr, dtcmAttr, core0Owner, ValueRange{copyInDram.getDone()});
+// 3. 启动 core0 计算核（core_mask = 1，传入核内局部地址 0x10100 / 0x11000）
+auto launch = rt::LaunchOp::create(
+    builder, loc, eventTy, kernelSym, gridAttr, /*core_mask=*/1,
+    kernelArgs, ValueRange{copyInDtcm.getDone()});
+// 4. core0 DTCM -> 3D DRAM 回写，并显式 wait 等待总线可见完成
+auto copyOutDram = mem::CopyOp::create(
+    builder, loc, eventTy, c32(tile.dtcmOutBusAddr), c32(tile.dramOutputAddr),
+    bytesAttr, dtcmAttr, dramAttr, core0Owner, ValueRange{launch.getDone()});
+rt::WaitOp::create(builder, loc, copyOutDram.getDone());
+```
+
 ## 3. G7 设备验收
 
 在真实适配器中实现预置 HBF、镜像装载、trace 收集和错误注入后运行：

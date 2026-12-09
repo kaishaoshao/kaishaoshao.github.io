@@ -4,7 +4,7 @@
 - **功能目标**：把二维计算和转置表示为 Tensor/Linalg 操作。
 - **支持语法**：`tl.trans, tl.reshape 转置与张量重排`
 - **涉及方言**：linalg.generic / tensor 方言
-- **阶段标记**：`S4-04`（所属章节：第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization））
+- **所属章节**：第 5 章（CLI 门禁参数：`--stage S4`）
 - **实现注意**：转置用例将 2×4 输入重排为 4×2。形状、步长和计算必须沿流水线传递。
 
 ## 2. 用索引映射表达列广播
@@ -249,3 +249,11 @@ def lower_transpose(path, *, buffer_form=False):
 }}
 """
 ```
+
+## 可选进阶优化：Linalg 逐元素融合与 Transpose 折叠（Pass 1）
+
+在把本节生成的 `linalg.generic` 与 `linalg.transpose` 送入 [5.5 节](05-bufferization-llvm.md) Bufferization 之前，可挂载 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp)（限制单消费者且输入 `< 6`，防止 RV32 寄存器溢出）：
+- **逐元素融合**：Softmax 核心链（`sub → exp → mul`，256×f32）`memref.alloc` 从 `3 → 1`（DTCM `3,072 B → 1,024 B`，**−66.7%**），RV32 指令 `87 → 66`（**−24.1%**）；
+- **零拷贝 Transpose 折叠**：`linalg.transpose + add`（`32×32×f32`）直接将 `(d0, d1) -> (d1, d0)` 吸收进下游 `indexing_maps`，消除转置中间缓冲（DTCM `8,192 B → 4,096 B`，RV32 指令 `103 → 80`）。
+
+完整前后 IR 对照与一键复现见 [8.6 节：单核编译器进阶优化总览](../ch08-single-core-coverage/06-single-core-optimizations.md)。

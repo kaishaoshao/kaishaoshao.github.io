@@ -4,7 +4,7 @@
 - **功能目标**：建立可解释的单缓冲性能基线。
 - **支持语法**：`性能剖析与分项耗时模型`
 - **涉及方言**：耗时基线评估
-- **任务标记**：`S9-01`（历史保留任务 ID，归属阶段 `S10`：第 11 章 多核分层与执行优化）
+- **所属章节**：第 11 章（CLI 门禁参数：`--stage S10`）
 - **实现注意**：模型周期和宿主耗时分开。预热策略、配置和输入应可复现。
 
 ## 2. 核心代码实现
@@ -32,11 +32,26 @@ python3 experiments/multicore/tools/ncoral.py op list
 python3 experiments/multicore/tools/ncoral.py op run gemm --rows 7
 ```
 
+在已构建的 `coralnpu` 工作区，预期：`op run gemm --rows 7` 退出码 0，并写出包含数值检查与计数的 `profile.json`；`op list` 列出 23 项 RVV 用例。
+
 已有记录覆盖 23 项 RVV RTL 用例和 5 项报告校验，ADD 从 1 到 128 元素的总退休指令由 41 增至 416。命令输出的 `profile.json` 记录数值检查、实际计数和镜像版本。这份基线对应已有 C/RVV 算子。[指标口径](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/operator_profiling.md) · [验证结果](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/profiling_verification.md)
 
 ## 5. 记录对照运行
 
 [同一构建脚本](../../examples/ch11/check_firmware.py) 生成 `controller-1.elf` 与 `controller-2.elf`。两者共享 `tile-add.elf` 和同一份输入，以 `CORAL_LANES` 区分。宿主回调的 `overlap` 计数只验证资源允许重叠。设备对照时用同一仿真器和时钟，分别保存开始和结束周期及读回状态。实际重叠用两个设备执行区间的交集验证。
+
+### 单缓冲周期拆分基线与 `triton.autotune` 对接
+
+运行本节配套的离散事件基线分析器 [examples/ch11/analyze_overlap.py](../../examples/ch11/analyze_overlap.py)，可以直接观测单缓冲（`lanes=1`）下的分项周期瓶颈：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch11/analyze_overlap.py
+```
+
+- **257 元素 `tile_add`（17 tiles，单缓冲）**：总跨度 `3,400 cyc`，其中 DMA 占 `1,530 cyc`（利用率 `45.0%`）、计算核占 `1,870 cyc`（利用率 `55.0%`），**跨核重叠周期 = `0`**；
+- **`17×19×35` 分块矩阵（16 tiles，单缓冲）**：总跨度 `6,400 cyc`，其中 DMA 占 `2,240 cyc`（`35.0%`）、计算核占 `4,160 cyc`（`65.0%`），**跨核重叠周期 = `0`**。
+
+> **对接第 4 章 `triton.autotune`**：将本节 `CoralCounterSample` 读出的设备 `mcycle` 差值暴露为传输层的 `transport.last_cycles()` 后，[4.1 节 `CoralDriver.get_benchmarker()`](../ch04-jit-runtime/01-driver-dispatch.md) 会自动从宿主墙钟时间切换为**真实芯片周期排序**，使 `@triton.autotune` 不再受仿真器宿主速度干扰。
 
 ## 6. 进阶优化：入口层内联与 IR 级包装（ThinLTO 与 CoralKernelEntryPass）
 
@@ -60,6 +75,8 @@ run(clang, *target, "-O2", "-flto=thin", "-ffreestanding", "-fno-stack-protector
 - **适用场景**：已经满足性能目标，只希望压缩 ITCM 体积与函数调用开销。
 
 ### 台阶 2：成熟编译器终极标准——IR 级 `CoralKernelEntryPass`（零 `entry.c`）
+
+> **完整可编译实现与实测数据已落地**：见 [examples/ch08/passes/CoralKernelEntryPass.cpp](../../examples/ch08/passes/CoralKernelEntryPass.cpp) 与 [8.6 节第 8 节](../ch08-single-core-coverage/06-single-core-optimizations.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp)（实测原始 `.text` 从 `144 B → 100 B`（−30.6%），指令数 `37 → 26`（−29.7%），0 次 `call`）。
 
 如果希望同时**彻底去掉临时 `entry.c` 和第二次 `clang` 进程调用**（降低 JIT 编译延迟），可在 `make_llir()` 末尾（LLVM Dialect / LLVM IR 层）新增一个 `CoralKernelEntryPass`：
 

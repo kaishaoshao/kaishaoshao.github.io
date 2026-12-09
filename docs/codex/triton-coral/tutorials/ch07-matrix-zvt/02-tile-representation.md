@@ -9,7 +9,7 @@ TTIR: tt.dot %a, %b, %c
   ──▶ [DotToLinalg.cpp]          linalg.matmul ins(%a, %b) outs(%c)（张量值语义）
   ──▶ [One-Shot Bufferize]       linalg.matmul ins(%a_m, %b_m) outs(%c_m)（memref 缓冲语义）
   ──▶ [LowerCoralTile.cpp 阶段 1] coral.tile_mma %a_m, %b_m, %c_m {lhs_signed = true, rhs_signed = true}
-                                  ▲ 在这一层执行 CoralDialect Verifier，校验形状/符号/别名/副作用！
+                                  ▲ 在这一层执行 CoralDialect Verifier，校验形状/符号/同一 SSA 值的别名/副作用！
   ──▶ [LowerCoralTile.cpp 阶段 2] func.call @coral_zvt_accumulate_i8(%a_m, %b_m, %c_m)（或未来直降内联 Zvt intrinsic）
 ```
 
@@ -99,7 +99,8 @@ LogicalResult TileMmaOp::verify() {
   if (!isValidTile(a) || !isValidTile(b) || !isValidTile(c))
     return emitOpError("requires rank-2 contiguous static-shape memref tiles");
 
-  // 2. 禁止累加目标 C 与乘数 A/B 别名，避免写回覆盖尚未读完的输入。
+  // 2. 禁止累加目标 C 与乘数 A/B 是同一个 SSA 值，避免写回覆盖尚未读完的输入；
+  //    subview/offset 部分重叠不在 verifier 的可见范围内。
   if (getAcc() == getLhs() || getAcc() == getRhs())
     return emitOpError("accumulator memref must not alias input operands");
 
@@ -167,7 +168,7 @@ def load_dialects(self, context):
 
 ## 3. 两阶段 Lowering、流水线挂接与硬件微内核打包
 
-[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 把矩阵降级清晰拆成两步（同时支持 INT8 `16×32×16` 与 8.5 节 FP16 `16×16×16`）：
+[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 把矩阵降级清晰拆成两步（同时支持 INT8 `16×16×32`（按 `M×N×K` 记号，即操作数 `A[16×32] × B[32×16] → C[16×16]`）与 8.5 节 FP16 `16×16×16`）：
 
 用 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp) 将 5.6 的标准下降链接入 C++ 后，在 `addCoralStandardLLVM()` 的最开头（**位于 `OneShotBufferize` 之后、`createConvertLinalgToLoopsPass()` 之前**）插入两阶段改写 Pass，即可让匹配的 `linalg.matmul` 先收口为 `coral.tile_mma`（接受 `TileMmaOp::verify()` 核对）再降为 `func.call`，其余通用算子继续走原有循环/向量路径：
 
@@ -424,3 +425,9 @@ void mlir::coral::populateCoralTileToDeviceCallPatterns(RewritePatternSet &patte
   patterns.add<CoralTileToDeviceCall>(patterns.getContext());
 }
 ```
+
+## 可选进阶优化：显式 Zvt `linalg.pack` 外提与 Matmul Epilogue 融合（Pass 4）
+
+为了避免每次遍历 M-tile 都重复把权重 `B` 打包成 Zvt `16×16×4` K-major 布局，可在 Bufferization 前挂接 [CoralZvtPackingPass.cpp](../../examples/ch08/passes/CoralZvtPackingPass.cpp)（调用 `linalg::pack(matmul, {16, 16, 4})` + `LICM`）：
+- 实测 `64×64×64` INT8 Matmul 中不依赖 `%m` 的 `linalg.pack %B` 会被自动外提到 `scf.for` 之外，**权重打包次数从 `4 次 → 1 次`（−75.0%）**；
+- 配合 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp) 的 `tileConsumerAndFuseProducersUsingSCF`，还可把下游 `bias + relu` 直接融进 `16×16` 输出块内，详见 [8.6 节第 5 节](../ch08-single-core-coverage/06-single-core-optimizations.md#5-优化四layout-优化transpose-折叠与-zvt-linalgpack-外提coralzvtpackingpasscpp)。

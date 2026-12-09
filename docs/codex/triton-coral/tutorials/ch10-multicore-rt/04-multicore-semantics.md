@@ -4,7 +4,7 @@
 - **功能目标**：对比 core0 与共享 SRAM 多核（1/2/4 核）执行结果，验收多核调度严格保持 Triton program 语义。
 - **支持语法**：三维逻辑 Grid（`3×5×5 = 75` programs）与共享 SRAM 矩阵（`17×19×35`）多核分派。
 - **涉及方言**：`coral_rt` 与 G6 验收门禁。
-- **任务标记**：`S6-04`（所属章节：第 10 章 / 阶段 S6）。
+- **所属章节**：第 10 章（CLI 门禁参数：`--stage S6`）
 - **实现注意**：在整个执行轨迹中检查每个逻辑 program 的唯一执行、合法 `core_id`、正确的逻辑坐标映射以及同核不重叠约束。继续保持一个 program 由一个核完整执行。
 
 ## 2. 核心验证逻辑与轨迹契约
@@ -38,6 +38,33 @@ need(not any(a["core"] == b["core"] and overlap(a, b) for b in launches[i + 1:])
 - **逻辑坐标与物理核解耦**：多核调度只改变 program 落到哪一个物理核以及执行顺序，不改变 `tl.program_id(0/1/2)` 与 `tl.num_programs(0/1/2)` 的语义。`core_id` 仅用于资源隔离与轨迹审计，不能替代逻辑坐标。
 - **跨核并发边界**：本节验收的 Grid 与矩阵输出按 program / tile 互不相交。若后续启用跨核原子竞争、共享内存序或跨核协作进展，必须补充专门的并发与内存序测试用例，不能由无竞争用例代替签核。
 - **当前原型边界**：本仓库当前提供完整的宿主轨迹契约单测与请求生成器（`--emit-only`）；真实多核硬件/RTL 数值与轨迹验证需通过 G6 设备适配器完成。
+
+### 硬件控制面握手：`examples/ch10/mmio_backend.c` 如何把逻辑 PID 写入指定物理核
+
+多核语义不漂移的关键，在于控制核固件 [mmio_backend.c](../../examples/ch10/mmio_backend.c) 严格区分**逻辑三维坐标**与**目标物理核寄存器窗口**：
+
+```c
+/* 节选自 examples/ch10/mmio_backend.c::start_task() */
+unsigned core = (unsigned)__builtin_ctz(task->core_mask); // 每次提交严格单比特选中 1 颗核
+CoralGrid coord;
+if (coral_grid_coord(context->grid, task->program_id, &coord)) return NC_INVALID;
+
+uint32_t done = SHARED_BASE + 0xc00u + 4u * core;         // 每核独立完成槽：0x20000C00 + 4*core
+write32(done, 0);
+const uint32_t frame[] = {
+    2, sizeof(NcKernelArgs),
+    coord.x, coord.y, coord.z,                            // 写入逻辑 program_id[0..2]
+    context->grid.x, context->grid.y, context->grid.z,    // 写入逻辑 num_programs[0..2]
+    core, task->args[0], task->args[1], 0,
+    task->args[2], task->args[3], 0, 0, done,
+};
+/* 将 ABI v2 参数帧逐字写入核 core 的独立 DTCM 总线窗口，再拉高核启动掩码 */
+for (unsigned i = 0; i < 17; ++i)
+  write32(coral_address(core, NC_ARGS_ADDRESS + 4u * i), frame[i]);
+coral_start_mask(task->core_mask);
+```
+
+`poll_task()` 则同时轮询目标核完成字 `done == 1`、硬件 `WFI` 状态以及全局 `SYS_FAULT` / 核内异常 CSR，确保任一物理核异常都能被立即隔离上报。
 
 ## 4. 测试与验证代码
 

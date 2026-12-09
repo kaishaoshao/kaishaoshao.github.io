@@ -1,21 +1,27 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-11-30（Asia/Shanghai）。
+更新日期：2026-12-08（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
-全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **11 章、47 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
+全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **11 章、48 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
 
-> **关于阶段代号与状态标签**：
-> - **状态标签含义**：目录中的 `[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]` 反映的是 `triton-coral` 后端工程主线的落地进度，而非教程是否已撰写。
-> - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–10 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = S7`、`第 10 章 = S6`、`第 11 章 = S10`（含历史任务号 `S7-05`、`S9-01`、`S9-02`）。
+> **完成度快照（2026-12-08）**：48 节实施课中，9 节已有非待定状态（1.1、1.2、2.1–2.4 为 `[已验证]`，1.3 与 8.6 为 `[本地已验证]`，2.5 为 `[当前实施]`），其余 **39 节**标 `[待工程落地]`。
+> - **状态口径（重要）**：`[已验证]` / `[本地已验证]` 仅代表 **宿主机编译、IR/汇编生成或打包测试已跑通，不代表真实 Coral RTL/硬件执行验收**；端到端单核执行验证从 2.6 起，正式阶段门禁（G2–G10）需接入真实设备适配器；`[待工程落地]` 给出实施代码与设计约束，尚未在主线设备门禁签核。
+>
+> `examples/` 的主机自检与 ch04–ch09 参考套件现在就能跑，不依赖 Coral 硬件（实测 44 个 unittest、ch04 11 项、ch05 7 项、ch06 22 项、ch07 方言编译、ch08 19 项、ch09 68 项全部通过）。第 3 章起的阶段门禁（G2–G10）需要真实执行适配器与 Coral 设备/RTL；教程提供 [adapter_stub.py](examples/adapter_stub.py) 验证调用链，但它不会让门禁通过。环境从零搭建见 [环境搭建与验收清单](setup.md)。
+>
+> **关于阶段代号与实现形态**：
+> - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–10 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = S7`、`第 10 章 = S6`、`第 11 章 = S10`。
 > - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式后端的单核 QEMU 练习，并保留独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch09`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
 
 ---
 
 ## 全书目录导航
 
-第 1–9 章的 Triton kernel 始终在同一个物理 Coral 计算核 core0 上执行。AOT 和 JIT 的多 program Grid 由 core0 顺序执行。第 7 章完成单核矩阵，第 8 章通过 G9 验收固定 Triton 版本的全部可移植单核语义。第 9 章验证 core0 的多级存储与 DMA。第 10 章开始设计多核架构、物理核分派与控制固件，第 11 章再做多核存储和执行优化。快速环境初始化见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
+全书清晰划分为**两大阶段**，方便你先吃透完整单核编译器，再按需推进硬件存储与物理多核：
+- **第一阶段（第 1–8 章 · 纯单核编译器 + 7 大 MLIR 优化 Pass）**：始终在 core0 单核上运行（多 program Grid 顺序执行），覆盖骨架、标量、Block/Mask、JIT、TTS/Linalg 结构化编译、RVV 向量、Zvt 矩阵、单核语义全覆盖与 FlagGems 适配，并在第 5–7 章及 [8.6 节](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) 收口全部 **7 个单核 MLIR 优化 Pass**（融合、DTCM Tiling、静态内存复用、Zvt Packing、软件流水、RVV 循环交换、IR 级入口内联）。
+- **第二阶段（最后 3 章：第 9–11 章 · 片外分层存储与物理多核，可延后实施）**：第 9 章接入 core0 片外多级存储与显式 DMA（`coral_mem`），第 10 章引入共享 SRAM 物理多核调度（`coral_rt`），第 11 章合龙多核分层双缓冲与硬件剖析。环境初始化见 [环境搭建与验收清单](setup.md)，首条命令见 [第一次运行](#第一次运行)，架构与方言选型见 [核心设计与分层理念](#核心设计与分层理念)。
 
 ### [第 0 章：前置知识全景与学习路线](tutorials/ch00-triton-ir/README.md)（导读与基础）
 - [0.1 节：读懂 Triton 源码、TTIR 与后端中间产物](tutorials/ch00-triton-ir/01-triton-ir-basics.md)
@@ -50,8 +56,8 @@
 - [2.1 节：空 Kernel 的 LLVM 降级 Pass 与流水线接入](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md) `[已验证]`
 - [2.2 节：标量访存：无掩码 i32 load/store 转换](tutorials/ch02-scalar-single-core/02-scalar-load-store.md) `[已验证]`
 - [2.3 节：标量算术：constexpr 常量与 i32 整数加法](tutorials/ch02-scalar-single-core/03-scalar-arithmetic.md) `[已验证]`
-- [2.4 节：多类型标量访存、掩码与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[当前实施]`
-- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[待工程落地]`
+- [2.4 节：多类型标量访存、掩码与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[已验证]`
+- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[当前实施]`
 - [2.6 节：单核标量执行验证闭环（RTL 仿真器 / QEMU）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[待工程落地]`
 
 ### [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](tutorials/ch03-block-mask/README.md)（阶段 S2）
@@ -92,6 +98,11 @@
 - [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](tutorials/ch08-single-core-coverage/03-official-fp32-vector-add.md) `[待工程落地]`
 - [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md) `[待工程落地]`
 - [8.5 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md) `[待工程落地]`
+- [8.6 节：单核编译器进阶优化总览与 IR 级入口内联](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) `[本地已验证]`
+
+---
+
+> **以下最后 3 章为片外分层存储与物理多核扩展（可在单核编译器完全跑通后延后实施）**
 
 ### [第 9 章：单核多级存储与显式 DMA（coral_mem）](tutorials/ch09-single-core-memory/README.md)（阶段 S7）
 - [9.1 节：定义存储区域、权限、owner 及容量](tutorials/ch09-single-core-memory/01-region-resource-model.md) `[待工程落地]`
@@ -114,7 +125,7 @@
 
 ## 第一次运行
 
-在 Linux 上进入文档仓库顶层，按本机目录设置 `CORAL_WORKSPACE`（默认 `$HOME/work/coral`）与相关路径变量。
+首次使用先按 [环境搭建与验收清单](setup.md) 准备 `$CORAL_WORKSPACE`（默认 `$HOME/work/coral`）下的三个仓库、LLVM 24 工具链与 Python venv。下面的命令假设环境已经就绪，在 Linux 上进入文档仓库顶层执行。
 
 ```bash
 export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
@@ -296,6 +307,8 @@ ch07 的 IR 随设备 kernel 降为 LLVM。第 9 章先用单核控制器串行�
 #### 真实执行适配器协议（版本2）
 
 适配器在编译和运行时仓库实现。当前教程提供样例、ABI 参考打包器和证据校验器。实现适配器后，使用 `run_stage.py` 核对同一次调用的产物和输出。
+
+没有设备时先用 [adapter_stub.py](examples/adapter_stub.py)：它校验协议 2 请求后以退出码 2 失败，不写任何执行证据。设置 `export CORAL_ADAPTER="$CORAL_TUTORIAL/adapter_stub.py"` 后运行任一阶段命令，应看到 `FAIL: adapter failed for <case>`，并在该用例目录的 `adapter.log` 看到 `STUB_NO_DEVICE`。这能确认请求已生成、适配器被调用；它不会让门禁通过。
 
 1. runner 用同一个 Python 解释器执行 `coral_test_adapter.py --request request.json --response response.json`。请求和响应使用 `protocol: 2`。`nonce`、`request_sha256`、`kernel_source_sha256` 和 `pipeline: current-mainline` 共同标识请求。runner 保留独立参考，只把 `output_bindings` 发给适配器。
 

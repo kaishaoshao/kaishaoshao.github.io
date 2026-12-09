@@ -177,3 +177,15 @@ def CoralMem_CopyOp : Op<CoralMem_Dialect, "copy"> {
 context.loadDialect<mlir::coral::rt::CoralRTDialect,
                     mlir::coral::mem::CoralMemDialect>();
 ```
+
+## 进阶：从串行降级升级到多核 DAG 队列降级（`LowerMulticorePlan.cpp`）
+
+上面的 `LowerControlPlan.cpp` 先把单核串行计划跑通；当进入多核并发（`core_mask = 1..15`）并需要用 `coral_rt.join(%e1, %e2)` 汇总两条独立流水线的完成事件时，[examples/ch10/LowerMulticorePlan.cpp](../../examples/ch10/LowerMulticorePlan.cpp) 将控制面 IR 降级为**非阻塞队列入队调用**：
+
+- **`coral_rt.join(%left, %right)` 零开销映射**：不生成任何运行时调用，直接把 `(tokL, tokR)` 记录到 `joinPairs`，下游 `CopyOp` / `LaunchOp` 自动把两个事件槽号填进硬件 `NcTask.wait[0..1]`（若扇入超过硬件上限 2 个前驱则编译期直接报错拒绝）；
+- **统一非阻塞控制固件 ABI**：
+  - `%tok = func.call @coral_rt_submit_copy(queue, src, dst, bytes, from, to, owner, wait0, wait1)`
+  - `%tok = func.call @coral_rt_submit_launch(queue, kid, gx, gy, gz, mask, a0, a1, a2, a3, wait0, wait1)`
+  - `func.call @coral_rt_wait_event(queue, tok)`
+
+运行 `examples/ch10/check_dialects.py` 会将 `CoralRT.cpp`、`CoralMem.cpp`、`LowerControlPlan.cpp`、`EmitTieredDmaPlan.cpp` 与 `LowerMulticorePlan.cpp` 全部通过锁定 LLVM 24 `-Wall -Wextra -Werror` 编译成真实目标文件 `.o`。

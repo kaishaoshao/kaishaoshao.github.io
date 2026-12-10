@@ -14,14 +14,17 @@ namespace tt = mlir::triton;
 
 namespace {
 
-// 检查张量类型是否为支持的一维静态形状 tensor<BLOCK x Elem>（BLOCK > 0）。
+// [3.4 强化] 检查张量类型是否为支持的一维静态形状 tensor<BLOCK x Elem>：
+// 必须满足 1 <= BLOCK <= 1024 且为 2 的幂；超限或高维张量在编译期直接拒绝。
+constexpr int64_t kMaxCoral1DBlock = 1024;
+
 static std::optional<int64_t> get1DStaticLen(Type type) {
   auto tensor = dyn_cast<RankedTensorType>(type);
   if (!tensor || tensor.getRank() != 1 || !tensor.hasStaticShape() ||
       tensor.getEncoding())
     return std::nullopt;
   int64_t len = tensor.getDimSize(0);
-  if (len <= 0)
+  if (len <= 0 || len > kMaxCoral1DBlock || (len & (len - 1)) != 0)
     return std::nullopt;
   return len;
 }

@@ -1,15 +1,20 @@
 # 3.3 节：让 core0 顺序执行一至三维逻辑 Grid
 
-## 1. 这节课做什么
+## 1. 这节课做什么（为什么本节不需要新 C++ Pass？）
 
-Triton 的 Grid 描述一次启动要执行多少个逻辑 program。每个 program 处理一个逻辑坐标，`tl.program_id(axis)` 读出当前坐标，`tl.num_programs(axis)` 读出该轴的 Grid 长度。本节固定 `core_id = 0`，由宿主依次更新 ABI 帧里的 `program_id[0..2]` / `num_programs[0..2]`、启动 core0、等上一次 `done == 1` 后再执行下一组坐标。
+很多读者看到这里会问：“为什么 3.3 没有新增 C++ 编译器 Pass？”答案正是 Triton 编译器与运行时的核心职责分工：
+
+| 层次 | 负责模块 | 做什么 | 是否随 Grid 尺寸重编译？ |
+| --- | --- | --- | --- |
+| **编译器侧（C++ Pass）** | [3.0 的 `ContextFieldLowering`](00-abi-v2-program-context.md)（已实现） | 把 `tl.program_id(0/1/2)` 和 `tl.num_programs(0/1/2)` 降成从隐藏 `%ctx` 读取偏移 `word 2..4` 与 `word 5..7` 的 `llvm.load` | **不需要**——同一份 RV32 ELF 天然适配任意 1D/2D/3D Grid |
+| **宿主运行时侧（Python）** | 本节新增 `backend/grid.py`（供第 4 章 `CoralLauncher` 直接调用） | 按 `z → y → x`（x 变化最快）遍历逻辑 Grid，依次更新 ABI 帧里的 `program_id` / `num_programs` 并顺序驱动 `core0` | 仅在运行期循环更新 ABI 帧 |
 
 | 输入 | 逻辑 program | 物理 Coral 计算核 |
 | --- | --- | --- |
 | `N=37, BLOCK=16, grid=(3,)` | 依次执行 pid 0、1、2，最后一个 program 处理 5 项。 | core0 |
 | `grid=(3, 5, 5)` | 按 z、y、x 的嵌套顺序遍历 75 个坐标，x 变化最快。 | core0 |
 
-本节直接复用 2.5 生成的静态 RV32 ELF 与 [2.6 的 `run_rtl_elf.py`](../../examples/ch02/run_rtl_elf.py)，在真实 Coral 单核 RTL 上顺序执行 1D 尾块 `vector_add` 与 3D `grid_ids_3d`，不再手写任何 C 驱动或额外启动汇编。物理核分派与核间同步从第 10 章开始。
+本节先验证 3.0 编译器在三维 `grid_ids_3d` 上产出的 **Grid 无关 LLVM IR**（确认 6 个 ABI 偏移槽位全部打通），再写出第 4 章 `CoralLauncher` 复用的 `backend/grid.py`，最后直接复用 2.5 静态 ELF 在真实 Coral 单核 RTL 上跑通 1D 尾块与 3D 75-program 闭环。物理核分派与核间同步从第 10 章开始。
 
 ## 2. 实现宿主侧的 Grid 遍历
 
@@ -145,7 +150,12 @@ assert struct.unpack("<i", after_zero)[0] == -7777
 print("PASS N=0 all-false mask vector_add on Coral RTL")
 
 # 4. 3D Grid：3 x 5 x 5 = 75 个逻辑 program
-elf_3d = triton.compile(ASTSource(grid_ids_3d, {"Y": "*i32"}), target=target).asm["elf"]
+compiled_3d = triton.compile(ASTSource(grid_ids_3d, {"Y": "*i32"}), target=target)
+# 先核对 3.0 ContextFieldLowering 确实为 6 个三维坐标/尺寸字段生成了 GEP (word 2..7)
+llir_3d = compiled_3d.asm["llir"]
+for word_off in (2, 3, 4, 5, 6, 7):
+    assert f"i32 {word_off}" in llir_3d, f"missing ctx word {word_off} load in grid_ids_3d"
+elf_3d = compiled_3d.asm["elf"]
 out3d_buf = struct.pack("<75i", *([-1] * 75))
 after_3d = run_grid(elf_3d, (3, 5, 5), [IO_BASE_ADDR], [], out3d_buf)
 out3d = list(struct.unpack("<75i", after_3d))

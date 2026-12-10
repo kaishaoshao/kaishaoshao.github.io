@@ -1,10 +1,70 @@
 # 3.4 节：覆盖长度、布局别名和 BLOCK 的正负边界
 
-## 1. 这节课做什么
+## 1. 这节课做什么（编译期边界 vs 启动期边界）
 
-`S2-04` 把前几节的运行时 `N`、mask 和逻辑 Grid 放在一起验收。用已有 kernel 和独立参考分别检查精确别名、全假 mask、尾块和非法 BLOCK。这里是单核 AOT 的 G2 出口。
+`S2-04` 是第 3 章（单核 AOT 阶段 `G2`）的边界收口课。很多非法输入如果只靠测试脚本拦，正式后端就会产出错误 ELF 或在硬件上静默写坏内存；因此本节把正负边界明确拆成**编译器侧（C++ 编译期拦截）**与**宿主运行时侧（Python 启动期拦截）**两层：
 
-## 2. 写入启动前检查
+| 边界类别 | 拦截时机 | 负责文件 | 典型用例 |
+| --- | --- | --- | --- |
+| 非 2 的幂 `BLOCK`、超过单核上界（`> 1024`）、高维张量（2D+）、混用不同 `BLOCK` 长度 | **编译期** | **C++ 编译器** `BlockLowering.cpp`（`get1DStaticLen`） | `S2.bad-block`（编译期直接报错，不产出非法 ELF） |
+| `tl.constexpr` 编译期分支与逐 lane `tl.where` 选择 | **编译期** | Triton 前端 + `BlockLowering.cpp`（`arith.select`） | `S2.constexpr.0` / `S2.constexpr.1` |
+| 运行时 `N < 0`、缓冲区越界/未 4B 对齐、部分重叠别名（`NC_PARTIAL_ALIAS`） | **启动期（Preflight）** | **宿主运行时** `backend/block_launch.py`（第 4 章接入 `driver.py`） | `S2.inplace`（允许精确重叠）、部分重叠拒绝、`N=0` |
+
+## 1.5 强化 C++ 编译器：`BlockLowering.cpp` 的编译期形状与上界校验
+
+回头看 [3.1 节的 `BlockLowering.cpp`](01-vector-add-loop.md#312-新建-blockloweringcpp)，初版 `get1DStaticLen()` 只检查了 `len > 0`，还没有拦截**非 2 的幂**或**超大 `BLOCK`**。在 `third_party/coral/lib/TritonCoralToLLVM/BlockLowering.cpp` 中把 `get1DStaticLen` 强化为（同步参考 [examples/ch03/BlockLowering.cpp](../../examples/ch03/BlockLowering.cpp)）：
+
+```cpp
+// [3.4 强化] 检查张量类型是否为支持的一维静态形状 tensor<BLOCK x Elem>：
+// 必须满足 1 <= BLOCK <= 1024 且为 2 的幂；超限或高维张量在编译期直接拒绝。
+constexpr int64_t kMaxCoral1DBlock = 1024;
+
+static std::optional<int64_t> get1DStaticLen(Type type) {
+  auto tensor = dyn_cast<RankedTensorType>(type);
+  if (!tensor || tensor.getRank() != 1 || !tensor.hasStaticShape() ||
+      tensor.getEncoding())
+    return std::nullopt;
+  int64_t len = tensor.getDimSize(0);
+  if (len <= 0 || len > kMaxCoral1DBlock || (len & (len - 1)) != 0)
+    return std::nullopt;
+  return len;
+}
+```
+
+修改后增量重建 `libtriton.so`：
+
+```bash
+cmake --build build/coral-llvm24 --target triton -j12
+```
+
+在 `triton-coral` 根目录立刻验证编译期负例拦截（`BLOCK=2048` 超出上界必须编译失败，而不是静默生成超长循环）：
+
+```bash
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python - <<'PY'
+import os
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+import triton, triton.language as tl
+from triton.backends.compiler import GPUTarget
+from triton.compiler import ASTSource
+
+@triton.jit
+def bad_big_block(X, Y, BLOCK: tl.constexpr):
+    offs = tl.arange(0, BLOCK)
+    tl.store(Y + offs, tl.load(X + offs))
+
+try:
+    triton.compile(
+        ASTSource(bad_big_block, {"X": "*i32", "Y": "*i32"}, constexprs={"BLOCK": 2048}),
+        target=GPUTarget("coral", "coral-rv32", 1),
+    )
+except Exception as exc:
+    print("PASS: compiler rejected BLOCK=2048 at compile time:", type(exc).__name__)
+else:
+    raise AssertionError("expected BlockLowering to reject BLOCK=2048")
+PY
+```
+
+## 2. 写入启动期检查（运行时地址与别名 Preflight）
 
 将下面的完整代码保存为 `third_party/coral/backend/block_launch.py`。它用于本章 AOT 的连续 i32 `vector_add` 路径。调用方传入已分配缓冲的设备地址和容量，在编译特化、写入 ABI 帧或启动前调用 `validate_vector_add_launch()`。当准备其他 kernel 的启动时，按各自的布局契约检查缓冲区。
 

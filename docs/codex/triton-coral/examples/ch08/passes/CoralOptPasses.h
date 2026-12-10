@@ -12,6 +12,7 @@ namespace mlir::coral {
 
 // 全部 8 个 CoralNPU 单核 MLIR 编译优化 Pass 构造接口：
 std::unique_ptr<Pass> createCoralQdqFusionPass();
+std::unique_ptr<Pass> createCoralLoopPtrCarryPass();
 std::unique_ptr<Pass> createCoralElementwiseFusionPass(int64_t tileM = 16, int64_t tileN = 16);
 std::unique_ptr<Pass> createCoralDTCMTilingPass(int64_t dtcmBudgetBytes = 24 * 1024,
                                                 int64_t rvvVlenBits = 128,

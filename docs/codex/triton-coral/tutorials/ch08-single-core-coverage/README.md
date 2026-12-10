@@ -14,6 +14,7 @@
 - [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md) `[待工程落地]`：构建可移植 FP32 设备数学、Philox 随机数与归一化叶函数参考。
 - [8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md) `[待工程落地]`：扩展前端 FP16 dot 选项并建立 FP16 软件基线与矩阵/Attention 扩展路线。
 - [8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md) `[本地已验证]`：汇总拆分到 Ch05–07 的 6 个优化 Pass 并落地 IR 级 `CoralKernelEntryPass`（零 `entry.c`，`.text` −30.6%），在最后 3 章多核之前完成单核编译器全栈闭环。
+- [8.7 节：从 FlagTree / SpacemiT 借鉴 RISC-V NPU 编译器实战模式与 RVV/Zvt 深度优化](07-flagtree-spacemit-patterns.md) `[本地已验证]`：对标 FlagTree `spacemit` 与 `TLE`，补齐生产管线避坑、RVV 向量累加/LMUL、Zvt `mmt4d` 与手写微核逃生舱。
 
 ## 导航
 

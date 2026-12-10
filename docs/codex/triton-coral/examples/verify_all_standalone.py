@@ -57,6 +57,7 @@ def main() -> None:
         ("host-unittest", [py, "-B", "-m", "unittest", "discover", "-s", str(EXAMPLES), "-p", "test_suite.py"], EXAMPLES),
         ("ch02-pack", [py, "-B", str(EXAMPLES / "ch02/check_pack.py")], EXAMPLES / "ch02"),
         ("ch08-flaggems", [py, "-B", str(EXAMPLES / "ch08/flaggems_adapter.py")], EXAMPLES / "ch08"),
+        ("ch08-costmodel", [py, "-B", str(EXAMPLES / "ch08/coral_costmodel.py")], EXAMPLES / "ch08"),
         ("ch08-torch", [py, "-B", str(EXAMPLES / "ch08/torch_coral_backend.py")], EXAMPLES / "ch08"),
         ("ch09-dma-model", [py, "-B", str(EXAMPLES / "ch09/check_dma_model.py")], EXAMPLES / "ch09"),
         ("ch11-overlap", [py, "-B", str(EXAMPLES / "ch11/analyze_overlap.py")], EXAMPLES / "ch11"),

@@ -32,10 +32,48 @@
 
 ### 可编译参考 Pass：[CoralLoopPtrCarryPass.cpp](../../examples/ch08/passes/CoralLoopPtrCarryPass.cpp)
 
-教程在 `examples/ch08/passes/CoralLoopPtrCarryPass.cpp` 提供了可直接编译进 `libtriton.so` 的 MLIR C++ 规整 Pass（已在 [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h) 注册为 `--coral-flagtree-canonicalize`），一次性落地三条模式：
-- **`StripMmt4dOperandCasts`**：清理馈入 `linalg.mmt4d` 的冗余 `tensor.cast`，防止形状壳干扰 Zvt 矩阵匹配；
-- **`StandardizeBoolFillToI8`**：将静态 `i1` 张量的 `linalg.fill` 规整为 `i8` 填充 + 逐元素 `arith.trunci`，避开 Bufferization 位打包陷阱；
-- **循环裸指针 `iter_args` 静态守卫**：在进入 Bufferization 前检查 `scf.for` 不得遗留未改写为整数偏移的裸指针 `iter_args`。
+已在 [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h) 注册为 `--coral-flagtree-canonicalize`，核心模式（完整代码见源文件）：
+
+```cpp
+// 1) 清理馈入 linalg.mmt4d 的冗余 tensor.cast，避免动态/静态形状壳干扰 Zvt 匹配
+struct StripMmt4dOperandCasts : OpRewritePattern<linalg::Mmt4DOp> {
+  using OpRewritePattern::OpRewritePattern;
+  LogicalResult matchAndRewrite(linalg::Mmt4DOp op, PatternRewriter &rewriter) const override {
+    bool changed = false;
+    rewriter.modifyOpInPlace(op, [&]() {
+      for (OpOperand &operand : op->getOpOperands()) {
+        auto castOp = operand.get().getDefiningOp<tensor::CastOp>();
+        if (!castOp) continue;
+        auto srcTy = dyn_cast<RankedTensorType>(castOp.getSource().getType());
+        auto dstTy = dyn_cast<RankedTensorType>(castOp.getType());
+        if (srcTy && dstTy && srcTy.hasStaticShape() &&
+            srcTy.getElementType() == dstTy.getElementType()) {
+          operand.set(castOp.getSource());
+          changed = true;
+        }
+      }
+    });
+    return changed ? success() : failure();
+  }
+};
+
+// 2) 将静态 i1 张量的 linalg.fill 规整为 i8 填充 + 逐元素 trunci，避开 Bufferization 位打包陷阱
+struct StandardizeBoolFillToI8 : OpRewritePattern<linalg::FillOp> {
+  using OpRewritePattern::OpRewritePattern;
+  LogicalResult matchAndRewrite(linalg::FillOp op, PatternRewriter &rewriter) const override {
+    auto resTy = dyn_cast<RankedTensorType>(op.getResult(0).getType());
+    if (!resTy || !resTy.getElementType().isInteger(1) || !resTy.hasStaticShape())
+      return failure();
+    Location loc = op.getLoc();
+    Type i8 = rewriter.getI8Type();
+    Value extVal = arith::ExtUIOp::create(rewriter, loc, i8, op.getInputs()[0]);
+    Value emptyI8 = tensor::EmptyOp::create(rewriter, loc, resTy.getShape(), i8);
+    Value filledI8 = linalg::FillOp::create(rewriter, loc, extVal, emptyI8).getResult(0);
+    // 再经 linalg.generic 逐元素 trunci 回 i1，下游消费者类型零改动
+    ...
+  }
+};
+```
 
 ---
 
@@ -122,6 +160,60 @@
 
 ---
 
+### 落地代码 1：三大 NPU 编译器优化 Pass（[CoralAscendOptPasses.cpp](../../examples/ch08/passes/CoralAscendOptPasses.cpp)）
+
+已在 [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h) 统一注册为 `--coral-sink-i1-producers`、`--coral-auto-blockify` 与 `--coral-alloc-multi-cache`（全部经锁定 LLVM 24 `-std=c++20 -Wall -Wextra -Werror` 编译通过）：
+
+```cpp
+// Pass A: CoralSinkI1ProducersPass —— 将单使用者 i1 掩码计算下沉到消费者紧前，压低 DTCM/寄存器活跃期
+for (Operation *op : llvm::reverse(candidates)) {
+  Value res = op->getResult(0);
+  if (!res.hasOneUse()) continue;
+  Operation *user = *res.getUsers().begin();
+  if (op->getBlock() == user->getBlock() && op->getNextNode() != user &&
+      llvm::all_of(op->getOperands(), [&](Value v) { return domInfo.properlyDominates(v, user); }))
+    op->moveBefore(user);
+}
+
+// Pass B: CoralAutoBlockifyPass —— 把单 program kernel 包装成按物理核数步进的持久化循环
+Value coreId = func.getArgument(0), totalPrograms = func.getArgument(1);
+Value step = arith::ConstantIndexOp::create(builder, loc, numCores_);
+auto loop = scf::ForOp::create(builder, loc, coreId, totalPrograms, step);
+for (Operation *op : bodyOps) {
+  op->moveBefore(loop.getBody()->getTerminator());
+  op->replaceUsesOfWith(coreId, loop.getInductionVar());
+}
+
+// Pass C: CoralAllocMultiCachePass —— 将循环内单缓冲 DTCM memref.alloc 提升为 2 槽 Ping-Pong 双缓冲
+auto multiAlloc = memref::AllocOp::create(hoistBuilder, loc, multiTy); // memref<2xD0x...xT>
+Value iterIdx = arith::DivUIOp::create(innerBuilder, loc, rel, loop.getStep());
+Value slot = arith::AndIOp::create(innerBuilder, loc, iterIdx, mask);  // slot = iter % 2
+auto view = memref::SubViewOp::create(innerBuilder, loc, sliceTy, multiAlloc, offsets, sizes, strides);
+alloc.replaceAllUsesWith(view.getResult());
+alloc.erase();
+```
+
+### 落地代码 2：静态 Roofline 代价模型与 `@triton.autotune` 剪枝器（[coral_costmodel.py](../../examples/ch08/coral_costmodel.py)）
+
+对标 `triton-ascend/costmodel/lib/AscendModel/Analysis/RooflineAnalysis.cpp`，按 CoralNPU 固定硬件参数（32 KiB DTCM、24 KiB 可用预算、128-bit VLEN、Zvt 512 ops/cyc、16 B/cyc DMA）静态估算每组候选 Tile 的 DTCM 占用与周期，先剪掉 OOM 与低效配置，只留 Top-2 送进 `coral-rvv-sim`：
+
+```python
+def estimate_matmul_i8_roofline(m, n, k, tile_m, tile_n, tile_k, *, double_buffered=False, hw=CoralHardwareConfig()):
+    slots = 2 if double_buffered else 1
+    dtcm = slots * (tile_m * tile_k + tile_k * tile_n) + tile_m * tile_n * 4
+    total_ops = 2 * m * n * k
+    num_m, num_n, num_k = math.ceil(m / tile_m), math.ceil(n / tile_n), math.ceil(k / tile_k)
+    total_bytes = num_m * num_n * (num_k * (tile_m * tile_k + tile_k * tile_n) + tile_m * tile_n * 4)
+    if dtcm > hw.usable_dtcm_bytes or tile_m % 16 or tile_n % 16 or tile_k % 32:
+        return RooflineReport(..., fits_dtcm=False, bottleneck="OOM_DTCM")
+    compute_cyc = total_ops / (hw.zvt_i8_ops_per_cycle * min(hw.num_cores, num_m * num_n))
+    dma_cyc = total_bytes / hw.dma_bytes_per_cycle
+    # 单缓冲串行叠加 DMA + 计算；双缓冲跨核重叠取 max(compute, dma)
+    est = max(compute_cyc, dma_cyc) if double_buffered else (compute_cyc + dma_cyc)
+    return RooflineReport(..., fits_dtcm=True, estimated_total_cycles=est,
+                          bottleneck="memory-bound" if dma_cyc > compute_cyc else "compute-bound")
+```
+
 ## 6. CoralNPU 落地优先级路线图与编译验证
 
 | 优先级 | 借鉴模块 | 对应 CoralNPU 落地章节 | 直接收益 |
@@ -130,12 +222,24 @@
 | **P1（性能跃升）** | RVV 自适应 `LMUL` + 向量累加、`DiscreteMaskAccessConversion`、`AutoBlockify`、`linalg.mmt4d`、静态 `Roofline/CostModel` | 第 6 / 7 / 8 章 | 向量归约指令 −62.5%、消除权重在线 Packing、免暴力 RTL autotune |
 | **P2（多核自动调度终局）** | `DynamicCVPipeline`（`AllocMultiCache` + `FlagIdManager` + `CycleDetector`）+ `smt_rvisa` 逃生舱 | 第 11 章进阶 | 从手工双缓冲队列升级为编译器自动生成 `coral_mem` + `coral_rt` 双缓冲流水线 |
 
-### 一键编译验证全部 9 个 C++ Pass（`-Wall -Wextra -Werror`）
+### 一键编译与运行验证（全部 10 个 C++ Pass 文件 / 12 个注册 Pass + 静态代价模型）
 
 ```bash
 workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+
+# 1. 编译校验全部 10 个 C++ Pass 文件（-std=c++20 -Wall -Wextra -Werror）+ 8 组优化指标 + FileCheck：
 python3 -B docs/codex/triton-coral/examples/ch08/check_optimizations.py \
   --sdk "$workspace/coralnpu-compiler/out/llvm-zvt/install"
+
+# 2. 运行 CoralNPU 静态 Roofline 代价模型与 autotune 剪枝自检：
+python3 -B docs/codex/triton-coral/examples/ch08/coral_costmodel.py
 ```
 
-至此，**第一阶段（第 1–8 章 · 完整单核 Triton 编译器、9 个可编译 C++ 优化/规整 Pass 与双工业对标实战模式）全部收口**。接下来最后 3 章进入片外多级存储与物理多核扩展（可按需延后实施）：[第 9 章：单核多级存储与显式 DMA](../ch09-single-core-memory/README.md)。
+实测预期输出：
+
+```text
+PASS C++ passes (-Wall -Wextra -Werror): CoralAscendOptPasses.cpp, CoralDTCMTilingPass.cpp, CoralElementwiseFusion.cpp, CoralKernelEntryPass.cpp, CoralLoopInterchangePass.cpp, CoralLoopPtrCarryPass.cpp, CoralQdqFusionPass.cpp, CoralSoftwarePipeliningPass.cpp, CoralStaticMemoryPlanner.cpp, CoralZvtPackingPass.cpp
+PASS coral_costmodel: pruned 10->2 Zvt INT8 configs (best=(64, 64, 32), db=True, DTCM=24576B/24576B, est=49152 cyc, memory-bound); Softmax OOM(4096) rejected, block=256 OK (2048B)
+```
+
+至此，**第一阶段（第 1–8 章 · 完整单核 Triton 编译器、12 个可编译 MLIR 优化/规整 Pass、静态 Roofline 代价模型与双工业对标实战模式）全部收口**。接下来最后 3 章进入片外多级存储与物理多核扩展（可按需延后实施）：[第 9 章：单核多级存储与显式 DMA](../ch09-single-core-memory/README.md)。

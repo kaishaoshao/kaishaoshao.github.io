@@ -1,5 +1,22 @@
 # 0.4 节：RISC-V RV32 架构、裸机 ABI、链接脚本与 ELF 装载
 
+```text
+CoralNPU 单核片上紧耦合内存物理布局（无硬件 Cache，全部由链接脚本与运行时精确规划）：
+
+  ITCM (8 KiB 指令内存)                     DTCM (32 KiB 数据与栈内存)
+  ┌──────────────────────────┐ 0x0000_0000  ┌────────────────────────────────────┐ 0x0001_0000
+  │ _start (start.S 入口)    │              │ ABI 参数帧 (v2: 68B / v3: 128B)    │
+  │ coral_kernel_entry       │              ├────────────────────────────────────┤ 0x0001_0080
+  │ @your_triton_kernel      │              │ DONE 完成标志字 (4B, 执行完写 1)   │
+  │ 静态链接的 libcoral_math │              ├────────────────────────────────────┤ 0x0001_0100
+  │ (经 --gc-sections 裁剪)  │              │ .data / .bss / 静态缓冲预留区      │
+  ├──────────────────────────┤              ├────────────────────────────────────┤ 0x0001_2000
+  │ nop 填充对齐 (256B 边界) │              │ 20 KiB 张量数据池 (Core0RtlTransport)│
+  └──────────────────────────┘ 0x0000_2000  ├────────────────────────────────────┤ 0x0001_7000
+                                            │ 4 KiB 硬件栈 (sp 从 0x18000 向下长)│
+                                            └────────────────────────────────────┘ 0x0001_8000
+```
+
 > **适用章节**：第 1–4 章（ABI 帧、启动汇编、静态 ELF、AOT 打包、JIT 运行时）与第 8 章（裸机 FP32 启动）。
 
 Triton 后端生成的不是在 Linux 进程里跑的普通程序，而是直接装载到 Coral NPU 紧耦合内存（ITCM/DTCM）的**裸机静态 RV32 ELF**。理解以下底层机制，能帮你快速定位 90% 的链接与设备执行故障。
@@ -81,3 +98,12 @@ llvm-objdump -d -M no-aliases kernel.elf # 查看真实机器码编码与指令
 延伸阅读：[RISC-V Unprivileged ISA](https://docs.riscv.org/reference/isa/v20250508/unpriv/intro.html) · [RISC-V ELF psABI](https://github.com/riscv-non-isa/riscv-elf-psabi-doc)。
 
 下一步学习 [0.5 节：RVV 1.0 向量扩展、Zvt 矩阵扩展与数值语义基础](05-rvv-zvt-and-numerics.md)。
+
+---
+
+## 导航
+
+- 上一节：[0.3 节：结构化编译：TTS、SCF、Tensor/Linalg 与 Bufferization](03-structured-ir-linalg-bufferization.md)
+- 下一节：[0.5 节：RVV 1.0 向量扩展、Zvt 矩阵扩展与数值语义基础](05-rvv-zvt-and-numerics.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

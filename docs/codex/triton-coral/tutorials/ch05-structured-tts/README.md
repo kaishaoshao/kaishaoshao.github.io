@@ -21,6 +21,10 @@
 
 先完成本章的窄路径。用同一个 Triton 输入核对 Linalg 的运算语义、MemRef 的地址范围和 RV32 回读。第 6 章在布局与掩码已经显式化之后接向量转换。第 7 章在通用循环展开之前选择矩阵设备调用，并复用第 5 章的 MemRef/ABI 桥接。第 6、7 章的 RVV 指令检查与 Zvt 微内核自检可以提前单独跑。
 
+> **动手边界（初学者必看）**：
+> - **你要写进 `triton-coral/` 的主线代码**：`TritonStructured`（6-Op `tts` 方言）、`PtrAnalysis`、`StructuredToMemref` 与 `StandardPipeline`（见 5.1–5.5）；
+> - **仅供对照/独立验证的 `examples/ch05/`**：`check_tts_dialect.py`（5 个 C++ 文件的 LLVM 24 编译检查）与 `run.py`（宿主机/可选 QEMU 的 7 项结构化 IR 参考回归）。
+
 ## 本章小节目录
 
 - [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](01-tts-subset.md) `[待工程落地]`：完整定义并校验 `tts.make_tptr` / `load` / `store` / `get_structured_state` / `gather` / `scatter` 六大操作与注册接口。

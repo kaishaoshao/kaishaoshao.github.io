@@ -217,3 +217,12 @@ void kernel_entry(const void *frame) {
 }
 #endif
 ```
+
+---
+
+## 导航
+
+- 上一节：[7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](02-tile-representation.md)
+- 下一节：[7.4 节：验收 core0 矩阵、尾块与指令状态](04-single-core-matrix.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

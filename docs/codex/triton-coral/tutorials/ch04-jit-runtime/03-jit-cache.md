@@ -15,9 +15,9 @@
 
 ## 3. 完整替换 `backend/compiler.py`
 
-生成真实 TTIR 后读取函数的运行时参数类型，以选定 v2 或 v3。C++ Pass 生成 LLVM IR 后，先编译 kernel 与 ABI 包装的两个对象。两种 ELF 复用这两个对象。Coral ELF 返回给 Triton，QEMU 配套 ELF 存入编译元数据，随同一个编译缓存条目持久化。
+生成真实 TTIR 后读取函数的运行时参数类型，以选定 v2 或 v3。C++ Pass 生成 LLVM IR 后，编译 `kernel.o`、`entry.o` 并与 `start.o`、`link.ld` 链接出唯一一份静态裸机 Coral ELF，随同一个编译缓存条目持久化，直接交给 `Core0RtlTransport` 在 `coral-rvv-sim` 上执行。
 
-缓存身份涵盖目标、SDK 工具、启动代码、ABI 生成器和测试启动文件。`qemu` 与 `abi_version` 都属于编译选项。改变这些选项会生成不同缓存条目。
+缓存身份涵盖目标、SDK 工具、`start.S`/`link.ld`、ABI 生成器与 `abi_version` 等编译选项。改变任意一项都会生成独立缓存条目，避免陈旧产物串用。
 
 ```python
 import hashlib
@@ -251,3 +251,12 @@ class CoralBackend(BaseBackend):
 ```
 
 查看相同形参与 dtype 的三步。第一、二步使用相同 `DELTA=1`，仅换输入内容，第三步用 `DELTA=7`。随后按 [4.4](04-jit-acceptance.md) 在同一会话、独立缓存目录中运行，检查编译次数、输出和镜像身份。切换 LLVM SDK、ABI 生成器或后端代码后重启 Triton 进程，确保新的进程内 kernel cache 使用当前实现。
+
+---
+
+## 导航
+
+- 上一节：[4.2 节：实现 buffer 生命周期和 v3 六运行参数](02-buffer-lifecycle-v3-abi.md)
+- 下一节：[4.4 节：用标准 JIT 验收单核基础能力](04-jit-acceptance.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

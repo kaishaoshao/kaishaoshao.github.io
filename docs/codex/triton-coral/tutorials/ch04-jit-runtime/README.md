@@ -8,6 +8,10 @@
 
 先完成第 3 章的 C++ lowering 和静态 ELF。按 4.1–4.3 保存完整源码后，4.4 直接运行正式后端，在 Coral 单核 RTL 上核对同一 kernel 对象的结果、缓存与硬件周期。
 
+> **动手边界（初学者必看）**：
+> - **你要写进 `triton-coral/` 的主线代码**：`third_party/coral/backend/{driver.py, compiler.py, runtime_elf.py, runtime_abi.py, rtl_transport.py}`；
+> - **仅供对照/独立验证的 `examples/ch04/`**：完整可运行的 Python 参照驱动与 `rtl_transport.py`（其中 `run.py` 是提前验证 ABI/缓存的受限原型，无需照抄到 C++ 编译主线）。
+
 ## 本章小节目录
 
 - [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[待工程落地]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。

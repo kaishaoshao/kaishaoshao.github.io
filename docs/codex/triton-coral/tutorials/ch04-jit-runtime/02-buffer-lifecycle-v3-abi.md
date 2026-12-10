@@ -1,5 +1,12 @@
 # 4.2 节：实现 buffer 生命周期和 v3 六运行参数
 
+```text
+Coral ABI 参数帧演进全景（向下兼容，按核函数参数个数自动选择）：
+  ABI v2 (68 B，Ch01–Ch03)  : [头 + 最多 4 个 32-bit 参数 + Grid/PID]       -> 标量 / Vector Add
+  ABI v3 (128 B，Ch04–Ch07) : [头 + 最多 6 个 32-bit 参数 + Session/Status] -> Matmul / 2D Strided / JIT 缓存
+  ABI v4 (变长表，Ch08+)    : [固定头 + 指向 DTCM 变长 arg_table[] 的指针]  -> LayerNorm (9 指针) / Attention / FlagGems
+```
+
 ## 1. 这节课做什么
 
 `S3-02` 把设备缓冲区和运行时参数绑定到已确定的 v2 或 v3 ABI。v2 维持 68 字节，v3 是 128 字节，能容纳 8 个指针和 12 个 32 位标量。指针与标量各自编号，调用仍按函数原形参顺序。
@@ -483,3 +490,12 @@ def pack_runtime_args(version, kinds, args, session):
             scalars.append(arg)
     return bindings, scalars
 ```
+
+---
+
+## 导航
+
+- 上一节：[4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md)
+- 下一节：[4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

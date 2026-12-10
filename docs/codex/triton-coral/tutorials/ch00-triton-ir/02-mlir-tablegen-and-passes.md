@@ -88,3 +88,12 @@ CoralBackend(BaseBackend)
 延伸阅读：[MLIR Dialect Conversion 官方文档](https://mlir.llvm.org/docs/DialectConversion/) · [MLIR Pass Management](https://mlir.llvm.org/docs/PassManagement/)。
 
 下一步学习 [0.3 节：结构化编译：TTS、SCF、Tensor/Linalg 与 Bufferization](03-structured-ir-linalg-bufferization.md)。
+
+---
+
+## 导航
+
+- 上一节：[0.1 节：读懂 Triton 源码、TTIR 与后端中间产物](01-triton-ir-basics.md)
+- 下一节：[0.3 节：结构化编译：TTS、SCF、Tensor/Linalg 与 Bufferization](03-structured-ir-linalg-bufferization.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

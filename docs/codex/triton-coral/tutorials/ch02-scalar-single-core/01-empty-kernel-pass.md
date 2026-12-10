@@ -399,3 +399,12 @@ cat /tmp/coral-ch02/empty_kernel.s
 ```
 
 `0x00008067` 是 `jalr zero, 0x0(ra)`（即 `ret`）的 RV32 机器码。下一步进入 [2.2 标量访存：无掩码 i32 load/store 转换](02-scalar-load-store.md)。
+
+---
+
+## 导航
+
+- 上一节：[1.3 节：让正式 Coral 前端生成整数加法 TTIR](../ch01-skeleton/03-frontend-options.md)
+- 下一节：[2.2 节：标量访存：无掩码 i32 load/store 转换](02-scalar-load-store.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

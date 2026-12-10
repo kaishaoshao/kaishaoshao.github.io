@@ -313,3 +313,12 @@ func.func @scalar_while(%initial: i32, %rounds: i32, %flag: i32) -> i32 {
   return %final_value : i32
 }
 ```
+
+---
+
+## 导航
+
+- 上一节：[5.2 节：分析二维指针的基址、偏移、步长和有效范围](02-stride-layout.md)
+- 下一节：[5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

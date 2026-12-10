@@ -431,3 +431,12 @@ void mlir::coral::populateCoralTileToDeviceCallPatterns(RewritePatternSet &patte
 为了避免每次遍历 M-tile 都重复把权重 `B` 打包成 Zvt `16×16×4` K-major 布局，可在 Bufferization 前挂接 [CoralZvtPackingPass.cpp](../../examples/ch08/passes/CoralZvtPackingPass.cpp)（调用 `linalg::pack(matmul, {16, 16, 4})` + `LICM`）：
 - 实测 `64×64×64` INT8 Matmul 中不依赖 `%m` 的 `linalg.pack %B` 会被自动外提到 `scf.for` 之外，**权重打包次数从 `4 次 → 1 次`（−75.0%）**；
 - 配合 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp) 的 `tileConsumerAndFuseProducersUsingSCF`，还可把下游 `bias + relu` 直接融进 `16×16` 输出块内，详见 [8.6 节第 5 节](../ch08-single-core-coverage/06-single-core-optimizations.md#5-优化四layout-优化transpose-折叠与-zvt-linalgpack-外提coralzvtpackingpasscpp)。
+
+---
+
+## 导航
+
+- 上一节：[7.1 节：提供 Coral 真实 dot 形状和类型契约](01-dot-contract.md)
+- 下一节：[7.3 节：按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

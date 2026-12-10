@@ -255,3 +255,12 @@ TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/test_ch0
 | `S2.bad-block` | 编译期与启动期均报非法形状错误，无设备启动。 |
 
 全部 S0–S2 用例通过后，进入 [第 4 章：JIT 运行时与动态特化](../ch04-jit-runtime/01-driver-dispatch.md)。
+
+---
+
+## 导航
+
+- 上一节：[3.1 节：将规则 block、算术与选择降低成有界循环](01-vector-add-loop.md)
+- 下一章：[第 4 章：JIT 运行时与动态特化](../ch04-jit-runtime/README.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

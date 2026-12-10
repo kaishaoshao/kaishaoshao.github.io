@@ -90,3 +90,12 @@ TTIR (tt.*)
 延伸阅读：[MLIR Linalg 方言](https://mlir.llvm.org/docs/Dialects/Linalg/) · [MLIR One-Shot Bufferization](https://mlir.llvm.org/docs/Bufferization/)。
 
 下一步学习 [0.4 节：RISC-V RV32 架构、裸机 ABI、链接脚本与 ELF 装载](04-riscv-rv32-abi-elf.md)。
+
+---
+
+## 导航
+
+- 上一节：[0.2 节：MLIR 核心概念、TableGen 与 Triton 插件机制](02-mlir-tablegen-and-passes.md)
+- 下一节：[0.4 节：RISC-V RV32 架构、裸机 ABI、链接脚本与 ELF 装载](04-riscv-rv32-abi-elf.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

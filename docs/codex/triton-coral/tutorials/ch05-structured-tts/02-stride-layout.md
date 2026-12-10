@@ -1,5 +1,19 @@
 # 5.2 节：分析二维指针的基址、偏移、步长和有效范围
 
+```text
+tts.make_tptr 如何把扁平指针算术还原成二维结构化窗口（例：rows=2, cols=3, row_stride=5）：
+
+  逻辑二维 Tile (2×3)                 物理一维连续内存（步长 row_stride = 5，每行后 2 格为 padding）
+  ┌────┬────┬────┐                    ┌────┬────┬────┬────┬────┬────┬────┬────┬────┬────┐
+  │ 00 │ 01 │ 02 │  ──── 映射到 ────► │ 00 │ 01 │ 02 │pad │pad │ 10 │ 11 │ 12 │pad │pad │
+  ├────┼────┼────┤                    └────┴────┴────┴────┴────┴────┴────┴────┴────┴────┘
+  │ 10 │ 11 │ 12 │                     ▲                        ▲
+  └────┴────┴────┘                     base + offset            base + offset + 5 (stride[0])
+
+  对应 IR：tts.make_tptr %base to sizes: [2, 3] strides: [%row_stride, 1] offsets: [%off0, %off1]
+           ──► 经 StructuredToMemref 精确降级为 1 条零拷贝 memref.subview！
+```
+
 ## 1. 这节课做什么
 
 `S4-02` 把 `strided_bias` 的二维地址分解为基址、行列坐标和元素步长。输入 X 每行 stride 为 11，输出 Y 为 9，逻辑列数都是 7。第 5.4 节可以共用一个逻辑计算，而物理 stride 由 view 保留。
@@ -349,3 +363,12 @@ func.func @strided_bias(%x: memref<?x?xi32, strided<[?, 1], offset: ?>>,
   return
 }
 ```
+
+---
+
+## 导航
+
+- 上一节：[5.1 节：实现完整 6-Op `tts` 结构化方言（对标 triton-shared）](01-tts-subset.md)
+- 下一节：[5.3 节：让循环状态与运行时分支保持源语义](03-loop-dynamic-branch.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

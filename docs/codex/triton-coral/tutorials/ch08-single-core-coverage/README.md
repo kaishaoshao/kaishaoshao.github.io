@@ -6,6 +6,10 @@
 >
 > **本章定位**：阶段号说明：保留 `S9` 阶段编号作为进入多级存储和多核前的单核总验收门禁。8.3 提供直通 C++ Pass 最小垂直切片，8.1/8.4/8.5 提供独立 RV32/宿主叶函数参考验证。
 
+> **动手边界（初学者必看）**：
+> - **你要写进 `triton-coral/` 的主线代码**：`libcoral_math.a`（8.1/8.4）、ABI v4 参数帧、`flaggems_adapter.py` 与 `examples/ch08/passes/` 下 8 个单核 MLIR 优化 Pass（8.6）；
+> - **仅供对照/独立验证的 `examples/ch08/`**：`extended.c`/`run.py`（19 项 QEMU/RV32 数值参考）与 `check_optimizations.py`（LLVM 24 零警告编译 + `FileCheck` 门禁）。
+
 ## 本章小节目录
 
 - [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](01-type-op-extension.md) `[待工程落地]`：覆盖浮点特殊值、gather/scatter、sort、scan、histogram、descriptor 与原子操作。

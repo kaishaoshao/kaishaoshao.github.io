@@ -207,3 +207,12 @@ void kernel_entry(const void *frame) {
 2. **基于存活区间的静态 Arena 复用（Bufferization 之后）**：[CoralStaticMemoryPlanner.cpp](../../examples/ch08/passes/CoralStaticMemoryPlanner.cpp) 用 First-Fit 区间着色把互不重叠的 `memref.alloc` 改写为单一静态 `memref.alloca` + `memref.view`——实测 4 阶段 4 KiB 流水缓冲峰值从 `16,384 B → 8,192 B`（**−50.0%**），**`malloc` 调用 `4 → 0`**，RV32 指令 `90 → 63`（**−30.0%**）。
 
 完整实测 IR 与验证命令见 [8.6 节：单核编译器进阶优化总览](../ch08-single-core-coverage/06-single-core-optimizations.md)。
+
+---
+
+## 导航
+
+- 上一节：[5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md)
+- 下一节：[5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

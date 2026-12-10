@@ -652,3 +652,12 @@ float asinf(float x) {
   return (x < 0.0f) ? -res : res;
 }
 ```
+
+---
+
+## 导航
+
+- 上一节：[7.4 节：验收 core0 矩阵、尾块与指令状态](../ch07-matrix-zvt/04-single-core-matrix.md)
+- 下一节：[8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](02-single-core-acceptance.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

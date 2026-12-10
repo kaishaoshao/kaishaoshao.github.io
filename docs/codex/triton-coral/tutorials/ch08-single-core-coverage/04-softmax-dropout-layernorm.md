@@ -329,3 +329,12 @@ void coral_dot_f16_f32(const uint16_t *a, const uint16_t *b, float *c,
   }
 }
 ```
+
+---
+
+## 导航
+
+- 上一节：[8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md)
+- 下一节：[8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

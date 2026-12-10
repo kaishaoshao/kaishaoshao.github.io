@@ -165,3 +165,12 @@ def validate(tasks):
 | **非整除尾块** | 最后一个 tile 有效长度 `count = min(BLOCK, N - pid * BLOCK)`，DMA 字节数 `bytes = count * elem_bytes` 必须精确裁剪，绝不越过源缓冲末尾 | `N=257, BLOCK=16` → 共 17 个 tile，末 tile `count=1`、`bytes=4 B` |
 | **4 字节 DMA 对齐** | 硬件 DMA 要求 `src`、`dst`、`bytes` 均满足 `(x & 3) == 0`；窄类型（`i8`/`i16`）尾块不足 4 B 时须向上补齐到合法暂存槽并由 kernel 掩码截断 | `BLOCK=3` 且元素非 4B 对齐时在 preflight 阶段即报错 `NC_DMA_ALIGNMENT` |
 | **零工作 / 超分区** | `N == 0` 不提交任何 DMA/kernel；单块超 DTCM 窗口或写 HBF 在执行前被 `Span.check()` 拦截 | `NC_REGION_RANGE` / `NC_READ_ONLY` / `NC_OWNER` |
+
+---
+
+## 导航
+
+- 上一节：[10.1 节：定义存储区域、权限、owner 及容量](01-region-resource-model.md)
+- 下一节：[10.3 节：把 copy、launch、wait 和回写串成有序计划](03-dma-ordering-visibility.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

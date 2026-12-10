@@ -453,3 +453,12 @@ PY
 | 没有缓存 `name` 或末级产物读回失败 | stage 与元数据。 | 检查 `make_ttir()` 的 metadata、`binary_ext`、末级名称及 `bytes` 返回类型。 |
 
 骨架接入完成后，先核对 [1.2 节的参数 ABI](02-abi-contract.md)，再按 [1.3 节](03-frontend-options.md) 验证正式语法选项。空 kernel 的真正 LLVM IR 转换从 [2.1 节](../ch02-scalar-single-core/01-empty-kernel-pass.md) 开始。
+
+---
+
+## 导航
+
+- 上一节：[0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](../ch00-triton-ir/06-coral-memory-dma-multicore.md)
+- 下一节：[1.2 节：Coral RV32 v2 参数帧与设备入口](02-abi-contract.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

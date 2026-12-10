@@ -235,3 +235,12 @@ static inline uint32_t coral_v4_scalar(const NcKernelArgsV4 *args, uint32_t inde
 
 #endif /* CORAL_ABI_V4_TABLE_H */
 ```
+
+---
+
+## 导航
+
+- 上一节：[8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](01-type-op-extension.md)
+- 下一节：[8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

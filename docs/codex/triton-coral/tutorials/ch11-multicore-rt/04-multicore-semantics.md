@@ -119,3 +119,12 @@ python3 -B docs/codex/triton-coral/examples/ch11/check_dialects.py \
 ## 5. 区分控制队列通过和 kernel 运行通过
 
 [宿主测试](../../examples/ch12/check_dispatch.c) 从真实队列的 start/poll 回调读取 PID 和 core，检查 75 个坐标各执行一次，并断言选中的核都被使用。这一层能发现调度与 ABI 参数中的问题。G6 还需要用设备轨迹和原始 `tl.program_id` kernel 结果证明地址和写回正确。
+
+---
+
+## 导航
+
+- 上一节：[11.3 节：接通有界队列、核内隔离及回收](03-bounded-queue-isolation.md)
+- 下一章：[第 12 章：多核分层与执行优化](../ch12-multicore-memory/README.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

@@ -6,6 +6,10 @@
 >
 > **本章定位**：阶段号说明：原计划先多核后矩阵，调整顺序优先收口单核后保留了 `S8` 任务编号。`examples/ch07/` 提供基于固定 Zvt 叶微内核的 C 参考包装与反汇编验证。
 
+> **动手边界（初学者必看）**：
+> - **你要写进 `triton-coral/` 的主线代码**：`CoralOptions` 的 dot 契约检查、`Coral` 方言（`coral.tile_mma`）与 Zvt Lowering（见 7.1–7.3）；
+> - **仅供对照/独立验证的 `examples/ch07/`**：`check_coral_dialect.py`（TableGen + C++ 编译校验）与 `matmul.c`/`run.py`（Zvt ELF 反汇编对照）。
+
 ## 本章小节目录
 
 - [7.1 节：提供 Coral 真实 dot 形状和类型契约](01-dot-contract.md) `[待工程落地]`：接入 `coral_min_dot_size`、`CoralOptions` 字段与 tile verifier，约束 INT8 矩阵下界。

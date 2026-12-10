@@ -112,3 +112,12 @@ void _mlir_ciface_coral_accumulate_f16(const MatrixDescriptor *a_desc,
 ```
 
 完成单核全部算子与官方工作负载后，进入单核编译器进阶优化总收口（8 大 MLIR 优化 Pass 与零 `entry.c` IR 级入口内联）：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)。
+
+---
+
+## 导航
+
+- 上一节：[8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md)
+- 下一节：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

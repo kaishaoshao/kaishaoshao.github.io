@@ -91,3 +91,12 @@ Coral NPU 在 RVV 之外通过自定义扩展 **Zvt** 提供矩阵乘加速（`l
 延伸阅读：[LLVM RISC-V Vector 扩展文档](https://llvm.org/docs/RISCV/RISCVVectorExtension.html) · [MLIR Vector 方言](https://mlir.llvm.org/docs/Dialects/Vector/)。
 
 下一步学习 [0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](06-coral-memory-dma-multicore.md)。
+
+---
+
+## 导航
+
+- 上一节：[0.4 节：RISC-V RV32 架构、裸机 ABI、链接脚本与 ELF 装载](04-riscv-rv32-abi-elf.md)
+- 下一节：[0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](06-coral-memory-dma-multicore.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

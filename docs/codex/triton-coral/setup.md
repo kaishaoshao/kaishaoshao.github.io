@@ -19,7 +19,9 @@ sudo apt install -y build-essential clang lld cmake ninja-build ccache git curl 
   zlib1g-dev liblz4-dev python3.10 python3.10-venv qemu-user
 ```
 
-`qemu-user` 在 Ubuntu 22.04 上是 QEMU 6.2，不包含 RVV 1.0。第 6 章需要 7.2 静态版，命令见 [README 的第 6–9 章参考测试](README.md#第-6-到-10-章参考测试)。
+> **初学者必读：什么时候用 Coral RTL（`coral-rvv-sim`），什么时候用 `qemu-riscv32`？**
+> - **主线裸机 ELF（第 2.6–5 章及全部正式后端）**：统一运行在 **Coral 单核 Verilator RTL 仿真器（`coral-rvv-sim`）**，见下文第 6 节构建步骤，**不需要** Linux/QEMU 双套启动脚本。
+> - **独立 C 叶函数参考测试（第 6 / 8 章 `examples/ch06`、`examples/ch08`）**：为了在宿主上快速做数值回归（如 `libcoral_math.a`、`collectives.c`），独立参考脚本支持可选的用户态 `qemu-riscv32`（Ubuntu 22.04 自带 6.2 不含 RVV 1.0，仅运行第 6 章 QEMU 256-bit VLEN 对比时才需要 7.2 静态版，命令见 [README 第 6 到 10 章参考测试](README.md#第-6-到-10-章参考测试)）。
 
 ## 2. 目录布局
 
@@ -51,16 +53,24 @@ git clone https://github.com/Learn-Compiler/coralnpu-compiler.git
 | `coralnpu` | 第 1、7、10–12 章引用 `f9ab975c`（在 `origin/dev/ncoral-hbf-3dpim` 上）；2.6 的仿真器用 `feat/coralnpu-sim` 分支 | RTL、固件、`coral-rtl-sim` |
 | `coralnpu-compiler` | `5c68026` | LLVM 24 源码与 `llvm-project-0001-add-zvt-support.patch` |
 
+选择你的学习模式检出 `triton-coral`（二选一）：
+
+- **模式 A（从零亲手敲代码，推荐初学者）**：从干净上游基线 `4f045a9d77` 切出自己的练习分支 `my-coral-practice`，跟着第 1.1 节一步步写出 `coral` 后端；
+- **模式 B（直接运行/对照参考实现）**：直接检出 `dev/triton-coral`。
+
 ```bash
-git -C triton-coral checkout dev/triton-coral
-git -C coralnpu checkout f9ab975c
+# 模式 A（初学者从零动手推荐）：
+git -C triton-coral checkout -b my-coral-practice 4f045a9d77
+# 模式 B（直接体验已建好的骨架）：
+# git -C triton-coral checkout dev/triton-coral
+
+git -C coralnpu checkout feat/coralnpu-sim
 git -C coralnpu-compiler checkout 5c68026
 # third_party/llvm-project 是 git 子模块，普通 clone 后必须初始化，否则第 4 节会报找不到目录
 git -C coralnpu-compiler submodule update --init third_party/llvm-project
-
-# 2.6 的仿真器命令按本地分支名读取 start.S 与 link.ld，先建同名跟踪分支
-git -C coralnpu branch --track feat/coralnpu-sim origin/feat/coralnpu-sim 2>/dev/null || true
 ```
+
+> 注：官方单核仿真器 `coral-rvv-sim` 位于 `coralnpu` 的 `feat/coralnpu-sim` 分支；后续仅在进入第 7 章 Zvt RTL 或第 10–12 章魔改多核实验时，才需要额外参考提交 `f9ab975c`。
 
 ## 4. 构建 LLVM 24（含 Zvt）
 
@@ -128,6 +138,19 @@ echo "$PWD/python" > .venv/lib/python3.10/site-packages/triton.pth
 
 离线机器需要额外加 `-DTRITON_OFFLINE_BUILD=ON -DJSON_SYSPATH=<nlohmann/json 路径>`，否则构建会尝试下载 JSON 依赖。也可以按 `triton-coral/README.md` 的 “Building with a custom LLVM” 用 `pip install -e .` 完成第 5 步，二者选一。
 
+## 5.5 构建单核 Verilator RTL 仿真器（`coral-rvv-sim`，2.6 起必需）
+
+从 [2.6 节](tutorials/ch02-scalar-single-core/06-single-core-execution.md) 开始，全书裸机 ELF 统一运行在真实 Coral 单核 Verilator RTL 仿真器上（原生支持 `RV32IMF_Zve32f` + `VLEN=128`）。前面第 1 节已安装 `liblz4-dev` 与 `zlib1g-dev`，在 `coralnpu` 的 `feat/coralnpu-sim` 分支一键构建即可：
+
+```bash
+cd "$CORAL_WORKSPACE/coralnpu"
+git checkout feat/coralnpu-sim
+bash ./build-sim.sh --target rtl
+ls -lh out/coral-sim/bin/coral-rvv-sim
+```
+
+> 首次构建会自动下载 Bazel 并编译 Verilator RTL，约需 5–10 分钟；若报错 `fatal error: lz4.h: No such file or directory`，执行 `sudo apt install -y liblz4-dev zlib1g-dev` 后重跑即可。如果只是先学习第 1.1–2.5 节（纯编译器与 ELF 生成），也可以等到进入 2.6 节前再执行本步。
+
 ## 6. 环境变量与验收
 
 把下面写入 `~/.coral-env`，每个新终端 `source ~/.coral-env`：
@@ -140,6 +163,7 @@ export CORAL_LLVM_ROOT="$CORAL_WORKSPACE/coralnpu-compiler/out/llvm-zvt/install"
 export CORAL_LLVM_BUILD="$CORAL_LLVM_ROOT"
 export CORAL_TRITON_OPT="$CORAL_REPO/build/coral-llvm24/bin/triton-opt"
 export CORAL_FILECHECK="$CORAL_LLVM_ROOT/bin/FileCheck"
+export CORAL_RTL_SIM="$CORAL_WORKSPACE/coralnpu/out/coral-sim/bin/coral-rvv-sim"
 export CORAL_TEST_OUT="$(mktemp -d /tmp/coral-tutorial-XXXXXX)"
 export TRITON_BACKENDS_IN_TREE=1
 ```
@@ -157,8 +181,9 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 | LLVM 版本 | `"$CORAL_LLVM_ROOT/bin/llvm-config" --version` | `24.0.0git` |
 | RISC-V 目标 | `"$CORAL_LLVM_ROOT/bin/clang" --print-targets` | 输出含 `riscv32` |
 | Triton 版本 | `"$CORAL_PYTHON" -c 'import triton; print(triton.__version__)'` | `3.9.0` |
-| Coral 绑定 | `"$CORAL_PYTHON" -c 'from triton._C.libtriton import coral; print(coral.hello())'` | `Hello from Coral backend!` |
+| Coral 绑定 | `"$CORAL_PYTHON" -c 'from triton._C.libtriton import coral; print(coral.hello())'` | 模式 B 立即可见 `Hello from Coral backend!`（模式 A 在学完 1.1 后验收） |
 | `triton-opt` | `test -x "$CORAL_TRITON_OPT"` | 退出码 0 |
+| 单核 RTL 仿真器 | `test -x "$CORAL_RTL_SIM"` | 退出码 0（2.6 节起需要） |
 | 教程自检 | `"$CORAL_PYTHON" -m unittest discover -s "$CORAL_TUTORIAL" -p test_suite.py -q` | `OK` |
 
 全部通过后回到 [第一次运行](README.md#第一次运行)，执行 `dump_ttir.py` 应看到 `FRONTEND ONLY (coral): 1 TTIR specializations verified.`。
@@ -180,8 +205,8 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 ## 8. 常见故障
 
 - **`KeyError: 'coral'`**：没有设置 `TRITON_BACKENDS_IN_TREE=1`，Triton 只发现默认后端。确认环境变量在启动 Python 前已导出。
-- **`qemu-riscv32` 报非法指令（第 6 章）**：系统 QEMU 6.2 不支持 RVV 1.0。按 [README 的 6–9 章测试](README.md#第-6-到-10-章参考测试) 下载 7.2 静态版并用 `--qemu` 指定。
+- **`qemu-riscv32` 报非法指令（第 6 章独立参考）**：系统 QEMU 6.2 不支持 RVV 1.0。若仅验证 `VLEN=128` 可直接使用 Coral RTL（`coral-rvv-sim`）与 `check_rvv_codegen.py`；若需跑 QEMU 256-bit 对比，按 [README 第 6 到 10 章参考测试](README.md#第-6-到-10-章参考测试) 下载 7.2 静态版并用 `--qemu` 指定。
 - **clang 版本不是 24**：Triton 构建必须使用 `$CORAL_LLVM_ROOT/bin/clang`。不要依赖系统 PATH 里的 clang，也不要把 `-mattr=...` 传给 clang（该选项属于 `llc` 与 `llvm-objdump`）。
 - **`NameError: name 'true' is not defined`**：`CoralOptions` 的默认值要用 Python 的 `True`/`False`，见 README 的常见问题。
 - **LLVM 链接被 OOM 杀死**：降低 `--parallel`，或把链接并行度单独压到 1–2。
-- **没有 `coral-rtl-sim`**：它需要 Verilator 构建 RTL 仿真器；未构建时先用 2.6 的 QEMU 路径，设备验收再补。
+- **找不到 `coral-rvv-sim` / `coral-rtl-sim`**：按本页第 5.5 节在 `coralnpu`（`feat/coralnpu-sim` 分支）运行 `bash ./build-sim.sh --target rtl` 构建单核 RTL 仿真器；若编译报缺少 `lz4.h`，安装 `liblz4-dev` 后重跑。更多编译与仿真排障见 [调试实战速查手册](debugging.md)。

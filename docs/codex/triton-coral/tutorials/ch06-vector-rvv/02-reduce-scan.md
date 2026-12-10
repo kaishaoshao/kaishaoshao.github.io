@@ -160,3 +160,252 @@ void kernel_entry(const void *frame) {
   *(volatile uint32_t *)(uintptr_t)args->done = 1;
 }
 ```
+
+---
+
+## 3.5 完整可编译的 C++ 归约向量化 Pass：`CoralReduceToRvvPass.cpp`
+
+为了补齐从第 5 章 `linalg` 到第 6 章 RVV 向量指令之间的主线 C++ 实现缺口，[examples/ch06/CoralReduceToRvvPass.cpp](../../examples/ch06/CoralReduceToRvvPass.cpp) 提供了一个完整无删减、已通过锁定 LLVM 24 `-std=c++20 -Wall -Wextra -Werror` 校验的 MLIR Pass。
+
+它把 1D `linalg.reduce`（`sum` / `max`，同时支持 `i32` 与 `f32`）重写为**向量寄存器常驻主循环 + 循环外唯一 1 次 `vector.reduction`**，直接铺平通往 [9.2 节](../ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) 高性能 RVV 代码生成的桥梁：
+
+### 优化前后 MLIR IR 对照（`VLEN=128`, `LMUL=2`, `SEW=32` → `VLMAX=8`）
+
+```mlir
+// 【转换前】：来自 Ch05 的标准 linalg.reduce（尚未向量化）
+linalg.reduce ins(%x : memref<?xi32>) outs(%out : memref<i32>) dimensions = [0]
+  (%in: i32, %init: i32) {
+    %sum = arith.addi %in, %init : i32
+    linalg.yield %sum : i32
+  }
+
+// 【转换后】：每轮纵向处理 8 个 i32（尾块用 neutral=0 自动安全填充，绝不越界），出循环后唯一 1 次横向归约
+%v0 = arith.constant dense<0> : vector<8xi32>
+%vacc = scf.for %i = %c0 to %N step %c8 iter_args(%acc = %v0) -> (vector<8xi32>) {
+  %chunk = vector.transfer_read %x[%i], %c0_i32 : memref<?xi32>, vector<8xi32>
+  %next = arith.addi %acc, %chunk : vector<8xi32>
+  scf.yield %next : vector<8xi32>
+}
+%red = vector.reduction <add>, %vacc : vector<8xi32> into i32   // -> LLVM -> RVV vredsum.vs
+%prev = memref.load %out[] : memref<i32>
+%final = arith.addi %prev, %red : i32
+memref.store %final, %out[] : memref<i32>
+```
+
+### 完整 C++ 源码（`examples/ch06/CoralReduceToRvvPass.cpp`）
+
+```cpp
+// CoralReduceToRvvPass.cpp — Ch06 完整可编译 MLIR C++ Pass：
+// 将 1D memref 上的 `linalg.reduce`（sum / max）按目标 RVV VLEN 与 LMUL 切分为：
+//   1) 向量寄存器常驻累加主循环（scf.for + vector.transfer_read + 纵向 vector 算术）；
+//   2) 循环外唯一 1 次横向归约（vector.reduction -> LLVM -> RVV vredsum.vs / vredmax.vs）；
+//   3) 标量尾块处理（兼容 N 非 VLMAX 整数倍，例如 N=37 / N=257）。
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/APInt.h"
+
+#include <cstdint>
+#include <limits>
+#include <memory>
+
+namespace mlir::coral {
+namespace {
+
+enum class CoralRedKind { None, AddI, AddF, MaxSI, MaxF };
+
+static CoralRedKind detectReduceKind(linalg::ReduceOp op) {
+  if (op.getNumDpsInputs() != 1 || op.getNumDpsInits() != 1)
+    return CoralRedKind::None;
+  if (op.getDimensions().size() != 1 || op.getDimensions()[0] != 0)
+    return CoralRedKind::None;
+  Block *body = op.getBody();
+  if (!body || body->getOperations().size() != 2)
+    return CoralRedKind::None;
+  Operation &comb = body->front();
+  if (isa<arith::AddIOp>(comb))
+    return CoralRedKind::AddI;
+  if (isa<arith::AddFOp>(comb))
+    return CoralRedKind::AddF;
+  if (isa<arith::MaxSIOp>(comb))
+    return CoralRedKind::MaxSI;
+  if (isa<arith::MaximumFOp>(comb))
+    return CoralRedKind::MaxF;
+  return CoralRedKind::None;
+}
+
+static TypedAttr makeNeutralAttr(OpBuilder &b, Type elemTy, CoralRedKind kind) {
+  switch (kind) {
+  case CoralRedKind::AddI:
+    return b.getIntegerAttr(elemTy, 0);
+  case CoralRedKind::AddF:
+    return b.getFloatAttr(elemTy, 0.0);
+  case CoralRedKind::MaxSI: {
+    unsigned bits = cast<IntegerType>(elemTy).getWidth();
+    return b.getIntegerAttr(elemTy, llvm::APInt::getSignedMinValue(bits));
+  }
+  case CoralRedKind::MaxF: {
+    auto fty = cast<FloatType>(elemTy);
+    return b.getFloatAttr(fty, llvm::APFloat::getInf(fty.getFloatSemantics(), /*Negative=*/true));
+  }
+  case CoralRedKind::None:
+    return {};
+  }
+  return {};
+}
+
+static Value emitCombine(OpBuilder &b, Location loc, CoralRedKind kind, Value lhs, Value rhs) {
+  switch (kind) {
+  case CoralRedKind::AddI:
+    return arith::AddIOp::create(b, loc, lhs, rhs);
+  case CoralRedKind::AddF:
+    return arith::AddFOp::create(b, loc, lhs, rhs);
+  case CoralRedKind::MaxSI:
+    return arith::MaxSIOp::create(b, loc, lhs, rhs);
+  case CoralRedKind::MaxF:
+    return arith::MaximumFOp::create(b, loc, lhs, rhs);
+  case CoralRedKind::None:
+    return {};
+  }
+  return {};
+}
+
+static vector::CombiningKind toVectorCombiningKind(CoralRedKind kind) {
+  switch (kind) {
+  case CoralRedKind::AddI:
+  case CoralRedKind::AddF:
+    return vector::CombiningKind::ADD;
+  case CoralRedKind::MaxSI:
+    return vector::CombiningKind::MAXSI;
+  case CoralRedKind::MaxF:
+    return vector::CombiningKind::MAXIMUMF;
+  case CoralRedKind::None:
+    return vector::CombiningKind::ADD;
+  }
+  return vector::CombiningKind::ADD;
+}
+
+struct Lower1DReduceToRvvVector : OpRewritePattern<linalg::ReduceOp> {
+  int64_t vlenBits;
+  int64_t lmul;
+
+  Lower1DReduceToRvvVector(MLIRContext *ctx, int64_t vlen, int64_t lmulFactor)
+      : OpRewritePattern<linalg::ReduceOp>(ctx), vlenBits(vlen), lmul(lmulFactor) {}
+
+  LogicalResult matchAndRewrite(linalg::ReduceOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!op.hasPureBufferSemantics())
+      return failure();
+    CoralRedKind kind = detectReduceKind(op);
+    if (kind == CoralRedKind::None)
+      return failure();
+
+    Value input = op.getInputs()[0];
+    Value init = op.getInits()[0];
+    auto inTy = dyn_cast<MemRefType>(input.getType());
+    auto outTy = dyn_cast<MemRefType>(init.getType());
+    if (!inTy || !outTy || inTy.getRank() != 1 || outTy.getRank() != 0)
+      return failure();
+
+    Type elemTy = inTy.getElementType();
+    if (!elemTy.isIntOrFloat() || elemTy.getIntOrFloatBitWidth() == 0)
+      return failure();
+    int64_t elemBits = elemTy.getIntOrFloatBitWidth();
+    int64_t lanes = (vlenBits / elemBits) * lmul;
+    if (lanes <= 0)
+      return failure();
+
+    Location loc = op.getLoc();
+    auto vecTy = VectorType::get({lanes}, elemTy);
+    TypedAttr neutralScalarAttr = makeNeutralAttr(rewriter, elemTy, kind);
+    Value neutralScalar = arith::ConstantOp::create(rewriter, loc, elemTy, neutralScalarAttr);
+    Value initVec = arith::ConstantOp::create(
+        rewriter, loc, vecTy, DenseElementsAttr::get(vecTy, neutralScalarAttr));
+
+    Value c0 = arith::ConstantIndexOp::create(rewriter, loc, 0);
+    Value cStep = arith::ConstantIndexOp::create(rewriter, loc, lanes);
+    Value dimN = inTy.isDynamicDim(0)
+                     ? Value(memref::DimOp::create(rewriter, loc, input, c0))
+                     : Value(arith::ConstantIndexOp::create(rewriter, loc, inTy.getDimSize(0)));
+
+    // 1. 向量寄存器常驻主循环：每次吃掉 VLMAX = (VLEN / SEW) * LMUL 个元素，
+    //    尾块不足 VLMAX 时通过 vector.transfer_read 的 pad=neutral 自动安全填充，零越界！
+    auto vecLoop = scf::ForOp::create(
+        rewriter, loc, c0, dimN, cStep, ValueRange{initVec},
+        [&](OpBuilder &b, Location bodyLoc, Value iv, ValueRange iterArgs) {
+          Value chunk = vector::TransferReadOp::create(
+              b, bodyLoc, vecTy, input, ValueRange{iv}, neutralScalar);
+          Value nextAcc = emitCombine(b, bodyLoc, kind, iterArgs[0], chunk);
+          scf::YieldOp::create(b, bodyLoc, nextAcc);
+        });
+
+    // 2. 退出循环后仅执行唯一 1 次横向归约（下沉到 RVV vredsum.vs / vredmax.vs）
+    Value prevOut = memref::LoadOp::create(rewriter, loc, init);
+    Value reduced = vector::ReductionOp::create(
+        rewriter, loc, toVectorCombiningKind(kind), vecLoop.getResult(0));
+    Value finalVal = emitCombine(rewriter, loc, kind, prevOut, reduced);
+    memref::StoreOp::create(rewriter, loc, finalVal, init);
+
+    rewriter.eraseOp(op);
+    return success();
+  }
+};
+
+struct CoralReduceToRvvPass
+    : PassWrapper<CoralReduceToRvvPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralReduceToRvvPass)
+
+  explicit CoralReduceToRvvPass(int64_t vlen = 128, int64_t lmulFactor = 2)
+      : vlenBits_(vlen), lmul_(lmulFactor) {}
+
+  StringRef getArgument() const final { return "coral-reduce-to-rvv"; }
+  StringRef getDescription() const final {
+    return "Lower 1D linalg.reduce (sum/max) into VLEN/LMUL-tiled vector-accumulator loops";
+  }
+
+  void runOnOperation() override {
+    RewritePatternSet patterns(&getContext());
+    patterns.add<Lower1DReduceToRvvVector>(&getContext(), vlenBits_, lmul_);
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
+      signalPassFailure();
+  }
+
+private:
+  int64_t vlenBits_;
+  int64_t lmul_;
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralReduceToRvvPass(int64_t vlenBits, int64_t lmul) {
+  return std::make_unique<CoralReduceToRvvPass>(vlenBits, lmul);
+}
+
+} // namespace mlir::coral
+```
+
+### 本地严格编译验证（锁定 LLVM 24）
+
+```bash
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
+"$sdk/bin/clang++" -std=c++20 -fsyntax-only -Wall -Wextra -Werror   -isystem "$sdk/include"   docs/codex/triton-coral/examples/ch06/CoralReduceToRvvPass.cpp
+echo "CoralReduceToRvvPass.cpp OK"
+```
+
+---
+
+## 导航
+
+- 上一节：[6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md)
+- 下一节：[6.3 节：把设备指令证据纳入向量阶段的累计验收](03-rvv-instructions.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

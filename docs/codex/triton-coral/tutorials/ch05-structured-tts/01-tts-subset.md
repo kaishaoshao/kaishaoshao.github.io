@@ -141,3 +141,12 @@ PY
 ```
 
 接下来进入 [5.2 二维指针分析（`PtrAnalysis` 与 `MaskAnalysis`）](02-stride-layout.md)。
+
+---
+
+## 导航
+
+- 上一节：[4.4 节：用标准 JIT 验收单核基础能力](../ch04-jit-runtime/04-jit-acceptance.md)
+- 下一节：[5.2 节：分析二维指针的基址、偏移、步长和有效范围](02-stride-layout.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

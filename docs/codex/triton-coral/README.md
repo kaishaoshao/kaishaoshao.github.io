@@ -13,7 +13,20 @@
 >
 > **关于阶段代号与实现形态**：
 > - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–11 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = 官方单核工业优化收官`、`第 10 章 = S7（实验）`、`第 11 章 = S6（实验）`、`第 12 章 = S10（实验）`。
-> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 4–5 章给出正式后端的单核 QEMU 练习，并保留独立参考实验；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch10`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
+> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 2.6–5 章的正式后端裸机 ELF 统一运行在 Coral 单核 Verilator RTL（`coral-rvv-sim`），无需 Linux/QEMU 双套启动脚本（仅第 6 / 8 章独立 C 叶函数参考基准在宿主侧可选借用 `qemu-riscv32` 快速验数值）；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch10`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
+
+---
+
+## 新手 5 分钟快速开始（先选你的目标路径）
+
+| 你的目标 | 建议怎么做 | 第一步打开哪里 |
+| --- | --- | --- |
+| **只想先体验、5 分钟跑通宿主与参考验证**（零编译等待） | 直接运行下方 `verify_all_standalone.py --host-only`，验证全书 71 篇文档、44 项单测与 Roofline 剪枝 | 见下方 [一键全书参考实现验证](#全书目录导航) |
+| **面向官方单核 CoralNPU 从零动手写完整后端**（最推荐） | 先按环境清单切到干净基线 `4f045a9d77` 建练习分支，顺序完成 **第 0 章 → 第 1–9 章** 即可 100% 闭环 | [环境搭建与验收清单](setup.md) → [0.1 节](tutorials/ch00-triton-ir/01-triton-ir-basics.md) |
+| **顺便探索自定义魔改多核 / HBF 分层 DMA 实验** | 完成第 1–9 章官方单核后，再按需推进可选实验篇 **第 10–12 章** | [第 10 章导读](tutorials/ch10-single-core-memory/README.md) |
+
+> **初学者常备工具箱**：[环境搭建与验收清单](setup.md) · [调试实战速查手册（MLIR/ELF/RTL Top-10 排障）](debugging.md) · [全书术语与缩写速查表](glossary.md) · [真实执行适配器协议 v2](adapter-protocol.md)
+
 
 ---
 
@@ -326,28 +339,7 @@ ch07 的 IR 随设备 kernel 降为 LLVM。第 10 章先用单核控制器串行
 
 #### 真实执行适配器协议（版本2）
 
-适配器在编译和运行时仓库实现。当前教程提供样例、ABI 参考打包器和证据校验器。实现适配器后，使用 `run_stage.py` 核对同一次调用的产物和输出。
-
-没有设备时先用 [adapter_stub.py](examples/adapter_stub.py)：它校验协议 2 请求后以退出码 2 失败，不写任何执行证据。设置 `export CORAL_ADAPTER="$CORAL_TUTORIAL/adapter_stub.py"` 后运行任一阶段命令，应看到 `FAIL: adapter failed for <case>`，并在该用例目录的 `adapter.log` 看到 `STUB_NO_DEVICE`。这能确认请求已生成、适配器被调用；它不会让门禁通过。
-
-1. runner 用同一个 Python 解释器执行 `coral_test_adapter.py --request request.json --response response.json`。请求和响应使用 `protocol: 2`。`nonce`、`request_sha256`、`kernel_source_sha256` 和 `pipeline: current-mainline` 共同标识请求。runner 保留独立参考，只把 `output_bindings` 发给适配器。
-
-   适配器从 `kernels` 按函数名导入源码。`kernel_source_sha256` 使用 `kernels.source_sha256()` 计算，覆盖该包下所有 `.py` 文件名和源码，以统一换行后按文件名排序编码。记录自己的代码包摘要，便于发现适配器加载了另一份源码。
-2. 顶层 `build` 记录 Triton、LLVM 和 Coral 提交，以及 `target`、`abi`、`abi_version`、源码摘要和 pipeline。每个 `artifact` 是 `{path, sha256}`，相对路径位于本用例目录。执行步骤另记录 `invocation` 的 `api`、`backend`、`kernel`、`grid`、`request_sha256`、`step` 和调用产物 ELF 的哈希。
-3. `aot` 的调用入口标为 `aot_bridge`。`jit` 通过 [jit_entry.py](examples/jit_entry.py) 调用 `kernel[grid](...)` 并确认选择 Coral driver。两种模式都要核对执行 ELF 与调用产物的身份。
-
-| 模式 | 要保存的证据 |
-| --- | --- |
-| `frontend` | 源码生成的 `ttir`，以及成功的 `verification.ttir`。 |
-| `ir` | TTIR 证据和 `llvm_dialect`，以及成功的 `verification.llvm_dialect`。`empty_kernel` 只需函数、参数和返回。 |
-| `aot` / `jit` | TTIR、真实 `llir`/`elf`/`trace`、LLVM/ELF 验证结果、调用记录和完整 `outputs`。`execution` 为 `rtl` 或 `device`。 |
-| 零 grid | 标准 JIT 调用记录、没有 launch 的轨迹和保持原样的输出。可以直接返回。 |
-
-`same_session` 请求的每份 invocation 记录同一非空 `session_id` 和递增 `submission_seq`。`step_features` 指明该步需要的指令，反汇编及轨迹绑定到对应 kernel 的执行区间。`S8.state-reload` 用于区分同会话切换与分别启动的用例。
-
-RVV/Zvt 步骤的 `instruction_checks` 列出允许的归约或矩阵 opcode。适配器使用锁定 SDK 的 `llvm-objdump -d` 保存带原始指令字的完整反汇编，PC 使用 ELF 中的设备局部地址。校验器把轨迹 PC、可执行加载段、指令字节和每次 launch 的预期 opcode 对齐。例如 signed sum/max 核对 `vredsum.vs` / `vredmax.vs`，INT8 矩阵核对 `vtmms.tvv`。
-
-需要精确检查 FP32 或 BF16 的绑定设置 `encoding: ieee_bits`，输入和回读使用位宽匹配的无符号整数。宿主按位比较有限数、零和无穷。NaN 期望可用 `{"class":"nan"}`，这项断言允许设备返回不同 payload。普通数值用例继续使用原有精确或容差断言。
+阶段门禁（G2–G10）通过协议 2 请求/响应 JSON 与设备适配器解耦（含 `nonce`、SHA256 产物身份、`trace`、反汇编 opcode 校验与 IEEE 位级比对）。无硬件时可用 [adapter_stub.py](examples/adapter_stub.py) 验证调用链；完整字段与校验规则见独立文档 **[真实执行适配器协议（版本 2）](adapter-protocol.md)**。
 
 ### 4. 常见问题与环境避坑指南
 1. **Python 导入报 `NameError: name 'true' is not defined`**：在 `CoralOptions` 中必须写 `sanitize_overflow: bool = False`（首字母大写）。

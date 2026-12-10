@@ -139,3 +139,12 @@ class Model:
             raise ValueError("NC_STALE")
         return list(struct.unpack(f"<{n}i", self.read(OUTPUT, n * 4)))
 ```
+
+---
+
+## 导航
+
+- 上一节：[10.3 节：把 copy、launch、wait 和回写串成有序计划](03-dma-ordering-visibility.md)
+- 下一章：[第 11 章：共享 SRAM 上的多核调度（coral_rt）](../ch11-multicore-rt/README.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

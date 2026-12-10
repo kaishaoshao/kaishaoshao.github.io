@@ -189,3 +189,12 @@ context.loadDialect<mlir::coral::rt::CoralRTDialect,
   - `func.call @coral_rt_wait_event(queue, tok)`
 
 运行 `examples/ch11/check_dialects.py` 会将 `CoralRT.cpp`、`CoralMem.cpp`、`LowerControlPlan.cpp`、`EmitTieredDmaPlan.cpp` 与 `LowerMulticorePlan.cpp` 全部通过锁定 LLVM 24 `-Wall -Wextra -Werror` 编译成真实目标文件 `.o`。
+
+---
+
+## 导航
+
+- 上一节：[11.1 节：参数化核数及有效核掩码](01-core-mask.md)
+- 下一节：[11.3 节：接通有界队列、核内隔离及回收](03-bounded-queue-isolation.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

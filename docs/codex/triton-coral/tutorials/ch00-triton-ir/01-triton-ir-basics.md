@@ -1,5 +1,20 @@
 # 0.1 节：读懂 Triton 源码、TTIR 与后端中间产物
 
+```text
+【编译期（宿主机 Python + C++ MLIR）】                    【运行期（Coral 单核 RTL / 设备）】
+  @triton.jit Python 源码
+     │  constexpr 常量折叠 + AST 解析
+     ▼
+  TTIR (tt.func / tt.addptr / tt.load / tt.store)
+     │  C++ MLIR Pass (Ch02 标量 / Ch03 Block / Ch05 tts+Linalg)
+     ▼
+  LLVM Dialect ──► RV32 LLVM IR ──► Clang+LLD (+start.S +link.ld)
+                                         │
+                                         ▼
+                                   静态裸机 ELF ────► 装载进 8 KiB ITCM + 32 KiB DTCM
+                                                      写入 ABI 参数帧 ──► core0 执行 ──► 读回输出
+```
+
 本节用工程里已有的 kernel 学读 IR。先分清编译期值、运行时参数和逻辑 program，再确认每一层打印的到底是哪一种 IR。只需能运行已有的 Triton Python 环境，不要求已实现 Coral ELF 或设备驱动。
 
 Coral 计算核包含 RISC-V 标量、向量和矩阵执行资源。第 2 章由 Coral core0 执行 Triton 标量 kernel，覆盖访存、算术和控制流。需要区分指令、ABI 和存储时，见 [同一套 ISA 下的 CPU 与 Coral](../../README.md#同一套-risc-v-isa-下coral-单核与通用-cpu-的差别)。
@@ -104,3 +119,12 @@ find "$log_dir" -maxdepth 3 -type f | sort
 - **有 ELF 但读回结果错误**：按“ABI 帧字节 → 实际装载地址 → 入口与参数寄存器 → 数据写回与 `fence` → 完成字”五步逐段排查。
 
 下一步学习 [0.2 节：MLIR 核心概念、TableGen 与 Triton 插件机制](02-mlir-tablegen-and-passes.md)。
+
+---
+
+## 导航
+
+- 上一页：[第 0 章导读](README.md)
+- 下一节：[0.2 节：MLIR 核心概念、TableGen 与 Triton 插件机制](02-mlir-tablegen-and-passes.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

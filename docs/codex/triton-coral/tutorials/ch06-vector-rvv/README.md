@@ -6,6 +6,10 @@
 >
 > **本章定位**：设计规范 + 独立 C/RVV 参考原型：`examples/ch06/` 提供直接用 Clang 编译的 RVV 1.0 参考内核与 `RVVVectorizePipeline.cpp`，可在 Coral 单核 RTL（VLEN=128）或可选多 VLEN 仿真下验证；正式 MLIR→RVV lowering 随后端主线接入。
 
+> **动手边界（初学者必看）**：
+> - **你要写进 `triton-coral/` 的主线代码**：`start.S`（开启 `mstatus.VS`）、`compiler.py`（追加 `_zve32x_zvl128b`）与 `CoralReduceToRvvPass.cpp`（见 6.1–6.2）；
+> - **仅供对照/独立验证的 `examples/ch06/`**：`collectives.c`（独立 C/RVV 归约与扫描叶函数参考）与 `check_rvv_codegen.py`（RVV 1.0 反汇编验证）。
+
 ## 本章小节目录
 
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md) `[待工程落地]`：区分逻辑 `BLOCK`、物理 `VLEN`、`vl` 与逐 lane 掩码，验证 Vector IR lowering。

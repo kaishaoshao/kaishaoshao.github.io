@@ -537,3 +537,12 @@ PASS scalar_hypot_f32 (fsqrt.s): h=5.0, done=1, insns=..., cycles=...
 - **多级存储 DMA 与多核队列联调**：放在 [第 10 章](../ch10-single-core-memory/README.md) 与 [第 11 章](../ch11-multicore-rt/README.md)；已有宿主 AOT 打包与整机核验脚本仍保留在 [examples/ch02/check_pack.py](../../examples/ch02/check_pack.py) 与 [examples/ch02/check.py](../../examples/ch02/check.py) 供查阅。（`elf`/`pack`/`core0` 是 2.5 之后的检查点；骨架阶段会因 `make_elf()` 返回占位字节而失败，属预期。）
 
 下一步进入 [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](../ch03-block-mask/00-abi-v2-program-context.md)，把单标量扩展到一维规则张量 Block 与三维逻辑 Grid。
+
+---
+
+## 导航
+
+- 上一节：[2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](05-runtime-wrapper-and-elf.md)
+- 下一章：[第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](../ch03-block-mask/README.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

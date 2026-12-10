@@ -79,3 +79,12 @@ python3 -B docs/codex/triton-coral/examples/ch12/check_firmware.py \
 ## 4. 故障分支和重跑代码
 
 [check_dispatch.c](../../examples/ch12/check_dispatch.c) 的 `check_recovery()` 对输出 DMA 注入部分写，测试等待返回错误、旧 token 无效，以及重新运行后覆盖完整输出。另一个负例把 pump 预算设为 0，验证函数返回时队列仍持有未完成任务。设备错误时保留队列和 buffer，只有确认 DMA 和 core 已经停止，再回收任务并清掉旧会话。若重建 `NcQueue`，还需更新外层会话标识，因为 `nc_queue_init` 会清零队列内 generation。命令见 [12.3](03-double-buffering-overlap.md)。
+
+---
+
+## 导航
+
+- 上一节：[11.4 节：验证多核调度保持 Triton program 语义](../ch11-multicore-rt/04-multicore-semantics.md)
+- 下一节：[12.2 节：建立可解释的单缓冲性能基线](02-profiling-baseline.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

@@ -139,3 +139,10 @@ python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py
 2. 轨迹通过单通道 DMA 不超订、同核互斥与跨核 `dma`/`launch` 时间区间重叠校验；
 3. 报告分别记录设备全局周期跨度、单/双缓冲分项耗时与宿主仿真耗时。
 
+---
+
+## 导航
+
+- 上一节：[12.2 节：建立可解释的单缓冲性能基线](02-profiling-baseline.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

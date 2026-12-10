@@ -59,7 +59,7 @@ def validate_docs(folder=HERE.parent):
     if set(CAPACITY) != {2, 3} or set(FRAME_SIZE) != {2, 3}:
         raise ValueError("unexpected ABI versions")
 
-    md_files = [path for path in (folder / "README.md", folder / "setup.md") if path.exists()]
+    md_files = sorted(folder.glob("*.md"))
     md_files += sorted((folder / "tutorials").rglob("*.md"))
     for path in md_files:
         check_links(path)

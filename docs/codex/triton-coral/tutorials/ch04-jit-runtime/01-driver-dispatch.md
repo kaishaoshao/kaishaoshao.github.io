@@ -104,7 +104,7 @@ def decode_elf(elf: bytes):
 
 用下方整份代码替换 `third_party/coral/backend/driver.py`。保留上一节的 `runtime_elf.py`，随后在 4.2 写好 `abi.py` 和 `runtime_abi.py`（三维 Grid 遍历函数 `iter_program_ids` 直接内联在 `driver.py` 内，无需额外文件）。
 
-`CoralUtils.load_binary()` 解码真实 Coral ELF。`CoralLauncher` 校验设备 buffer，按 x 变化最快的顺序执行每个逻辑 program。每次都把 `core_id` 写成 0。普通模式调用设备适配器的 `load_core0()`，QEMU 验证模式由 4.3 生成配套 ELF，再由本节的传输类运行。
+`CoralUtils.load_binary()` 解码真实 Coral ELF。`CoralLauncher` 校验设备 buffer，按 x 变化最快的顺序执行每个逻辑 program。每次都把 `core_id` 写成 0。本节通过 `Core0RtlTransport` 直接把 2.5 产出的唯一裸机 ELF 装载进真实单核 Coral RTL（`coral-rvv-sim`）执行并回读结果；正式设备适配器接入后只需替换同一套 `Transport` 接口即可，全程不维护第二套 Linux/QEMU ELF。
 
 ```python
 """Single synchronous core0 driver for the chapter reference."""

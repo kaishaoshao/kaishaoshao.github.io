@@ -185,3 +185,12 @@ finally:
 > **提前体验官方教程与 `@triton.autotune`**：因为第 2.4–4.3 节已经打通 FP32 标量/1D Block、`CoralDriver` 全类型映射与 `get_benchmarker()`，完成本节后你就可以提前跳到 [8.3 节](../ch08-single-core-coverage/03-official-fp32-vector-add.md) 试跑 Triton 官方 `01-vector-add.py`（FP32 Vector Add），也可以直接测试 `@triton.autotune` + `triton.Config` 的配置选择流程。
 
 下一课进入 [TTS 与结构化 lowering](../ch05-structured-tts/01-tts-subset.md)。
+
+---
+
+## 导航
+
+- 上一节：[4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md)
+- 下一章：[第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）](../ch05-structured-tts/README.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

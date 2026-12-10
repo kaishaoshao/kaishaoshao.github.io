@@ -257,3 +257,12 @@ def lower_transpose(path, *, buffer_form=False):
 - **零拷贝 Transpose 折叠**：`linalg.transpose + add`（`32×32×f32`）直接将 `(d0, d1) -> (d1, d0)` 吸收进下游 `indexing_maps`，消除转置中间缓冲（DTCM `8,192 B → 4,096 B`，RV32 指令 `103 → 80`）。
 
 完整前后 IR 对照与一键复现见 [8.6 节：单核编译器进阶优化总览](../ch08-single-core-coverage/06-single-core-optimizations.md)。
+
+---
+
+## 导航
+
+- 上一节：[5.3 节：让循环状态与运行时分支保持源语义](03-loop-dynamic-branch.md)
+- 下一节：[5.5 节：完成 Bufferization、资源检查及 LLVM 降低](05-bufferization-llvm.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

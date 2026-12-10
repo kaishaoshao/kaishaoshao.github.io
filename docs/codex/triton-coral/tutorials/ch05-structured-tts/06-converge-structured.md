@@ -408,7 +408,7 @@ class CoralBackend(BaseBackend):
 
 ## 3. 运行单核 JIT 测试
 
-把下面文件保存为 `third_party/coral/unittest/L05/structured_jit.py`。它从标准 `@triton.jit` kernel 开始，分别读取 `compiled.asm["structured"]`、`["bufferized"]` 与最终 ELF。QEMU 使用第 4 章相同对象链接出的测试 ELF。核对二维尾块、padding、越界 stride 拒绝、0/1/3 轮循环、转置和标量 while。
+把下面文件保存为 `third_party/coral/unittest/L05/structured_jit.py`。它从标准 `@triton.jit` kernel 开始，分别读取 `compiled.asm["structured"]`、`["bufferized"]` 与最终 ELF。执行环节直接复用第 4 章的 `Core0RtlTransport`（`coral-rvv-sim` 单核 RTL）运行唯一裸机 ELF，核对二维尾块、padding、越界 stride 拒绝、0/1/3 轮循环、转置和标量 while（下文第 4 节的 `examples/ch05/run.py --qemu` 仅为可选的宿主独立数值对照脚本）。
 
 ```python
 import os
@@ -598,3 +598,12 @@ cmake --build build/coral-llvm24 --target triton --parallel 4
 ## 可选进阶优化：2 级循环软件流水（Pass 5）
 
 结构化主线经 `ConvertLinalgToLoopsPass` 生成最内层 `scf.for` 后，可在 `SCFToControlFlow` 之前挂接 [CoralSoftwarePipeliningPass.cpp](../../examples/ch08/passes/CoralSoftwarePipeliningPass.cpp)，利用 LLVM 24 `scf::pipelineForLoop()` 将串行 `load → compute → store` 自动拆成 **Prologue → Steady-State → Epilogue**，在稳态循环中提前发射下一拍预取、解开 Load-to-Use 停顿（完整汇编对照见 [8.6 节第 6 节](../ch08-single-core-coverage/06-single-core-optimizations.md#6-优化五2-级循环软件流水coralsoftwarepipeliningpasscpp)）。
+
+---
+
+## 导航
+
+- 上一节：[5.5 节：完成 Bufferization、资源检查及 LLVM 降低](05-bufferization-llvm.md)
+- 下一章：[第 6 章：向量归约、前缀扫描与 RVV 指令生成](../ch06-vector-rvv/README.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

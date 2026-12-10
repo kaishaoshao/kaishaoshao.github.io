@@ -86,14 +86,17 @@ namespace tt = mlir::triton;
 
 namespace {
 
-// 检查张量类型是否为支持的一维静态形状 tensor<BLOCK x Elem>（BLOCK > 0）。
+// 检查张量类型是否为支持的一维静态形状 tensor<BLOCK x Elem>：
+// 必须满足 1 <= BLOCK <= 1024 且为 2 的幂；超限或高维张量在编译期直接拒绝。
+constexpr int64_t kMaxCoral1DBlock = 1024;
+
 static std::optional<int64_t> get1DStaticLen(Type type) {
   auto tensor = dyn_cast<RankedTensorType>(type);
   if (!tensor || tensor.getRank() != 1 || !tensor.hasStaticShape() ||
       tensor.getEncoding())
     return std::nullopt;
   int64_t len = tensor.getDimSize(0);
-  if (len <= 0)
+  if (len <= 0 || len > kMaxCoral1DBlock || (len & (len - 1)) != 0)
     return std::nullopt;
   return len;
 }
@@ -339,7 +342,7 @@ add_triton_library(TritonCoralToLLVM
 Triton 的语言语义规定：`x = tl.load(X + offs)` 在逻辑上先读完整个 block，再执行 `tl.store(Z + offs, ...)`。而我们把它们融合进了同一个 `for lane in 0..BLOCK` 循环（第 `lane` 轮边读边写）：
 - **完全不相交（`X/Y` 与 `Z` 不重叠）**：第 `lane` 轮写 `Z[idx]` 绝不会影响后续轮次读取 `X`/`Y`，完全等价。
 - **精确原地别名（`Z == X` 且偏移相同）**：第 `lane` 轮先读 `X[idx]` 再写回同一个 `X[idx]`，下一轮读的是 `X[idx+1]`，互不干扰，因此合法。
-- **部分错位重叠（如 `Z == X + 1`）**：第 0 轮写入 `X[1]` 会覆盖第 1 轮还没读的旧值！因此运行时必须在启动前拒绝部分重叠（见 [3.4 节](04-block-boundary.md)）。
+- **部分错位重叠（如 `Z == X + 1`）**：第 0 轮写入 `X[1]` 会覆盖第 1 轮还没读的旧值！因此运行时必须在启动前拒绝部分重叠（见 [3.2 节](02-mask-grid-and-boundary.md)）。
 
 ## 5. 编译并用真实 `vector_add` 验证
 
@@ -393,4 +396,4 @@ print("PASS: vector_add lowered via real C++ BlockLowering to RV32 ELF!")
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_vector_add.py
 ```
 
-这一步跑通后，你的真实 C++ 后端就已经能把标准 Triton `vector_add` 直接编成静态 RV32 ELF 了！下一节重点检验 `mask` 防越界读和显式 `other` 语义：[3.2 节：Block 按 Lane 掩码防越界与显式 other 语义](02-mask-guard.md)。
+这一步跑通后，你的真实 C++ 后端就已经能把标准 Triton `vector_add` 直接编成静态 RV32 ELF 了！下一节重点检验 `mask` 防越界读和显式 `other` 语义：[3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收](02-mask-grid-and-boundary.md)。

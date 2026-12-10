@@ -9,7 +9,7 @@
 | `third_party/coral/backend/driver.py` | 保留现有类型映射。换成真实会话绑定，添加 loader 和 launcher。 |
 | `third_party/coral/backend/runtime_elf.py` | 新建：实现 `decode_elf()`，从 ELF32 的 `PT_LOAD` 提取 ITCM/DTCM 加载段并为 `.bss` 补零。 |
 | `third_party/coral/backend/runtime_abi.py` | 下一课实现 ABI、缓冲区和主机参数转换。 |
-| `coralnpu` 控制端或实际设备传输层 | 实现下文的装载、读写和 core0 启动接口。沿用 [3.3 节](../ch03-block-mask/03-sequential-multi-program.md) 的 stop、load、clear done、start、wait 顺序。 |
+| `coralnpu` 控制端或实际设备传输层 | 实现下文的装载、读写和 core0 启动接口。沿用 [3.2 节](../ch03-block-mask/02-mask-grid-and-boundary.md) 的 stop、load、clear done、start、wait 顺序。 |
 
 ## 2. 本章模块总览
 
@@ -19,7 +19,7 @@
 | --- | --- |
 | [driver.py](../../examples/ch04/driver.py) | 建立会话，验证真正的 ELF，按逻辑坐标生成每个 program 的 frame。 |
 | [runtime_abi.py](../../examples/ch04/runtime_abi.py) · [entry_codegen.py](../../examples/ch04/entry_codegen.py) | 地址与生命周期、宿主 slot、v2/v3 C wrapper 的参数还原。 |
-| [rtl_transport.py](../../examples/ch04/rtl_transport.py) · [device/task_abi.h](../../examples/ch04/device/task_abi.h) | 直接运行 2.5 唯一裸机 ELF 在真实 Coral 单核 RTL（`coral-rvv-sim`）上回读 DTCM 与 `core_cycles`，沿用 [3.3 节](../ch03-block-mask/03-sequential-multi-program.md) 的 core0 串行 Grid 语义。 |
+| [rtl_transport.py](../../examples/ch04/rtl_transport.py) · [device/task_abi.h](../../examples/ch04/device/task_abi.h) | 直接运行 2.5 唯一裸机 ELF 在真实 Coral 单核 RTL（`coral-rvv-sim`）上回读 DTCM 与 `core_cycles`，沿用 [3.2 节](../ch03-block-mask/02-mask-grid-and-boundary.md) 的 core0 串行 Grid 语义。 |
 | [run.py](../../examples/ch04/run.py) | 早期离线参考原型（可选对照，正式主线按 4.4 直接运行 RTL JIT）。 |
 
 ## 2.5 编写 ELF32 加载段解析器：`backend/runtime_elf.py`
@@ -102,7 +102,7 @@ def decode_elf(elf: bytes):
 
 ## 3. 写入正式后端的 driver
 
-用下方整份代码替换 `third_party/coral/backend/driver.py`。保留上一节的 `runtime_elf.py` 和 [3.3 的 `grid.py`](../ch03-block-mask/03-sequential-multi-program.md)，随后在 4.2 写好 `abi.py` 和 `runtime_abi.py`。这三个依赖齐全后再导入 driver。
+用下方整份代码替换 `third_party/coral/backend/driver.py`。保留上一节的 `runtime_elf.py`，随后在 4.2 写好 `abi.py` 和 `runtime_abi.py`（三维 Grid 遍历函数 `iter_program_ids` 直接内联在 `driver.py` 内，无需额外文件）。
 
 `CoralUtils.load_binary()` 解码真实 Coral ELF。`CoralLauncher` 校验设备 buffer，按 x 变化最快的顺序执行每个逻辑 program。每次都把 `core_id` 写成 0。普通模式调用设备适配器的 `load_core0()`，QEMU 验证模式由 4.3 生成配套 ELF，再由本节的传输类运行。
 
@@ -116,13 +116,21 @@ from itertools import count
 from threading import Lock
 from time import perf_counter
 
-from .grid import iter_program_ids
 from .runtime_abi import canonical_arg_kind, pack_frame, pack_runtime_args
 from .runtime_elf import decode_elf
 
 _session_ids = count()
 _session = None
 _DONE = 0x20000C00
+
+
+def iter_program_ids(grid):
+    """Visit a validated three-axis Triton Grid on core0 (x fastest)."""
+    nx, ny, nz = grid
+    for z in range(nz):
+        for y in range(ny):
+            for x in range(nx):
+                yield x, y, z
 
 
 class CoralUtils:
@@ -315,185 +323,12 @@ class CoralDriver(DriverBase):
 
 先用 [4.2](02-buffer-lifecycle-v3-abi.md) 的代码补齐 `runtime_abi.py`。以上是纯 Python 改动，重启解释器即可。修改 C++ 降级时才重建插件。用 [4.4](04-jit-acceptance.md) 的 `S1.copy.jit` 核对实际装载的 ELF 哈希与 `compiled.asm["elf"]` 一致，再查输出和 launch 计数。运行时的底层传输层需要按项目所选 RTL 或设备接入。
 
-## 5. 写入 Coral RTL 单核传输：`backend/rtl_transport.py`
+## 5. 复用 2.6 的 Coral RTL 单核传输：`backend/rtl_transport.py`
 
-创建 `third_party/coral/backend/rtl_transport.py`（教程参考版见 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py)）。
+你在 [2.6 节](../ch02-scalar-single-core/06-single-core-execution.md) 已经把 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py) 复制到了 `third_party/coral/backend/rtl_transport.py`——**本章无需新建第二个传输文件**，同一份 `rtl_transport.py` 已经内置了 `Core0RtlTransport`：
+- 将 20 KiB DTCM `[0x00012000, 0x00017000)` 暴露给 `Core0Session`（避开 `0x10000` ABI 帧、`0x10100` `.data/.bss` 与顶部 4 KiB 栈）；
+- 将 `done_addr` 设在 `0x00010080`（同时兼容 68B ABI v2 与 128B ABI v3 帧）；
+- 支持 `Core0RtlTransport(save_elf="/tmp/run.elf")` 落盘自包含 ELF，随时用 `coral-sim /tmp/run.elf` 或 `coral-rtl-sim /tmp/run.elf --trace` 独立复现与抓波形；
+- 通过 `last_cycles()` 返回真实 Verilator RTL `core_cycles`，直接对接 `CoralDriver.get_benchmarker()` / `@triton.autotune`。
 
-与 2.6 / 3.2 / 3.3 完全一致，`Core0RtlTransport` **直接运行 2.5 产出的唯一静态 RV32 裸机 ELF**（不维护第二套 `linux_start.S`/`linux_link.ld`）：
-- 将 20 KiB DTCM `[0x00012000, 0x00017000)` 暴露给 `Core0Session` 分配输入/输出缓冲（严格避开 `0x10000` 的 ABI 帧、`0x10100` 的 `.data/.bss` 以及顶部 4 KiB 栈 `[0x17000, 0x18000)`）；
-- 将 `done_addr` 设在 `0x00010080`（同时兼容 68B ABI v2 与 128B ABI v3 帧，零重叠）；
-- 每次 `run_core0()` 把 ABI 帧与 DTCM 缓冲作为两个 `PT_LOAD` 段追加到裸机 ELF，调用 `coral-rvv-sim --dump_memory` 执行并读回 `done == 1`、最新 DTCM 数据以及真实硬件 `core_cycles`（直接对接 `CoralDriver.get_benchmarker()` / `@triton.autotune`）。
-
-```python
-"""Single-core Coral RTL transport for CoralDriver (reuses 2.5 bare-metal ELF directly)."""
-from __future__ import annotations
-
-import json
-import os
-import struct
-import subprocess
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from .abi import unpack_frame
-
-ABI_FRAME = 0x00010000
-DONE = 0x00010080       # Sits after both ABI v2 (68B) and ABI v3 (128B) inside [0x10000, 0x10100)
-DTCM_IO_BASE = 0x00012000
-DTCM_IO_SIZE = 0x5000   # 20 KiB [0x12000, 0x17000), strictly below the 4 KiB stack [0x17000, 0x18000)
-
-
-def _default_rtl_sim() -> Path:
-    env_sim = os.environ.get("CORAL_RTL_SIM")
-    if env_sim:
-        sim = Path(env_sim).resolve()
-    else:
-        workspace = Path(os.environ.get("CORAL_WORKSPACE", str(Path.home() / "work/coral")))
-        sim = (workspace / "coralnpu/out/coral-sim/bin/coral-rvv-sim").resolve()
-    if not sim.is_file() or not os.access(sim, os.X_OK):
-        raise FileNotFoundError(
-            f"Coral RTL simulator not found: {sim} "
-            "(run `bash ./build-sim.sh --target rtl` in coralnpu or set CORAL_RTL_SIM)"
-        )
-    return sim
-
-
-def _patch_elf_with_segments(base_elf: bytes, segments: list[tuple[int, bytes]]) -> bytes:
-    """Append PT_LOAD RW segments onto 2.5's bare-metal ELF without touching start.S or link.ld."""
-    (e_ident, _e_type, _e_machine, _e_version, _e_entry, e_phoff, _e_shoff,
-     _e_flags, _e_ehsize, e_phentsize, e_phnum, *_rest) = struct.unpack_from(
-        "<16sHHIIIIIHHHHHH", base_elf, 0
-    )
-    if e_ident[:6] != b"\x7fELF\x01\x01" or e_phentsize != 32:
-        raise ValueError("expected little-endian ELF32")
-
-    phdrs = [base_elf[e_phoff + i * 32 : e_phoff + (i + 1) * 32] for i in range(e_phnum)]
-    out = bytearray(base_elf)
-    new_phdrs = []
-    for vaddr, payload in segments:
-        if not payload:
-            continue
-        while len(out) % 4:
-            out.append(0)
-        offset = len(out)
-        out.extend(payload)
-        new_phdrs.append(
-            struct.pack("<8I", 1, offset, vaddr, vaddr, len(payload), len(payload), 6, 4)
-        )
-    while len(out) % 4:
-        out.append(0)
-    new_phoff = len(out)
-    for ph in phdrs:
-        out.extend(ph)
-    for ph in new_phdrs:
-        out.extend(ph)
-    struct.pack_into("<I", out, 28, new_phoff)
-    struct.pack_into("<H", out, 44, e_phnum + len(new_phdrs))
-    return bytes(out)
-
-
-def _read_from_dump(dump_path: Path, addr: int, size: int) -> bytes:
-    raw = dump_path.read_bytes()
-    blocks: list[tuple[int, bytes]] = []
-    pos = 0
-    while pos < len(raw):
-        base, sz = struct.unpack_from("<QI", raw, pos)
-        pos += 12
-        blocks.append((base, raw[pos : pos + sz]))
-        pos += sz
-    out = bytearray()
-    while len(out) < size:
-        cur = addr + len(out)
-        for base, data in blocks:
-            if base <= cur < base + len(data):
-                off = cur - base
-                out.extend(data[off : off + size - len(out)])
-                break
-        else:
-            raise KeyError(f"address 0x{cur:08x} missing from RTL DTCM dump")
-    return bytes(out)
-
-
-class Core0RtlTransport:
-    """Runs 2.5/4.x bare-metal Coral ELF directly on coral-rvv-sim (single-core Verilator RTL)."""
-
-    def __init__(self, sim_path: str | Path | None = None, cycles: int = 500_000):
-        self.sim = Path(sim_path).resolve() if sim_path else _default_rtl_sim()
-        self.cycles = cycles
-        self.free_windows = [(DTCM_IO_BASE, DTCM_IO_BASE + DTCM_IO_SIZE)]
-        self.done_addr = DONE
-        self.memory = bytearray(DTCM_IO_SIZE)
-        self.launches: list[dict] = []
-        self.loaded_elf: bytes | None = None
-        self._last_cycles = 0
-
-    def online(self) -> bool:
-        return self.sim.is_file()
-
-    def last_cycles(self) -> int:
-        return self._last_cycles
-
-    @staticmethod
-    def _region(address: int, size: int) -> slice:
-        if size < 0 or not DTCM_IO_BASE <= address <= DTCM_IO_BASE + DTCM_IO_SIZE - size:
-            raise ValueError(f"address 0x{address:x} (+{size}) outside DTCM buffer window")
-        start = address - DTCM_IO_BASE
-        return slice(start, start + size)
-
-    def write(self, address: int, payload: bytes) -> None:
-        self.memory[self._region(address, len(payload))] = payload
-
-    def read(self, address: int, size: int) -> bytes:
-        return bytes(self.memory[self._region(address, size)])
-
-    def load_elf(self, elf: bytes) -> None:
-        self.loaded_elf = elf
-
-    def load_core0(self, segments) -> None:
-        raise ValueError("Core0RtlTransport expects load_elf(elf) with the bare-metal Coral ELF")
-
-    def run_core0(self, entry: int, frame: bytes) -> None:
-        args = unpack_frame(frame)
-        if entry != 0 or args["core_id"] != 0 or args["done"] != self.done_addr:
-            raise ValueError("unexpected core0 entry / completion address")
-        if self.loaded_elf is None:
-            raise ValueError("no Coral ELF has been loaded")
-        if len(frame) > (DONE - ABI_FRAME):
-            raise ValueError("ABI frame exceeds [0x10000, 0x10080)")
-
-        frame_seg = bytearray(0x100)
-        frame_seg[0 : len(frame)] = frame
-        struct.pack_into("<I", frame_seg, DONE - ABI_FRAME, 0)
-
-        patched = _patch_elf_with_segments(
-            self.loaded_elf,
-            [(ABI_FRAME, bytes(frame_seg)), (DTCM_IO_BASE, bytes(self.memory))],
-        )
-        with TemporaryDirectory(prefix="coral-core0-rtl-") as directory:
-            work = Path(directory)
-            elf_path = work / "core0.elf"
-            dump_path = work / "memory.bin"
-            elf_path.write_bytes(patched)
-            proc = subprocess.run(
-                [str(self.sim), str(elf_path), f"--cycles={self.cycles}",
-                 f"--dump_memory={dump_path}"],
-                capture_output=True, text=True, check=False, timeout=60,
-            )
-            combined = proc.stdout + "\n" + proc.stderr
-            records = [
-                json.loads(line[len("CORAL_SIM_RESULT "):])
-                for line in combined.splitlines()
-                if line.startswith("CORAL_SIM_RESULT ")
-            ]
-            if proc.returncode != 0 or len(records) != 1:
-                raise RuntimeError(f"Coral RTL run failed (rc={proc.returncode}):\n{combined[-600:]}")
-            rec = records[0]
-            if rec.get("status") != "PASS" or not rec.get("halted") or rec.get("fault"):
-                raise RuntimeError(f"Coral RTL did not halt cleanly: {rec}")
-            done_bytes = _read_from_dump(dump_path, DONE, 4)
-            if done_bytes != b"\x01\x00\x00\x00":
-                raise RuntimeError("Coral RTL kernel did not set done=1")
-            self.memory[:] = _read_from_dump(dump_path, DTCM_IO_BASE, DTCM_IO_SIZE)
-            self._last_cycles = int(rec["core_cycles"])
-            self.launches.append(args)
-```
+确认 `third_party/coral/backend/rtl_transport.py` 与 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py) 同步即可继续下一节。

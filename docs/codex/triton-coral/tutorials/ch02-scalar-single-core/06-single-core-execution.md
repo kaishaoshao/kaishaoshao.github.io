@@ -30,17 +30,17 @@
      wfi
      j 1b
    ```
-2. **往 2.5 ELF 追加测试数据 `PT_LOAD` 段（不改代码与链接脚本）**：2.5 的 `link.ld` 已经专门把 `[0x00010000, 0x00010100)` 留给 `NcKernelArgs`，并把 `[0x00017000, 0x00018000)` 留给 4 KiB 栈。测试脚本只需把打包好的 `NcKernelArgs`（`0x00010000`、`done` 在 `0x00010080`）与测试输入/输出缓冲（`0x00014000`）作为两个 `PT_LOAD` 段追加到 `compiled.asm["elf"]` 字节流末尾，就可以原封不动执行 2.5 生成的每一条机器码！
+2. **往 2.5 ELF 追加测试数据 `PT_LOAD` 段（不改代码与链接脚本）**：2.5 的 `link.ld` 已经把 `[0x00010000, 0x00010100)` 留给 `NcKernelArgs`，并把 `[0x00017000, 0x00018000)` 留给 4 KiB 栈。统一传输层 `backend/rtl_transport.py` 把打包好的 `NcKernelArgs`（`0x00010000`、`done` 在 `0x00010080`）与测试输入/输出缓冲（`0x00012000`）作为两个 `PT_LOAD` 段追加到 `compiled.asm["elf"]` 字节流末尾，原封不动执行 2.5 生成的每一条机器码；若传入 `save_elf="/tmp/run.elf"`，还会落盘自包含 ELF，方便直接运行 `coral-sim /tmp/run.elf` 或 `coral-rtl-sim /tmp/run.elf --trace`！
 
 ```text
 triton.compile(ASTSource(fn, sig)) -> 2.5 原始 ELF（ITCM 0x0 + DATA 0x10100，零修改）
   │
-  ▼  run_rtl_elf.py 追加 DTCM 测试数据段（0x10000 NcKernelArgs/done + 0x14000 I/O）
+  ▼  rtl_transport.py 追加 DTCM 测试数据段（0x10000 NcKernelArgs/done + 0x12000 I/O）
   │
   ▼  coral-rvv-sim kernel_rtl.elf --cycles=200000 --dump_memory=memory.bin
   │
   ▼  校验 CORAL_SIM_RESULT (status=PASS, halted=true, fault=false)
-     + 从 memory.bin 读回 DTCM[0x10080] (done==1) 与 DTCM[0x14000..] 输出值
+     + 从 memory.bin 读回 DTCM[0x10080] (done==1) 与 DTCM[0x12000..] 输出值
 ```
 
 ## 3. 一次性构建 Coral 单核 RTL 仿真器
@@ -57,32 +57,29 @@ bash ./build-sim.sh --target rtl
 
 构建完成后会在 `coralnpu/out/coral-sim/bin/` 生成 `coral-rvv-sim`（约 35 MB 的真实 Verilator/SystemC 单核 RTL 可执行文件）。
 
-## 4. 编写 2.6 RTL 回归脚本：`third_party/coral/unittest/L02/2-6.py`
+## 4. 放入统一 RTL 传输层并运行 2.6 回归脚本
 
-教程仓库已提供完整可复用的 ELF 注入与 RTL 读回模块 [examples/ch02/run_rtl_elf.py](../../examples/ch02/run_rtl_elf.py)（不修改 `start.S` 与 `link.ld`）。在你的 `triton-coral` 仓库中新增 `third_party/coral/unittest/L02/2-6.py`，直接编译 2.2–2.4 的 5 个标量 kernel 并逐个在 `coral-rvv-sim` 上实跑：
+把教程提供的唯一单核 RTL 传输模块 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py) 复制到 `third_party/coral/backend/rtl_transport.py`（全书第 2.6、3.2、4.1–4.4、5.6、8.3 全部复用这一份文件，零重复脚本）：
+
+```bash
+cp "${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}/ch04/rtl_transport.py" \
+   third_party/coral/backend/rtl_transport.py
+```
+
+然后在你的 `triton-coral` 仓库中新增 `third_party/coral/unittest/L02/2-6.py`，直接编译 2.2–2.4 的 5 个标量 kernel 并逐个在 `coral-rvv-sim` 上实跑：
 
 ```python
 import os
 import struct
-import sys
-from pathlib import Path
 
 os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
 os.environ.setdefault("TRITON_DEFAULT_BACKEND", "coral")
 
-# 引入教程配套的 RTL ELF 执行辅助（也可直接把 run_rtl_elf.py 复制到同目录）
-tutorial_ch02 = os.environ.get("CORAL_TUTORIAL_CH02")
-if tutorial_ch02:
-    sys.path.insert(0, tutorial_ch02)
-else:
-    # 若已复制到 third_party/coral/unittest/L02/run_rtl_elf.py，直接从当前目录导入
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-
 import triton
 import triton.language as tl
 from triton.backends.compiler import GPUTarget
+from triton.backends.coral.rtl_transport import DTCM_IO_BASE as IO_BASE_ADDR, run_abi_v2_elf
 from triton.compiler import ASTSource
-from run_rtl_elf import IO_BASE_ADDR, run_abi_v2_elf
 
 target = GPUTarget("coral", "coral-rv32", 1)
 
@@ -131,6 +128,7 @@ res = run_abi_v2_elf(
     elf_copy,
     bindings=[IO_BASE_ADDR, IO_BASE_ADDR + 4],
     io_payload=struct.pack("<ii", -37, 1),
+    save_elf="/tmp/coral-ch02/scalar_copy_runnable.elf",  # 可直接用 coral-sim 或 coral-rtl-sim 手动复现
 )
 (y,) = res.read_struct(IO_BASE_ADDR + 4, "<i")
 assert res.done == 1 and y == -37, (res.done, y)
@@ -195,7 +193,6 @@ print(f"PASS scalar_hypot_f32 (fsqrt.s): h={h}, done={res.done}, insns={res.reti
 在 `triton-coral` 根目录执行：
 
 ```bash
-export CORAL_TUTORIAL_CH02="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}/ch02"
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L02/2-6.py
 ```
 

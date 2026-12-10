@@ -1,22 +1,44 @@
-"""Single-core Coral RTL transport for CoralDriver (reuses 2.5 bare-metal ELF directly)."""
+"""Unified single-core Coral RTL runner & Core0RtlTransport (reuses 2.5 bare-metal ELF).
+
+Used across Chapters 2.6, 3.2, 4.1-4.4, 5.6, and 8.3:
+- `run_abi_v2_elf(...)`: zero-boilerplate helper for Ch02.6 / Ch03.2 AOT RTL tests
+  (does NOT require `abi.py` yet).
+- `Core0RtlTransport`: drop-in transport for Ch04+ `CoralDriver` (supports ABI v2 68B
+  and ABI v3 128B frames, plus `last_cycles()` for `@triton.autotune`).
+- Pass `save_elf="/tmp/run.elf"` to dump a self-contained ELF that you can execute
+  directly with `coral-sim /tmp/run.elf` or `coral-rtl-sim /tmp/run.elf --trace`.
+"""
 from __future__ import annotations
 
 import json
 import os
 import struct
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
-try:
-    from .abi import unpack_frame
-except ImportError:
-    from abi import unpack_frame
 
 ABI_FRAME = 0x00010000
 DONE = 0x00010080       # Sits after both ABI v2 (68B) and ABI v3 (128B) inside [0x10000, 0x10100)
 DTCM_IO_BASE = 0x00012000
 DTCM_IO_SIZE = 0x5000   # 20 KiB [0x12000, 0x17000), strictly below the 4 KiB stack [0x17000, 0x18000)
+
+
+@dataclass(frozen=True)
+class RtlRunResult:
+    status: str
+    halted: bool
+    fault: bool
+    done: int
+    retired_instructions: int
+    core_cycles: int
+    memory_blocks: list[tuple[int, bytes]]
+
+    def read_bytes(self, addr: int, size: int) -> bytes:
+        return _read_from_blocks(self.memory_blocks, addr, size)
+
+    def read_struct(self, addr: int, fmt: str) -> tuple:
+        return struct.unpack(fmt, self.read_bytes(addr, struct.calcsize(fmt)))
 
 
 def _default_rtl_sim() -> Path:
@@ -68,7 +90,7 @@ def _patch_elf_with_segments(base_elf: bytes, segments: list[tuple[int, bytes]])
     return bytes(out)
 
 
-def _read_from_dump(dump_path: Path, addr: int, size: int) -> bytes:
+def _parse_dump(dump_path: Path) -> list[tuple[int, bytes]]:
     raw = dump_path.read_bytes()
     blocks: list[tuple[int, bytes]] = []
     pos = 0
@@ -77,6 +99,10 @@ def _read_from_dump(dump_path: Path, addr: int, size: int) -> bytes:
         pos += 12
         blocks.append((base, raw[pos : pos + sz]))
         pos += sz
+    return blocks
+
+
+def _read_from_blocks(blocks: list[tuple[int, bytes]], addr: int, size: int) -> bytes:
     out = bytearray()
     while len(out) < size:
         cur = addr + len(out)
@@ -90,12 +116,102 @@ def _read_from_dump(dump_path: Path, addr: int, size: int) -> bytes:
     return bytes(out)
 
 
+def _run_patched_elf(
+    patched_elf: bytes,
+    *,
+    sim: Path,
+    cycles: int,
+    save_elf: str | Path | None = None,
+) -> tuple[dict, list[tuple[int, bytes]]]:
+    if save_elf is not None:
+        dest = Path(save_elf)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(patched_elf)
+    with TemporaryDirectory(prefix="coral-core0-rtl-") as directory:
+        work = Path(directory)
+        elf_path = work / "core0.elf"
+        dump_path = work / "memory.bin"
+        elf_path.write_bytes(patched_elf)
+        proc = subprocess.run(
+            [str(sim), str(elf_path), f"--cycles={cycles}", f"--dump_memory={dump_path}"],
+            capture_output=True, text=True, check=False, timeout=60,
+        )
+        combined = proc.stdout + "\n" + proc.stderr
+        records = [
+            json.loads(line[len("CORAL_SIM_RESULT "):])
+            for line in combined.splitlines()
+            if line.startswith("CORAL_SIM_RESULT ")
+        ]
+        if proc.returncode != 0 or len(records) != 1:
+            raise RuntimeError(f"Coral RTL run failed (rc={proc.returncode}):\n{combined[-600:]}")
+        rec = records[0]
+        if rec.get("status") != "PASS" or not rec.get("halted") or rec.get("fault"):
+            raise RuntimeError(f"Coral RTL did not halt cleanly: {rec}")
+        return rec, _parse_dump(dump_path)
+
+
+def run_abi_v2_elf(
+    base_elf: bytes,
+    *,
+    bindings: list[int],
+    scalars: list[int] = (),
+    io_payload: bytes = b"",
+    io_base: int = DTCM_IO_BASE,
+    program_id: tuple[int, int, int] = (0, 0, 0),
+    num_programs: tuple[int, int, int] = (1, 1, 1),
+    cycles: int = 200_000,
+    sim: Path | None = None,
+    save_elf: str | Path | None = None,
+) -> RtlRunResult:
+    """Attach ABI v2 frame + DTCM I/O payload to a 2.5 ELF and execute on Coral RTL."""
+    if len(bindings) > 3 or len(scalars) > 4:
+        raise ValueError("ABI v2 supports at most 3 bindings and 4 scalars")
+    if io_base + len(io_payload) > DTCM_IO_BASE + DTCM_IO_SIZE:
+        raise ValueError("DTCM I/O payload overlaps reserved 4 KiB stack [0x17000, 0x18000)")
+
+    b = [v & 0xFFFFFFFF for v in bindings] + [0] * (3 - len(bindings))
+    s = [v & 0xFFFFFFFF for v in scalars] + [0] * (4 - len(scalars))
+    frame_seg = bytearray(0x100)
+    struct.pack_into(
+        "<17I", frame_seg, 0,
+        2, 68,
+        program_id[0], program_id[1], program_id[2],
+        num_programs[0], num_programs[1], num_programs[2],
+        0, DONE, *b, *s,
+    )
+    struct.pack_into("<I", frame_seg, DONE - ABI_FRAME, 0)
+
+    segments = [(ABI_FRAME, bytes(frame_seg))]
+    if io_payload:
+        segments.append((io_base, io_payload))
+    patched = _patch_elf_with_segments(base_elf, segments)
+    rec, blocks = _run_patched_elf(
+        patched, sim=sim or _default_rtl_sim(), cycles=cycles, save_elf=save_elf,
+    )
+    (done_val,) = struct.unpack("<I", _read_from_blocks(blocks, DONE, 4))
+    return RtlRunResult(
+        status=rec["status"],
+        halted=bool(rec["halted"]),
+        fault=bool(rec["fault"]),
+        done=done_val,
+        retired_instructions=int(rec["retired_instructions"]),
+        core_cycles=int(rec["core_cycles"]),
+        memory_blocks=blocks,
+    )
+
+
 class Core0RtlTransport:
     """Runs 2.5/4.x bare-metal Coral ELF directly on coral-rvv-sim (single-core Verilator RTL)."""
 
-    def __init__(self, sim_path: str | Path | None = None, cycles: int = 500_000):
+    def __init__(
+        self,
+        sim_path: str | Path | None = None,
+        cycles: int = 500_000,
+        save_elf: str | Path | None = None,
+    ):
         self.sim = Path(sim_path).resolve() if sim_path else _default_rtl_sim()
         self.cycles = cycles
+        self.save_elf = save_elf
         self.free_windows = [(DTCM_IO_BASE, DTCM_IO_BASE + DTCM_IO_SIZE)]
         self.done_addr = DONE
         self.memory = bytearray(DTCM_IO_SIZE)
@@ -129,6 +245,10 @@ class Core0RtlTransport:
         raise ValueError("Core0RtlTransport expects load_elf(elf) with the bare-metal Coral ELF")
 
     def run_core0(self, entry: int, frame: bytes) -> None:
+        try:
+            from .abi import unpack_frame
+        except ImportError:
+            from abi import unpack_frame
         args = unpack_frame(frame)
         if entry != 0 or args["core_id"] != 0 or args["done"] != self.done_addr:
             raise ValueError("unexpected core0 entry / completion address")
@@ -145,30 +265,11 @@ class Core0RtlTransport:
             self.loaded_elf,
             [(ABI_FRAME, bytes(frame_seg)), (DTCM_IO_BASE, bytes(self.memory))],
         )
-        with TemporaryDirectory(prefix="coral-core0-rtl-") as directory:
-            work = Path(directory)
-            elf_path = work / "core0.elf"
-            dump_path = work / "memory.bin"
-            elf_path.write_bytes(patched)
-            proc = subprocess.run(
-                [str(self.sim), str(elf_path), f"--cycles={self.cycles}",
-                 f"--dump_memory={dump_path}"],
-                capture_output=True, text=True, check=False, timeout=60,
-            )
-            combined = proc.stdout + "\n" + proc.stderr
-            records = [
-                json.loads(line[len("CORAL_SIM_RESULT "):])
-                for line in combined.splitlines()
-                if line.startswith("CORAL_SIM_RESULT ")
-            ]
-            if proc.returncode != 0 or len(records) != 1:
-                raise RuntimeError(f"Coral RTL run failed (rc={proc.returncode}):\n{combined[-600:]}")
-            rec = records[0]
-            if rec.get("status") != "PASS" or not rec.get("halted") or rec.get("fault"):
-                raise RuntimeError(f"Coral RTL did not halt cleanly: {rec}")
-            done_bytes = _read_from_dump(dump_path, DONE, 4)
-            if done_bytes != b"\x01\x00\x00\x00":
-                raise RuntimeError("Coral RTL kernel did not set done=1")
-            self.memory[:] = _read_from_dump(dump_path, DTCM_IO_BASE, DTCM_IO_SIZE)
-            self._last_cycles = int(rec["core_cycles"])
-            self.launches.append(args)
+        rec, blocks = _run_patched_elf(
+            patched, sim=self.sim, cycles=self.cycles, save_elf=self.save_elf,
+        )
+        if _read_from_blocks(blocks, DONE, 4) != b"\x01\x00\x00\x00":
+            raise RuntimeError("Coral RTL kernel did not set done=1")
+        self.memory[:] = _read_from_blocks(blocks, DTCM_IO_BASE, DTCM_IO_SIZE)
+        self._last_cycles = int(rec["core_cycles"])
+        self.launches.append(args)

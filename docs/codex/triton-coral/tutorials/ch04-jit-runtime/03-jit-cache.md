@@ -6,7 +6,7 @@
 
 ## 2. 复用 2.5 的唯一裸机运行库（零额外启动脚本）
 
-由于 [4.1 节](01-driver-dispatch.md#5-写入-coral-rtl-单核传输backendrtl_transportpy) 的 `Core0RtlTransport` 直接把 ABI 帧和 DTCM 缓冲加载进真实 Coral 单核 RTL（`coral-rvv-sim`），`third_party/coral/backend/runtime/` **不需要新增任何 Linux/QEMU 启动代码或第二套链接脚本**，继续只维护 2.5 + 4.2 的 4 个文件即可：
+由于 [4.1 节](01-driver-dispatch.md#5-复用-26-的-coral-rtl-单核传输backendrtl_transportpy) 的 `Core0RtlTransport` 直接把 ABI 帧和 DTCM 缓冲加载进真实 Coral 单核 RTL（`coral-rvv-sim`），`third_party/coral/backend/runtime/` **不需要新增任何 Linux/QEMU 启动代码或第二套链接脚本**，继续只维护 2.5 + 4.2 的 4 个文件即可：
 
 - `start.S`（2.5 节，含 `mpause` `.word 0x08000073` 停核指令）
 - `task_abi.h`（4.2 节，同时定义 ABI v2 `NcKernelArgs` 与 ABI v3 `NcKernelArgsV3`）

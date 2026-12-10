@@ -71,51 +71,161 @@ case llvm::Triple::riscv64:
 
 ### 修改文件 3：新建 `clang/lib/Driver/ToolChains/VortexHIP.h` 与 `.cpp`
 
-将 `VortexHIP.cpp` 加入 `clang/lib/Driver/CMakeLists.txt`。它只负责三件事：
+将 `VortexHIP.cpp` 加入 `clang/lib/Driver/CMakeLists.txt`。完整实现设备编译选项注入、双步链接打包器 `VortexHIP::Linker::ConstructJob`（`ld.lld` → `pack_vxfatbin.py`）与头文件注入：
 
 ```cpp
-// clang/lib/Driver/ToolChains/VortexHIP.cpp（核心职责骨架）
-class VortexHIPToolChain final : public Generic_ELF {
-  const ToolChain &HostTC;
-public:
-  VortexHIPToolChain(const Driver &D, const llvm::Triple &Triple,
-                     const ToolChain &HostTC, const llvm::opt::ArgList &Args)
-      : Generic_ELF(D, Triple, Args), HostTC(HostTC) {}
+// clang/lib/Driver/ToolChains/VortexHIP.cpp（基于 Clang 23.1.4，拟实现）
+#include "VortexHIP.h"
+#include "CommonArgs.h"
+#include "clang/Driver/Compilation.h"
+#include "clang/Driver/Driver.h"
+#include "clang/Driver/InputInfo.h"
+#include "clang/Driver/Options.h"
+#include "llvm/Support/Path.h"
 
-  // 1. 设备侧编译参数：自动补全 RV64 + vortex + xvortex + lp64d + medany
-  void addClangTargetOptions(const llvm::opt::ArgList &DriverArgs,
-                             llvm::opt::ArgStringList &CC1Args,
-                             Action::OffloadKind DeviceOffloadKind) const override {
-    if (DeviceOffloadKind != Action::OFK_HIP)
-      return;
-    CC1Args.push_back("-target-cpu");
-    CC1Args.push_back("vortex");
-    CC1Args.push_back("-target-abi");
-    CC1Args.push_back("lp64d");
-    CC1Args.push_back("-mcmodel=medany");
-    // 防裸机陷阱（见 L06.4）：禁用 LoopIdiom 把循环改写为 memset/memcpy，并禁止 math errno
-    CC1Args.push_back("-mllvm");
-    CC1Args.push_back("-disable-loop-idiom-all");
-    // 注入安装目录下的 <install>/include/vortex-hip 设备头文件搜索路径
+using namespace clang::driver;
+using namespace clang::driver::tools;
+using namespace clang::driver::toolchains;
+using namespace llvm::opt;
+
+namespace {
+// 基于 Clang 可执行文件所在目录 <prefix>/bin 推导出安装根 <prefix>，零硬编码路径！
+static std::string getVortexPrefix(const Driver &D) {
+  llvm::SmallString<128> Prefix(D.InstalledDir);
+  llvm::sys::path::remove_filename(Prefix); // <prefix>/bin -> <prefix>
+  return std::string(Prefix);
+}
+} // namespace
+
+void VortexHIP::Linker::ConstructJob(Compilation &C, const JobAction &JA,
+                                     const InputInfo &Output,
+                                     const InputInfoList &Inputs,
+                                     const ArgList &Args,
+                                     const char *LinkingOutput) const {
+  (void)LinkingOutput;
+  const Driver &D = getToolChain().getDriver();
+  std::string Prefix = getVortexPrefix(D);
+  std::string ShareDir = Prefix + "/share/vortex";
+
+  // 1) 临时设备 ELF 路径（随后送入 pack_vxfatbin.py 转成最终 Output .vxfatbin）
+  const char *TmpElf =
+      C.addTempFile(C.getArgs().MakeArgString(D.GetTemporaryPath("vortex-kernel", "elf")));
+
+  // 作业 A：ld.lld 裸机静态链接设备 ELF
+  ArgStringList LldArgs;
+  LldArgs.push_back("-m");
+  LldArgs.push_back("elf64lriscv");
+  LldArgs.push_back("-Bstatic");
+  LldArgs.push_back("--gc-sections");
+  LldArgs.push_back("-T");
+  LldArgs.push_back(Args.MakeArgString(ShareDir + "/link64.ld"));
+  LldArgs.push_back("--defsym=STARTUP_ADDR=0x180000000");
+  LldArgs.push_back(Args.MakeArgString(ShareDir + "/vx_start.S.2.o"));
+  for (const InputInfo &II : Inputs)
+    if (II.isFilename())
+      LldArgs.push_back(II.getFilename());
+  LldArgs.push_back(Args.MakeArgString(ShareDir + "/libvortex2.a"));
+  LldArgs.push_back(Args.MakeArgString(ShareDir + "/libm_vortex.a"));
+  LldArgs.push_back(Args.MakeArgString(ShareDir + "/libc.a"));
+  LldArgs.push_back(Args.MakeArgString(ShareDir + "/libclang_rt.builtins-riscv64.a"));
+  LldArgs.push_back("-o");
+  LldArgs.push_back(TmpElf);
+
+  const char *LldExec = Args.MakeArgString(getToolChain().GetProgramPath("ld.lld"));
+  C.addCommand(std::make_unique<Command>(JA, *this, ResponseFileSupport::None(),
+                                         LldExec, LldArgs, Inputs,
+                                         InputInfo(types::TY_Image, TmpElf, TmpElf)));
+
+  // 作业 B：pack_vxfatbin.py 抽出并剥离 .vortex_kargs -> 调 vxbin.py -> 拼装 VXFATBIN
+  ArgStringList PackArgs;
+  PackArgs.push_back(Args.MakeArgString(ShareDir + "/pack_vxfatbin.py"));
+  PackArgs.push_back("--elf");
+  PackArgs.push_back(TmpElf);
+  PackArgs.push_back("--vxbin-py");
+  PackArgs.push_back(Args.MakeArgString(ShareDir + "/vxbin.py"));
+  PackArgs.push_back("--objcopy");
+  PackArgs.push_back(Args.MakeArgString(getToolChain().GetProgramPath("llvm-objcopy")));
+  PackArgs.push_back("-o");
+  PackArgs.push_back(Output.getFilename());
+
+  const char *PyExec = Args.MakeArgString(getToolChain().GetProgramPath("python3"));
+  C.addCommand(std::make_unique<Command>(JA, *this, ResponseFileSupport::None(),
+                                         PyExec, PackArgs,
+                                         InputInfoList{InputInfo(types::TY_Image, TmpElf, TmpElf)},
+                                         Output));
+}
+
+void VortexHIPToolChain::addClangTargetOptions(
+    const ArgList &DriverArgs, ArgStringList &CC1Args,
+    Action::OffloadKind DeviceOffloadKind) const {
+  if (DeviceOffloadKind != Action::OFK_HIP)
+    return;
+  CC1Args.push_back("-target-cpu");
+  CC1Args.push_back("vortex");
+  CC1Args.push_back("-target-abi");
+  CC1Args.push_back("lp64d");
+  CC1Args.push_back("-mcmodel=medany");
+  CC1Args.push_back("-fno-math-errno");
+  // 防裸机陷阱（见 L06.4）：禁用 LoopIdiom 把循环改写为 memset/memcpy
+  CC1Args.push_back("-mllvm");
+  CC1Args.push_back("-disable-loop-idiom-all");
+}
+
+void VortexHIPToolChain::AddHIPIncludeArgs(const ArgList &DriverArgs,
+                                           ArgStringList &CC1Args) const {
+  if (DriverArgs.hasArg(options::OPT_nogpuinc))
+    return;
+  std::string IncDir = getVortexPrefix(getDriver()) + "/include/vortex-hip";
+  CC1Args.push_back("-internal-isystem");
+  CC1Args.push_back(DriverArgs.MakeArgString(IncDir));
+}
+
+Tool *VortexHIPToolChain::buildLinker() const {
+  return new tools::VortexHIP::Linker(*this);
+}
+```
+
+### 修改文件 4：`clang/lib/Driver/ToolChains/Linux.cpp`（核对自 Clang 23.1.4 第 875–915 行！）
+
+> **Clang 23.1.4 真实接口避坑**：Clang 23 的 Linux 宿主链接库注入点已统一为 **`Linux::addOffloadRTLibs`**（第 882 行，原默认硬编码链接 ROCm `libamdhip64.so`），宿主头文件注入点为 **`Linux::AddHIPIncludeArgs`**（第 877 行）。如果不在这里判断当前 HIP offload 目标是否为 Vortex，宿主侧会继续去找 ROCm 的 `hip_runtime.h` 和 `libamdhip64.so`！
+
+```cpp
+// clang/lib/Driver/ToolChains/Linux.cpp
+static bool isVortexHIPOffload(const ArgList &Args) {
+  for (const Arg *A : Args.filtered(options::OPT_offload_arch_EQ, options::OPT_mcpu_EQ))
+    if (StringRef(A->getValue()) == "vortex")
+      return true;
+  return false;
+}
+
+void Linux::AddHIPIncludeArgs(const ArgList &DriverArgs, ArgStringList &CC1Args) const {
+  if (isVortexHIPOffload(DriverArgs)) {
+    if (!DriverArgs.hasArg(options::OPT_nogpuinc)) {
+      llvm::SmallString<128> Inc(getDriver().InstalledDir);
+      llvm::sys::path::remove_filename(Inc);
+      llvm::sys::path::append(Inc, "include", "vortex-hip");
+      CC1Args.push_back("-internal-isystem");
+      CC1Args.push_back(DriverArgs.MakeArgString(Inc));
+    }
+    return;
   }
+  RocmInstallation->AddHIPIncludeArgs(DriverArgs, CC1Args);
+}
 
-  // 2. 设备侧链接 + 打包：构造两条子命令
-  //    a) ld.lld -m elf64lriscv -T link64.ld --defsym=STARTUP_ADDR=0x180000000 --gc-sections
-  //       vx_start.S.2.o <device.o> -lvortex2 -lm -lc libclang_rt.builtins-riscv64.a -o <tmp.elf>
-  //    b) python3 pack_vxfatbin.py --elf <tmp.elf> -o <tmp.vxfatbin>
-  //       （自动 dump 并剥离 .vortex_kargs 后调用 vxbin.py，拼装成 VXFATBIN 容器，见 examples/l07/pack_vxfatbin.py）
-  //    c) 随后 Clang OffloadAction 自动把 <tmp.vxfatbin> 通过
-  //       `-fcuda-include-gpubinary <tmp.vxfatbin>` 传给 Host 侧 clang -cc1！
-  Tool *buildLinker() const override;
-
-  // 3. 宿主链接阶段追加 -lhipvortex 与安装目录 -Wl,-rpath,<install>/lib
-  void AddHIPRuntimeLibArgs(const llvm::opt::ArgList &Args,
-                            llvm::opt::ArgStringList &CmdArgs) const;
-};
+// 在 Linux::addOffloadRTLibs(unsigned ActiveKinds, const ArgList &Args, ArgStringList &CmdArgs) 中：
+if ((ActiveKinds & Action::OFK_HIP) && isVortexHIPOffload(Args)) {
+  llvm::SmallString<128> LibDir(getDriver().InstalledDir);
+  llvm::sys::path::remove_filename(LibDir);
+  llvm::sys::path::append(LibDir, "lib");
+  CmdArgs.append({"-rpath", Args.MakeArgString(LibDir)});
+  CmdArgs.push_back(Args.MakeArgString(StringRef("-L") + LibDir));
+  CmdArgs.push_back("-lhipvortex");
+  return; // 不再链接 ROCm libamdhip64.so！
+}
 ```
 
 **为什么这套设计如此干净？**
-借助 [L01.2](../01-hip-frontend/02-host-fatbin-and-stub.md) 剖析的 `-fcuda-include-gpubinary`：设备作业先产出打包好的单文件镜像，再作为输入喂给 host `-cc1`，`CGCUDANV.cpp` 自动把它嵌进 host `.o` 的 `.hip_fatbin` 段并生成 `__hip_module_ctor` 注册代码——**完全不需要魔改 host 链接器或手写 `objcopy` 段拼接！**
+借助 [L01.2](../01-hip-frontend/02-host-fatbin-and-stub.md) 剖析的 `-fcuda-include-gpubinary`：作业 A+B 产出单个 `VXFATBIN` 文件后，Clang `OffloadAction` 自动把它喂给 host `-cc1`，`CGCUDANV.cpp` 把它嵌进 host `.o` 的 `.hip_fatbin` 段并生成 `__hip_module_ctor` 注册代码，最后 `Linux::addOffloadRTLibs` 自动加上 `-rpath <prefix>/lib -lhipvortex`——**完全不需要魔改 host 链接器或手写 `objcopy` 段拼接！**
 
 ## 三、本节完整补丁清单、增量构建与 `lit / FileCheck` 驱动测试
 
@@ -123,9 +233,10 @@ public:
 |---|---|---|
 | 1 | `clang/include/clang/Basic/OffloadArch.h` / `clang/lib/Basic/OffloadArch.cpp` | 注册 `OffloadArch::VORTEX` 与 `IsVortexOffloadArch` |
 | 2 | `clang/lib/Driver/Driver.cpp` | `OffloadArchToTriple`、`inferOffloadToolchains`（兼容并剥离 `-mcpu=vortex`）、`getOffloadToolChain` |
-| 3 | `clang/lib/Driver/ToolChains/VortexHIP.h` / `.cpp` | 新建 `VortexHIPToolChain`（设备参数、链接+`vxbin.py` 打包、`-lhipvortex` + `-rpath`） |
-| 4 | `clang/lib/Driver/CMakeLists.txt` | 加入 `ToolChains/VortexHIP.cpp` |
-| 5 | `clang/test/Driver/hip-vortex-offload.hip` | `-###` 驱动回归（同时验 `-mcpu=vortex` 与 `--offload-arch=vortex`） |
+| 3 | `clang/lib/Driver/ToolChains/VortexHIP.h` / `.cpp` | 新建 `VortexHIPToolChain` 与 `VortexHIP::Linker::ConstructJob`（`ld.lld` + `pack_vxfatbin.py`） |
+| 4 | `clang/lib/Driver/ToolChains/Linux.cpp` | `Linux::AddHIPIncludeArgs` 与 `Linux::addOffloadRTLibs` 切换到 `<prefix>/include/vortex-hip` 与 `-rpath` + `-lhipvortex` |
+| 5 | `clang/lib/Driver/CMakeLists.txt` | 加入 `ToolChains/VortexHIP.cpp` |
+| 6 | `clang/test/Driver/hip-vortex-offload.hip` | `-###` 驱动回归（同时验 `-mcpu=vortex` 与 `--offload-arch=vortex`） |
 
 ```bash
 cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target clang FileCheck

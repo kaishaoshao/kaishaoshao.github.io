@@ -103,6 +103,24 @@ cd /home/kaikai/vortex-word/vortex
 
 A/C 的启用状态来自所选 SDK/SimX 配置；参考 Makefile 含 A 的历史参数不能作为模拟器已开启 A 的依据，见 [配置差异](chapters/02-riscv-target-and-mc/03-intrinsic-builtin-isel.md)。
 
+### 三套互不污染的 Vortex 构建目录（默认 / A-enabled / Debug Trace）
+
+全书第 3～9 章会用到三种不同特性的 SimX 配置，**严禁覆盖默认 `build64`**，应各自使用独立目录：
+
+| 构建目录 | 配置差异 | 对应章节 | 切换方式 |
+|---|---|---|---|
+| `vortex/build64`（主线基线） | 默认 `VX_config.toml`（`EXT_A=false`、`EXT_C=false`、`ZICOND=true`、无 trace） | L03–L09 默认全部实验 | 默认 `LD_LIBRARY_PATH` / 安装目录 `lib/` |
+| `vortex/build64-atomic` | 独立配置开启 `VX_CFG_EXT_A_ENABLE = true`（支持原生 `amoadd.w`） | [L06.3](chapters/06-memory-and-sync/03-atomics-and-globals.md) / [L09.1](chapters/09-verification-and-porting/01-operator-verification-suite.md) `histogram` | 编译加 `-mattr=+a`，运行时指定 `LD_LIBRARY_PATH=$VORTEX_HOME/build64-atomic/sw/runtime` |
+| `vortex/build64-debug` | 在默认配置下以 `make -C sim/simx DEBUG=3` 构建（开启 `VX_DBG_DEBUG_LEVEL=3`） | [L08.2](chapters/08-debugging-and-profiling/02-simx-trace-and-disasm.md) Trace 与反汇编联动 | 运行时指定 `LD_LIBRARY_PATH=$VORTEX_HOME/build64-debug/sw/runtime` 并将输出重定向到日志 |
+
+```bash
+# 示例：独立构建 A-enabled 或 Debug Trace 变体（均不污染主线 build64）
+cd /home/kaikai/vortex-word/vortex
+BUILD_DIR="$PWD/build64-debug" ./build.sh --configure-only
+make -C build64-debug/sim/simx DEBUG=3 -j4
+make -C build64-debug/sw/runtime -j4
+```
+
 ## 3. 验收范围与实际编译选项
 
 LLVM 工具的 Release 构建类型与被测 kernel 的 -O 级别是两件事。固定 SDK 的 regression/common.mk 默认给设备代码使用 O3，validate-compiler.sh 会复用它；该脚本通过不能直接写成 O0/O2 都通过。后续按任务单独选择模式并保存真实编译命令，尤其核对最后生效的 -O、target-cpu、features、ABI 与 sysroot。

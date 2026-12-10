@@ -80,23 +80,27 @@ entry:
 
 **看清架构之美**：静态区 + 动态区全按 `DataLayout` 对齐规则拼在同一块 `0xCDF` 基址上，且所有 `addrspace(3)` 指针在进入 SelectionDAG 前被彻底归零成普通 `ptr (addrspace 0)`——上游 RISC-V 的所有访存指令选择（`lw/sw/flw/fsw`、基址+偏移寻址合并 `RISCVMergeBaseOffsetOptPass`）**一字不改直接复用**！
 
-## 三、步骤 3：`RISCVVortexLowerSharedMemPass.cpp` 完整实现（拟实现）
+## 三、步骤 3：`RISCVVortexLowerSharedMemPass.cpp` 完整实现（含 `ConstantExpr` 展开与彻底去 `addrspace(3)`，拟实现）
 
-新建 `llvm/lib/Target/RISCV/RISCVVortexLowerSharedMemPass.cpp`（IR ModulePass，挂在 `RISCVVortexKEntryPass` 之后、ISel 之前，确保在函数内联之后把每个 kernel 用到的 `addrspace(3)` 全局变量统一排布）：
+新建 `llvm/lib/Target/RISCV/RISCVVortexLowerSharedMemPass.cpp`（IR `ModulePass`，**必须挂在 `RISCVVortexKEntryPass` 之前**，让 `KEntryPass` 把本 Pass 写下的 `vortex-static-lmem-bytes` 属性一并序列化进 `.vortex_kargs`）：
 
 ```cpp
 // llvm/lib/Target/RISCV/RISCVVortexLowerSharedMemPass.cpp
 #include "RISCV.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicsRISCV.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/ReplaceConstant.h"
 #include "llvm/Pass.h"
 #include "llvm/Support/Alignment.h"
 
 using namespace llvm;
 
 namespace {
-// 递归收集函数 F 内（含 ConstantExpr / GEP / addrspacecast）对某 GlobalVariable 的所有使用
+// 递归把 addrspace(3) 指针使用链（GEP / addrspacecast / load / store / atomic）
+// 彻底重建为 flat addrspace(0) 指针，函数内零 addrspace(3) 残留！
 static void rewriteAS3ValueToFlat(Value *OldV, Value *NewFlatPtr, Function &F) {
   SmallVector<Use *, 16> Uses;
   for (Use &U : OldV->uses()) {
@@ -105,17 +109,45 @@ static void rewriteAS3ValueToFlat(Value *OldV, Value *NewFlatPtr, Function &F) {
         Uses.push_back(&U);
     }
   }
+
   for (Use *U : Uses) {
     Instruction *UserI = cast<Instruction>(U->getUser());
     if (auto *ASC = dyn_cast<AddrSpaceCastInst>(UserI)) {
-      // addrspacecast ptr addrspace(3) -> ptr 直接替换为 NewFlatPtr！
-      ASC->replaceAllUsesWith(NewFlatPtr);
-      ASC->eraseFromParent();
+      if (ASC->getDestAddressSpace() == 0) {
+        ASC->replaceAllUsesWith(NewFlatPtr);
+        ASC->eraseFromParent();
+      } else {
+        U->set(NewFlatPtr);
+      }
+    } else if (auto *GEP = dyn_cast<GetElementPtrInst>(UserI)) {
+      // 重建同类型索引、但基址为 flat ptr (addrspace 0) 的新 GEP，再递归替换其所有用户
+      IRBuilder<> B(GEP);
+      SmallVector<Value *, 4> Idx(GEP->indices());
+      Value *NewGEP = GEP->isInBounds()
+                          ? B.CreateInBoundsGEP(GEP->getSourceElementType(),
+                                                NewFlatPtr, Idx, GEP->getName())
+                          : B.CreateGEP(GEP->getSourceElementType(),
+                                        NewFlatPtr, Idx, GEP->getName());
+      rewriteAS3ValueToFlat(GEP, NewGEP, F);
+      if (GEP->use_empty())
+        GEP->eraseFromParent();
+    } else if (auto *LI = dyn_cast<LoadInst>(UserI)) {
+      U->set(NewFlatPtr); // Opaque pointers: load 指针操作数直接切换为 flat ptr
+      (void)LI;
+    } else if (auto *SI = dyn_cast<StoreInst>(UserI)) {
+      if (U->getOperandNo() == StoreInst::getPointerOperandIndex())
+        U->set(NewFlatPtr);
+      (void)SI;
+    } else if (isa<AtomicRMWInst>(UserI) || isa<AtomicCmpXchgInst>(UserI)) {
+      U->set(NewFlatPtr);
+    } else if (auto *PHI = dyn_cast<PHINode>(UserI)) {
+      // 若循环内存在 addrspace(3) PHI，需先将 PHI 类型重建为 flat ptr（此处报错提醒扩展）
+      F.getContext().emitError(
+          "unsupported addrspace(3) PHI lowering in " + F.getName());
+      (void)PHI;
     } else {
-      // 将 GEP / load / store 的操作数地址空间同步改写为 flat ptr（实际实现需重建同类型 GEP）
-      IRBuilder<> B(UserI);
-      Value *CastBack = B.CreateAddrSpaceCast(NewFlatPtr, OldV->getType());
-      U->set(CastBack);
+      // 其他少见指令（如 memcpy intrinsic 指针参数）直接替换为 flat ptr
+      U->set(NewFlatPtr);
     }
   }
 }
@@ -129,11 +161,18 @@ public:
     const DataLayout &DL = M.getDataLayout();
     bool Changed = false;
     SmallVector<GlobalVariable *, 8> AS3Globals;
-    for (GlobalVariable &GV : M.globals())
-      if (GV.getAddressSpace() == 3)
+    SmallVector<Constant *, 8> AS3Consts;
+    for (GlobalVariable &GV : M.globals()) {
+      if (GV.getAddressSpace() == 3) {
         AS3Globals.push_back(&GV);
+        AS3Consts.push_back(&GV);
+      }
+    }
     if (AS3Globals.empty())
       return false;
+
+    // 关键：先用 LLVM 23 内置工具把 -O0 常见的 ConstantExpr GEP/cast 全部展开成普通指令！
+    convertUsersOfConstantsToInstructions(AS3Consts);
 
     Function *LmemFn = Intrinsic::getOrInsertDeclaration(
         &M, Intrinsic::riscv_vortex_cta_lmem_addr);
@@ -195,6 +234,27 @@ public:
   }
 };
 } // namespace
+
+char RISCVVortexLowerSharedMem::ID = 0;
+INITIALIZE_PASS(RISCVVortexLowerSharedMem, "riscv-vortex-lower-shared",
+                "RISCV Vortex Lower Shared Memory (addrspace 3 -> LMEM)", false, false)
+
+ModulePass *llvm::createRISCVVortexLowerSharedMemPass() {
+  return new RISCVVortexLowerSharedMem();
+}
+```
+
+### 完整注册清单与 `lit` 单测
+
+1. `llvm/lib/Target/RISCV/CMakeLists.txt`：加入 `RISCVVortexLowerSharedMemPass.cpp`；
+2. `llvm/lib/Target/RISCV/RISCV.h`：声明 `ModulePass *createRISCVVortexLowerSharedMemPass();` 与 `void initializeRISCVVortexLowerSharedMemPass(PassRegistry &);`；
+3. `llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`：在 `LLVMInitializeRISCVTarget` 注册 `initializeRISCVVortexLowerSharedMemPass(*PR);`，并在 `RISCVPassConfig::addIRPasses()` 中排在 `createRISCVVortexKEntryPass()` **之前**（与 [L04.3](../04-simt-ir-and-cfg/03-divergence-pass.md) 完全对齐）。
+
+配套回归模板见 [`examples/l06/shared-lmem.ll`](../../examples/l06/shared-lmem.ll)：
+```bash
+cmake --build /home/kaikai/vortex-word/build/llvm --parallel 4 --target llc FileCheck
+/home/kaikai/vortex-word/build/llvm/bin/llvm-lit -v \
+  /home/kaikai/vortex-word/llvm-project/llvm/test/CodeGen/RISCV/xvortex-shared-lmem.ll
 ```
 
 **容量越界硬防护与硬件 LMEM 槽位联动**：

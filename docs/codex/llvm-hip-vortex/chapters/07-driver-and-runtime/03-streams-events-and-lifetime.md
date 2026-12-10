@@ -35,14 +35,44 @@ hipStreamSynchronize(s);
 1. 在 `libhipvortex` 的调度单元测试层注入可控乱序/延迟桩（或反序提交），证明**去掉 wait 必读到旧值、加上 wait 必读到新值**；
 2. 在底层 `vx_enqueue_launch` 封装处断言传入的 `wait_events` 确含 `ready` 对应的 `vx_event_h`。
 
-## 三、最终一键编译验收：空目录独立运行
+## 三、目标安装布局与最终一键编译验收
+
+为了让 [L07.1](01-clang-driver-and-offload.md) 的 `VortexHIPToolChain` 与 `Linux::addOffloadRTLibs` 基于 `D.InstalledDir` 自动寻址，安装前缀 `<prefix>`（默认 `/home/kaikai/vortex-word/install/llvm`）必须按以下目录树组装：
+
+```text
+<prefix>/
+├── bin/
+│   ├── clang++                         # 带 VortexHIPToolChain 的 LLVM 23 Clang
+│   ├── ld.lld                          # 设备端 RV64 静态链接器
+│   └── llvm-objcopy                    # 供 pack_vxfatbin.py 剥离/导出 .vortex_kargs
+├── include/vortex-hip/
+│   ├── hip/hip_runtime.h               # 双端入口（examples/include/hip/hip_runtime.h）
+│   ├── vortex_hip_device_runtime.h     # 设备内建/坐标/屏障/Warp/数学封装
+│   └── vortex_fatbin_format.h          # VXFATBIN + VXKARGS 共享布局
+├── lib/
+│   ├── libhipvortex.so                 # 原生运行时（INSTALL_RPATH=$ORIGIN）
+│   └── libvortex.so                    # 来自 vortex/build64/sw/runtime（与 libhipvortex 同目录）
+└── share/vortex/
+    ├── link64.ld                       # 来自 vortex/sw/kernel/scripts/link64.ld
+    ├── vx_start.S.2.o                  # 来自 vortex/build64/sw/kernel/
+    ├── libvortex2.a                    # 来自 vortex/build64/sw/kernel/
+    ├── libm_vortex.a                   # L06.4 重编的 SIMT 安全版 libm（初版可暂链 libc64/lib/libm.a）
+    ├── libc.a                          # 来自 tools/libc64/lib/libc.a
+    ├── libclang_rt.builtins-riscv64.a  # 来自 tools/libcrt64/lib/baremetal/
+    ├── vxbin.py                        # 来自 vortex/sw/kernel/scripts/vxbin.py
+    └── pack_vxfatbin.py                # 来自 examples/l07/pack_vxfatbin.py
+```
+
+安装完成后，按以下步骤执行**空目录独立运行验收**：
 
 ```bash
 test_dir=$(mktemp -d); mkdir "$test_dir/build" "$test_dir/run"
 cp vecadd.hip "$test_dir/build/"; cd "$test_dir/build"
 
 # 两条公开命令均需通过（-mcpu=vortex 与 --offload-arch=vortex 等价）
-clang++ -mcpu=vortex vecadd.hip -o vecadd
+<prefix>/bin/clang++ -mcpu=vortex vecadd.hip -o vecadd
+ldd ./vecadd | rg 'libhipvortex|libvortex'   # 确认 rpath 正确解析到 <prefix>/lib
+
 cp vecadd "$test_dir/run/"; cd "$test_dir/run"
 env -u VORTEX_DRIVER -u LD_LIBRARY_PATH timeout 30s ./vecadd
 echo "exit=$?"

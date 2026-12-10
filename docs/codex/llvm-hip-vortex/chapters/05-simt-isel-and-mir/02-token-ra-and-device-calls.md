@@ -86,15 +86,23 @@ public:
 
         // 1) 若 RA 在 VX_SPLIT 与 BEQ 之间插了无关指令或 tok 的 spill：
         //    - 不依赖 tok 的指令上移到 VX_SPLIT 之前；
-        //    - 消费 tok 的 spill（如 sd tok, off(sp)）下沉到两个后继块首（均在分支后，安全！）
+        //    - 消费 tok 的 spill（如 sd tok, off(sp)）下沉到每个单前驱后继块首（安全防关键边污染！）
         Register TokReg = MI.getOperand(0).getReg();
         for (MachineInstr *Mid : Intervening) {
           if (!Mid->readsRegister(TokReg, /*TRI=*/nullptr)) {
             MBB.splice(MI.getIterator(), &MBB, Mid->getIterator());
             Changed = true;
           } else {
-            // 将 spill 复制到两个后继块首（如果后继块仍需要该 tok）
             for (MachineBasicBlock *Succ : MBB.successors()) {
+              if (Succ->pred_size() != 1) {
+                // 关键边保护：若后继块另有其他前驱，严禁直接插 spill 污染无关路径
+                MF.getFunction().getContext().emitError(
+                    "Vortex SIMT bundle cannot sink token spill across critical edge in " +
+                    MF.getName());
+                return Changed;
+              }
+              if (!Succ->isLiveIn(TokReg))
+                Succ->addLiveIn(TokReg);
               MachineInstr *Cloned = MF.CloneMachineInstr(Mid);
               Succ->insert(Succ->begin(), Cloned);
             }
@@ -124,7 +132,22 @@ FunctionPass *llvm::createRISCVVortexSIMTBundlePass() {
 }
 ```
 
-> **挂载点**：`RISCVTargetMachine.cpp::addPreSched2()` 中挂载 `createRISCVVortexSIMTBundlePass()`，在 `addPreEmitPass2()`（`RISCVVortexVerifySIMTPass` 之前）用 `UnpackMachineBundles` 拆包（或由 `RISCVAsmPrinter` 自动顺序发射 bundle 内指令），最后由 `RISCVVortexVerifySIMTPass` 终检 `PC + 4` 铁律。
+### 完整注册与 LLVM 23 拆包衔接（`RISCVTargetMachine.cpp`）
+
+1. `llvm/lib/Target/RISCV/CMakeLists.txt`：加入 `RISCVVortexSIMTBundlePass.cpp`；
+2. `llvm/lib/Target/RISCV/RISCV.h`：声明 `FunctionPass *createRISCVVortexSIMTBundlePass();` 与 `void initializeRISCVVortexSIMTBundlePass(PassRegistry &);`；
+3. `llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`（核对 LLVM 23 `llvm/include/llvm/CodeGen/Passes.h:464` 的 `UnpackMachineBundlesID`）：
+```cpp
+// LLVMInitializeRISCVTarget:
+initializeRISCVVortexSIMTBundlePass(*PR);
+
+// RISCVPassConfig::addPreSched2()（Post-RA 调度之前锁死 [VX_SPLIT, BEQ]）:
+addPass(createRISCVVortexSIMTBundlePass());
+
+// RISCVPassConfig::addPreEmitPass2()（发射前拆包 -> 终检 PC+4 与 rd!=rs1）:
+addPass(&UnpackMachineBundlesID);
+addPass(createRISCVVortexVerifySIMTPass());
+```
 
 ### Spill 场景 MIR / 汇编对照（直观验证安全性）
 

@@ -34,24 +34,73 @@ let Predicates = [HasVendorXVortex, IsRV64] in {
 
 **RV64 类型合法化陷阱**：如果在 Intrinsic 里把参数/返回写死为 `llvm_i32_ty`，SelectionDAG 在 RV64 上会把 `i32` 提升（Promote）为 `i64`，导致 `Pat<(i32 (int_... GPR:$rs1)), ...>` 直接无法编译或无法匹配！用 `i64`（匹配 `XLenVT`）即可一步零开销选中 `VX_VOTE_ALL`。
 
-### 3. Clang 内建声明与 CodeGen 发射
+### 3. Clang 内建声明与 CodeGen 发射（含全书 20 个设备内建完整清单）
 
-修改 `clang/include/clang/Basic/BuiltinsRISCV.td`（**不加 `Const` 属性**，防止前端把 `vote` 当成可跨分支折叠的纯函数）：
+修改 `clang/include/clang/Basic/BuiltinsRISCV.td`（**不加 `Const` 属性**，防止前端把 `vote`/`cta`/`barrier` 当成可跨分支折叠的纯函数；下面一次性列出 [`examples/include/vortex_hip_device_runtime.h`](../../examples/include/vortex_hip_device_runtime.h) 用到的全部 **20 个**内建，后续第 4、6 章直接复用）：
 
 ```tablegen
+// clang/include/clang/Basic/BuiltinsRISCV.td
 let Attributes = [NoThrow] in {
-  def vortex_vote_all : RISCVBuiltin<"uint64_t(uint64_t)", "xvortex,64bit">;
+  // ---- 第 4 章：12 个 CTA 坐标 CSR ----
+  def vortex_cta_tid_x  : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_tid_y  : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_tid_z  : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_bid_x  : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_bid_y  : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_bid_z  : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_bdim_x : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_bdim_y : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_bdim_z : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_gdim_x : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_gdim_y : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_gdim_z : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  // ---- 第 6 章：块内屏障 + Warp 投票与洗牌 ----
+  def vortex_cta_id      : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_cta_size    : RISCVBuiltin<"uint64_t()", "xvortex,64bit">;
+  def vortex_barrier     : RISCVBuiltin<"void(uint64_t, uint64_t)", "xvortex,64bit">;
+  def vortex_vote_all    : RISCVBuiltin<"uint64_t(uint64_t)", "xvortex,64bit">;
+  def vortex_vote_any    : RISCVBuiltin<"uint64_t(uint64_t)", "xvortex,64bit">;
+  def vortex_vote_ballot : RISCVBuiltin<"uint64_t(uint64_t)", "xvortex,64bit">;
+  def vortex_shfl_down   : RISCVBuiltin<"uint64_t(uint64_t, uint64_t)", "xvortex,64bit">;
+  def vortex_shfl_bfly   : RISCVBuiltin<"uint64_t(uint64_t, uint64_t)", "xvortex,64bit">;
 }
 ```
 
-修改 `clang/lib/CodeGen/TargetBuiltins/RISCV.cpp`，在 `CodeGenFunction::EmitRISCVBuiltinExpr` 的 `switch (BuiltinID)` 中追加：
+修改 `clang/lib/CodeGen/TargetBuiltins/RISCV.cpp`，在 `CodeGenFunction::EmitRISCVBuiltinExpr` 的 `switch (BuiltinID)` 中一次性分发上述全部 20 个内建（分两类：带类型重载的 `vote_all` 与固定 `i64` 签名的其余 19 个）：
 
 ```cpp
+// clang/lib/CodeGen/TargetBuiltins/RISCV.cpp (EmitRISCVBuiltinExpr)
 case RISCV::BI__builtin_riscv_vortex_vote_all: {
   llvm::Function *F =
       CGM.getIntrinsic(llvm::Intrinsic::riscv_vortex_vote_all, {ResultType});
   return Builder.CreateCall(F, Ops);
 }
+#define VX_MAP_INTR(BI_NAME, INTR_NAME)                                        \
+  case RISCV::BI__builtin_riscv_vortex_##BI_NAME: {                            \
+    llvm::Function *F =                                                        \
+        CGM.getIntrinsic(llvm::Intrinsic::riscv_vortex_##INTR_NAME);           \
+    return Builder.CreateCall(F, Ops);                                         \
+  }
+VX_MAP_INTR(cta_tid_x,   cta_tid_x)
+VX_MAP_INTR(cta_tid_y,   cta_tid_y)
+VX_MAP_INTR(cta_tid_z,   cta_tid_z)
+VX_MAP_INTR(cta_bid_x,   cta_bid_x)
+VX_MAP_INTR(cta_bid_y,   cta_bid_y)
+VX_MAP_INTR(cta_bid_z,   cta_bid_z)
+VX_MAP_INTR(cta_bdim_x,  cta_bdim_x)
+VX_MAP_INTR(cta_bdim_y,  cta_bdim_y)
+VX_MAP_INTR(cta_bdim_z,  cta_bdim_z)
+VX_MAP_INTR(cta_gdim_x,  cta_gdim_x)
+VX_MAP_INTR(cta_gdim_y,  cta_gdim_y)
+VX_MAP_INTR(cta_gdim_z,  cta_gdim_z)
+VX_MAP_INTR(cta_id,      cta_id)
+VX_MAP_INTR(cta_size,    cta_size)
+VX_MAP_INTR(barrier,     barrier)
+VX_MAP_INTR(vote_any,    vote_any)
+VX_MAP_INTR(vote_ballot, vote_ballot)
+VX_MAP_INTR(shfl_down,   shfl_down)
+VX_MAP_INTR(shfl_bfly,   shfl_bfly)
+#undef VX_MAP_INTR
 ```
 
 ### 4. `lit / FileCheck` 回归（`llvm/test/CodeGen/RISCV/xvortex-vote.ll`）

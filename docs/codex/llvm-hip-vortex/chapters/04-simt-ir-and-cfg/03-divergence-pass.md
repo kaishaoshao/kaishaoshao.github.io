@@ -34,18 +34,27 @@
      3. **`%loop.continue`**（说明至少一条 lane 还要继续循环，`pred.any()` 必为真）：执行 `vx_pred_n %exit_flag, %orig_tmask` 关闭本轮退出的 lane，然后无条件跳回 `%loop.header`；
      4. **`%loop.exit.restore`**（所有剩余 lane 都已退出）：执行 `vx_tmc %orig_tmask` 恢复进入循环前的完整活跃掩码，再进入 `%loop.exit`！
 
-所需新增的 3 条 Intrinsic / SelectionDAG 模式（放入 `IntrinsicsRISCVXVortex.td` 与 `RISCVInstrInfoXVortex.td`；**均带 `IntrConvergent, IntrHasSideEffects`，严禁加 `IntrNoMem`**）：
+所需全部 5 条 SIMT 控制流 Intrinsic 与 SelectionDAG 模式（放入 `IntrinsicsRISCVXVortex.td` 与 `RISCVInstrInfoXVortex.td`；**均带 `IntrConvergent, IntrHasSideEffects`，严禁加 `IntrNoMem`**）：
 
 ```tablegen
-// IntrinsicsRISCVXVortex.td
-def int_riscv_vortex_active_threads : Intrinsic<[llvm_i64_ty], [], [IntrConvergent, IntrHasSideEffects]>;
-def int_riscv_vortex_pred_n         : Intrinsic<[], [llvm_i64_ty, llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
-def int_riscv_vortex_tmc            : Intrinsic<[], [llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+// llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td
+let TargetPrefix = "riscv" in {
+  def int_riscv_vortex_split          : Intrinsic<[llvm_i64_ty], [llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+  def int_riscv_vortex_join           : Intrinsic<[], [llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+  def int_riscv_vortex_active_threads : Intrinsic<[llvm_i64_ty], [], [IntrConvergent, IntrHasSideEffects]>;
+  def int_riscv_vortex_pred_n         : Intrinsic<[], [llvm_i64_ty, llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+  def int_riscv_vortex_tmc            : Intrinsic<[], [llvm_i64_ty], [IntrConvergent, IntrHasSideEffects]>;
+}
 
-// RISCVInstrInfoXVortex.td
-def : Pat<(i64 (int_riscv_vortex_active_threads)), (CSRRS 0xCC4, (XLenVT X0))>;
-def : Pat<(int_riscv_vortex_pred_n GPR:$cond, GPR:$fallback), (VX_PRED_N GPR:$cond, GPR:$fallback)>;
-def : Pat<(int_riscv_vortex_tmc GPR:$mask), (VX_TMC GPR:$mask)>;
+// llvm/lib/Target/RISCV/RISCVInstrInfoXVortex.td
+let Predicates = [HasVendorXVortex, IsRV64] in {
+  def : Pat<(i64 (int_riscv_vortex_split GPR:$cond)), (VX_SPLIT GPR:$cond)>;
+  def : Pat<(int_riscv_vortex_join GPR:$tok),         (VX_JOIN GPR:$tok)>;
+  def : Pat<(i64 (int_riscv_vortex_active_threads)),  (CSRRS 0xCC4, (XLenVT X0))>;
+  def : Pat<(int_riscv_vortex_pred_n GPR:$cond, GPR:$fallback),
+            (VX_PRED_N GPR:$cond, GPR:$fallback)>;
+  def : Pat<(int_riscv_vortex_tmc GPR:$mask),         (VX_TMC GPR:$mask)>;
+}
 ```
 
 ## 三、`RISCVVortexDivergencePass.cpp` 完整实现（含共享 IPDOM 与循环掩码，拟实现）

@@ -24,33 +24,53 @@ LLVM 上游（最初为 AMDGPU 打造）提供了现成的工业级武器：**`U
         确保下游 L04.3 的循环掩码降级拿到唯一的前置块！
 ```
 
-### 35 行 `RISCVVortexUnifyExitNodesPass` 完整实现（零上游版本依赖）
+### 完整 `RISCVVortexUnifyExitNodesPass` 封装与注册（零上游版本依赖）
 
 ```cpp
-// 可直接放在 llvm/lib/Target/RISCV/RISCVVortexDivergencePass.cpp 中一并注册
-bool unifyReturnBlocks(Function &F) {
-  SmallVector<ReturnInst *, 4> Rets;
-  for (BasicBlock &BB : F)
-    if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator()))
-      Rets.push_back(RI);
-  if (Rets.size() <= 1)
-    return false;
+// 可直接放在 llvm/lib/Target/RISCV/RISCVVortexDivergencePass.cpp 中，并在 RISCV.h 声明：
+//   FunctionPass *createRISCVVortexUnifyExitNodesPass();
+//   void initializeRISCVVortexUnifyExitNodesPass(PassRegistry &);
+namespace {
+class RISCVVortexUnifyExitNodes : public FunctionPass {
+public:
+  static char ID;
+  RISCVVortexUnifyExitNodes() : FunctionPass(ID) {}
 
-  LLVMContext &Ctx = F.getContext();
-  BasicBlock *Unified = BasicBlock::Create(Ctx, "UnifiedReturnBlock", &F);
-  PHINode *RetPHI = nullptr;
-  if (!F.getReturnType()->isVoidTy())
-    RetPHI = PHINode::Create(F.getReturnType(), Rets.size(), "UnifiedRetVal", Unified);
-  ReturnInst::Create(Ctx, RetPHI, Unified);
+  bool runOnFunction(Function &F) override {
+    if (F.isDeclaration())
+      return false;
+    SmallVector<ReturnInst *, 4> Rets;
+    for (BasicBlock &BB : F)
+      if (auto *RI = dyn_cast<ReturnInst>(BB.getTerminator()))
+        Rets.push_back(RI);
+    if (Rets.size() <= 1)
+      return false;
 
-  for (ReturnInst *RI : Rets) {
-    BasicBlock *BB = RI->getParent();
-    if (RetPHI)
-      RetPHI->addIncoming(RI->getReturnValue(), BB);
-    BranchInst::Create(Unified, RI->getIterator());
-    RI->eraseFromParent();
+    LLVMContext &Ctx = F.getContext();
+    BasicBlock *Unified = BasicBlock::Create(Ctx, "UnifiedReturnBlock", &F);
+    PHINode *RetPHI = nullptr;
+    if (!F.getReturnType()->isVoidTy())
+      RetPHI = PHINode::Create(F.getReturnType(), Rets.size(), "UnifiedRetVal", Unified);
+    ReturnInst::Create(Ctx, RetPHI, Unified);
+
+    for (ReturnInst *RI : Rets) {
+      BasicBlock *BB = RI->getParent();
+      if (RetPHI)
+        RetPHI->addIncoming(RI->getReturnValue(), BB);
+      BranchInst::Create(Unified, RI->getIterator());
+      RI->eraseFromParent();
+    }
+    return true;
   }
-  return true;
+};
+} // namespace
+
+char RISCVVortexUnifyExitNodes::ID = 0;
+INITIALIZE_PASS(RISCVVortexUnifyExitNodes, "riscv-vortex-unify-exits",
+                "RISCV Vortex Unify Function Exit Nodes", false, false)
+
+FunctionPass *llvm::createRISCVVortexUnifyExitNodesPass() {
+  return new RISCVVortexUnifyExitNodes();
 }
 ```
 

@@ -96,8 +96,9 @@ public:
 
     for (const MachineBasicBlock &MBB : MF) {
       const MachineInstr *Prev = nullptr;
-      for (const MachineInstr &MI : MBB) {
-        if (MI.isDebugInstr() || MI.isMetaInstruction())
+      // 使用 MBB.instrs() 穿透 BUNDLE 头部，确保即使单独 -run-pass 未先拆包也不会漏检！
+      for (const MachineInstr &MI : MBB.instrs()) {
+        if (MI.isBundle() || MI.isDebugInstr() || MI.isMetaInstruction())
           continue;
         // 铁律 1：VX_SPLIT / VX_SPLIT_N 自身禁止 rd == rs1（否则 token 覆写条件寄存器！）
         if (MI.getOpcode() == RISCV::VX_SPLIT ||
@@ -149,8 +150,9 @@ FunctionPass *llvm::createRISCVVortexVerifySIMTPass() {
 2. `llvm/lib/Target/RISCV/RISCV.h` 声明 `createRISCVVortexVerifySIMTPass()` 与 `initializeRISCVVortexVerifySIMTPass(PassRegistry &)`；
 3. `llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`：
    - 在 `LLVMInitializeRISCVTarget` 注册 `initializeRISCVVortexVerifySIMTPass(*PR);`；
-   - 在 `RISCVPassConfig::addPreEmitPass2()` **最后一行**（`createRISCVExpandPseudoPass()` 与 `createRISCVExpandAtomicPseudoPass()` 之后）挂载：
+   - 在 `RISCVPassConfig::addPreEmitPass2()` **最后两行**（`createRISCVExpandPseudoPass()` 与 `createRISCVExpandAtomicPseudoPass()` 之后）挂载：
    ```cpp
+   addPass(&UnpackMachineBundlesID);
    addPass(createRISCVVortexVerifySIMTPass());
    ```
 

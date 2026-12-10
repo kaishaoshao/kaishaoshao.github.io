@@ -15,6 +15,7 @@ Clang 需要把 `__shared__` 标进独立的 LLVM `addrspace(3)`，再由后端 
 
 ```cpp
 // clang/lib/Basic/Targets/RISCV.cpp
+// 严格对齐 Clang 23.1.4 clang/include/clang/Basic/AddressSpaces.h（共 27 项 == LangAS::FirstTargetAddressSpace）
 static constexpr unsigned VortexAddrSpaceMap[] = {
     0, // Default (generic / flat 64-bit pointer)
     1, // opencl_global
@@ -32,8 +33,21 @@ static constexpr unsigned VortexAddrSpaceMap[] = {
     1, // sycl_global_host
     3, // sycl_local
     5, // sycl_private
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    0, // ptr32_sptr
+    0, // ptr32_uptr
+    0, // ptr64
+    3, // hlsl_groupshared
+    0, // hlsl_constant
+    0, // hlsl_private
+    0, // hlsl_device
+    0, // hlsl_input
+    0, // hlsl_output
+    0, // hlsl_push_constant
+    0, // wasm_funcref
 };
+static_assert(std::size(VortexAddrSpaceMap) ==
+                  static_cast<unsigned>(LangAS::FirstTargetAddressSpace),
+              "VortexAddrSpaceMap must match LangAS::FirstTargetAddressSpace");
 
 // 在 RISCVTargetInfo::adjust(DiagnosticsEngine &Diags, LangOptions &Opts, const TargetInfo *Aux) 中：
 if (Opts.CUDAIsDevice && hasFeature("xvortex"))

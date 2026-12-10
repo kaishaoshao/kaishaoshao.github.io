@@ -71,7 +71,65 @@ case llvm::Triple::riscv64:
 
 ### 修改文件 3：新建 `clang/lib/Driver/ToolChains/VortexHIP.h` 与 `.cpp`
 
-将 `VortexHIP.cpp` 加入 `clang/lib/Driver/CMakeLists.txt`。完整实现设备编译选项注入、双步链接打包器 `VortexHIP::Linker::ConstructJob`（`ld.lld` → `pack_vxfatbin.py`）与头文件注入：
+先创建完整头文件 `clang/lib/Driver/ToolChains/VortexHIP.h`（对照 Clang 23 `HIPSPV.h`，**必须重写 `getAuxTriple()` 返回宿主 Triple**，否则设备 `-cc1` 缺少 `-aux-triple x86_64-unknown-linux-gnu` 会导致双端 ABI 布局不一致）：
+
+```cpp
+// clang/lib/Driver/ToolChains/VortexHIP.h（基于 Clang 23.1.4，拟实现）
+#ifndef LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_VORTEXHIP_H
+#define LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_VORTEXHIP_H
+
+#include "Gnu.h"
+#include "clang/Driver/Tool.h"
+#include "clang/Driver/ToolChain.h"
+
+namespace clang {
+namespace driver {
+namespace tools {
+namespace VortexHIP {
+
+class LLVM_LIBRARY_VISIBILITY Linker final : public Tool {
+public:
+  Linker(const ToolChain &TC) : Tool("VortexHIP::Linker", "vortex-hip-link", TC) {}
+  bool hasIntegratedCPP() const override { return false; }
+
+  void ConstructJob(Compilation &C, const JobAction &JA,
+                    const InputInfo &Output, const InputInfoList &Inputs,
+                    const llvm::opt::ArgList &Args,
+                    const char *LinkingOutput) const override;
+};
+
+} // namespace VortexHIP
+} // namespace tools
+
+namespace toolchains {
+
+class LLVM_LIBRARY_VISIBILITY VortexHIPToolChain final : public Generic_ELF {
+  const ToolChain &HostTC;
+public:
+  VortexHIPToolChain(const Driver &D, const llvm::Triple &Triple,
+                     const ToolChain &HostTC, const llvm::opt::ArgList &Args)
+      : Generic_ELF(D, Triple, Args), HostTC(HostTC) {}
+
+  const llvm::Triple *getAuxTriple() const override { return &HostTC.getTriple(); }
+
+  void addClangTargetOptions(const llvm::opt::ArgList &DriverArgs,
+                             llvm::opt::ArgStringList &CC1Args,
+                             Action::OffloadKind DeviceOffloadKind) const override;
+  void AddHIPIncludeArgs(const llvm::opt::ArgList &DriverArgs,
+                         llvm::opt::ArgStringList &CC1Args) const override;
+
+protected:
+  Tool *buildLinker() const override;
+};
+
+} // namespace toolchains
+} // namespace driver
+} // namespace clang
+
+#endif
+```
+
+再实现 `clang/lib/Driver/ToolChains/VortexHIP.cpp`（并加入 `clang/lib/Driver/CMakeLists.txt`），完整实现设备编译选项注入、双步链接打包器 `VortexHIP::Linker::ConstructJob`（`ld.lld` → `pack_vxfatbin.py`）与头文件注入：
 
 ```cpp
 // clang/lib/Driver/ToolChains/VortexHIP.cpp（基于 Clang 23.1.4，拟实现）

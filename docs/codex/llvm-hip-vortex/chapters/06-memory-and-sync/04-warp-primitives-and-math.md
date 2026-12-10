@@ -26,11 +26,12 @@ for (uint32_t t = thread_start; t < num_threads; ++t) {
 在 `llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td` 中补齐四条（**全部必须带 `IntrConvergent`，严禁加 `Const`**）：
 
 ```tablegen
+// llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td
+// 注：int_riscv_vortex_vote_all 已在 L02.3 定义（带 llvm_anyint_ty 重载），此处补齐其余三条：
 let TargetPrefix = "riscv" in {
   class VortexVoteIntrinsic
       : Intrinsic<[llvm_i64_ty], [llvm_i64_ty], [IntrNoMem, IntrConvergent]>;
 
-  def int_riscv_vortex_vote_all    : VortexVoteIntrinsic;
   def int_riscv_vortex_vote_any    : VortexVoteIntrinsic;
   def int_riscv_vortex_vote_uni    : VortexVoteIntrinsic;
   def int_riscv_vortex_vote_ballot : VortexVoteIntrinsic;
@@ -85,7 +86,7 @@ __device__ inline uint64_t __ballot(int pred) {
 ### 1. Intrinsic / Pat 与零共享内存 Warp 规约示例
 
 ```tablegen
-// IntrinsicsRISCVXVortex.td
+// llvm/include/llvm/IR/IntrinsicsRISCVXVortex.td
 let TargetPrefix = "riscv" in {
   class VortexShflIntrinsic
       : Intrinsic<[llvm_i64_ty], [llvm_i64_ty, llvm_i64_ty],
@@ -94,6 +95,14 @@ let TargetPrefix = "riscv" in {
   def int_riscv_vortex_shfl_down : VortexShflIntrinsic;
   def int_riscv_vortex_shfl_bfly : VortexShflIntrinsic;
   def int_riscv_vortex_shfl_idx  : VortexShflIntrinsic;
+}
+
+// llvm/lib/Target/RISCV/RISCVInstrInfoXVortex.td（SelectionDAG 模式，缺了会报 Cannot select！）
+let Predicates = [HasVendorXVortex, IsRV64] in {
+  def : Pat<(i64 (int_riscv_vortex_shfl_up   GPR:$rs1, GPR:$rs2)), (VX_SHFL_UP   GPR:$rs1, GPR:$rs2)>;
+  def : Pat<(i64 (int_riscv_vortex_shfl_down GPR:$rs1, GPR:$rs2)), (VX_SHFL_DOWN GPR:$rs1, GPR:$rs2)>;
+  def : Pat<(i64 (int_riscv_vortex_shfl_bfly GPR:$rs1, GPR:$rs2)), (VX_SHFL_BFLY GPR:$rs1, GPR:$rs2)>;
+  def : Pat<(i64 (int_riscv_vortex_shfl_idx  GPR:$rs1, GPR:$rs2)), (VX_SHFL_IDX  GPR:$rs1, GPR:$rs2)>;
 }
 ```
 

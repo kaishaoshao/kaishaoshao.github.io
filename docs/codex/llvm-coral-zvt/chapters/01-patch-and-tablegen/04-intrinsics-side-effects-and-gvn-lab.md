@@ -100,7 +100,7 @@ def int_riscv_zvt_vtmv_v_t
 opt -passes=gvn -S examples/vtmv_gvn_bug.ll
 ```
 
-你会亲眼看到 `%after` 消失、`ret <vscale x 8 x i8> zeroinitializer`。如果你按方案 A 或方案 B 修改 `IntrinsicsRISCVZvt.td` 并重编 `opt`，再次运行同一命令，`%before`、`vtmms.tvv`、`%after`、`sub` 会全部完整保留！
+在**未修复的原始补丁**上，你会亲眼看到 `%after` 消失、`ret <vscale x 8 x i8> zeroinitializer`。按方案 A（在 `IntrinsicsRISCVZvt.td` 为 `int_riscv_zvt_vtmv_v_t` 补上 `IntrHasSideEffects`，见 `examples/patches/01-coral-zvt-backend-enhancements.patch`）修改并重编 `opt` 后，再次运行同一命令，实测 `%before`、`vtmms.tvv`、`%after`、`sub` 全部完整保留，且新增的回归用例 `llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll` 已通过 `llvm-lit` 验证！
 
 ## 5. 刻意破坏实验（Break-It Lab）：试试 LICM 循环外提
 

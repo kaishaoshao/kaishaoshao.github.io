@@ -22,7 +22,7 @@ def anchors(path):
 
 
 def validate():
-    files = [ROOT / "README.md", ROOT / "tutorial.md"]
+    files = [ROOT / "README.md", ROOT / "tutorial.md", ROOT / "build.md"]
     files += sorted((ROOT / "chapters").rglob("*.md"))
     for path in files:
         body = re.sub(r"`[^`\n]*`", "", prose(path))

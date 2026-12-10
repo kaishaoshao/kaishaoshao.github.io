@@ -4,7 +4,7 @@
 
 写一个 LLVM `MachineFunctionPass` 听起来很神秘，其实只要摸清 **5 个固定骨架动作**（头文件声明 → Pass 类实现 → `CMakeLists.txt` 注册 → `RISCVTargetMachine.cpp` 挂入 PassConfig → MIR lit 测试），不到 120 行代码就能落地生产级后端检查与调度约束。
 
-> **状态说明**：本节代码严格对齐 LLVM `24.0.0git` 的 `RISCVPassConfig` 与 `ScheduleDAGMutation` 接口（未并入原始 9 文件补丁），可直接作为你的后端实战作业接入 `llvm/lib/Target/RISCV/` 编译验证。
+> **状态说明**：本节的 `RISCVZvtHazardVerifier`（含跨基本块工作列表数据流传播，见 `examples/patches/01-coral-zvt-backend-enhancements.patch`）与 `ZvtRegionDAGMutation` 已在 LLVM `24.0.0git` 中实际编译落地，并通过 `llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir`（覆盖干净区间与跨基本块循环 hazard）及 `examples/mixed_vadd_zvt.ll` 实测拦截验证！
 
 ## 2. 动手实现（Implementation）Part 1：`RISCVZvtHazardVerifier` Pass
 
@@ -135,7 +135,7 @@ FunctionPass *llvm::createRISCVZvtHazardVerifierPass() {
 ### 第 2 步：在 3 个位置完成注册与挂点
 
 1. **`llvm/lib/Target/RISCV/CMakeLists.txt`**：在 `add_llvm_target(RISCVCodeGen ...)` 源文件列表中加入 `RISCVZvtHazardVerifier.cpp`。
-2. **`llvm/lib/Target/RISCV/RISCV.h`**：声明 `FunctionPass *createRISCVZvtHazardVerifierPass();` 与 `void initializeRISCVZvtHazardVerifierPass(PassRegistry &);`。
+2. **`llvm/lib/Target/RISCV/RISCV.h`**：声明 `FunctionPass *createRISCVZvtHazardVerifierPass();`、`void initializeRISCVZvtHazardVerifierPass(PassRegistry &);`，以及前置声明 `class ScheduleDAGMutation;` 与 `std::unique_ptr<ScheduleDAGMutation> createRISCVZvtRegionDAGMutation();`（注意：`RISCV.h` 会被 `MCTargetDesc` 包含，不能漏掉 `class ScheduleDAGMutation;` 前置声明）。
 3. **`llvm/lib/Target/RISCV/RISCVTargetMachine.cpp`**：
    - 在 `LLVMInitializeRISCVTarget` 中调用 `initializeRISCVZvtHazardVerifierPass(*PR);`；
    - 在 `RISCVPassConfig::addRegAssignAndRewriteOptimized()`（第 460 行 `addPass(createRISCVInsertVSETVLIPass());` 紧后方）或 `addPreEmitPass()` 中挂入：

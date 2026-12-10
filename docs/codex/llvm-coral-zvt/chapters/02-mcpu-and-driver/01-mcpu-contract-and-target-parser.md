@@ -79,7 +79,7 @@ RISCVProcessors.td
 ## 4. 可观测验证（Observe）：查看实测生成的 `RISCVTargetParserDef.inc`
 
 ```bash
-BUILD=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build
+BUILD="${BUILD:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/build}"
 grep -n -C 2 "CORAL_RV32" "$BUILD/include/llvm/TargetParser/RISCVTargetParserDef.inc"
 ```
 

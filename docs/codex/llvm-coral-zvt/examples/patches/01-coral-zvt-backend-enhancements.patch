@@ -1,0 +1,709 @@
+diff --git a/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td b/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td
+index c0a58794e..0d75a6b0b 100644
+--- a/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td
++++ b/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td
+@@ -63,7 +63,7 @@ let TargetPrefix = "riscv" in {
+   // Input: (tile_index_gpr)
+   def int_riscv_zvt_vtmv_v_t
+       : DefaultAttrsIntrinsic<[llvm_anyvector_ty], [llvm_anyint_ty],
+-                              [IntrNoMem]>;
++                              [IntrNoMem, IntrHasSideEffects]>;
+ 
+   // Output: ()
+   // Input: (tile_index_gpr, vector_in)
+diff --git a/llvm/lib/Target/RISCV/CMakeLists.txt b/llvm/lib/Target/RISCV/CMakeLists.txt
+index e1e705ede..fe88d29d9 100644
+--- a/llvm/lib/Target/RISCV/CMakeLists.txt
++++ b/llvm/lib/Target/RISCV/CMakeLists.txt
+@@ -48,6 +48,7 @@ add_llvm_target(RISCVCodeGen
+   RISCVIndirectBranchTracking.cpp
+   RISCVInsertReadWriteCSR.cpp
+   RISCVInsertVSETVLI.cpp
++  RISCVZvtHazardVerifier.cpp
+   RISCVInsertWriteVXRM.cpp
+   RISCVInstrInfo.cpp
+   RISCVInterleavedAccess.cpp
+diff --git a/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp b/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp
+index 99066346f..dade66d24 100644
+--- a/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp
++++ b/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp
+@@ -583,6 +583,8 @@ static constexpr FeatureBitset XSMTGroup = {RISCV::FeatureVendorXSMTVDot,
+ static constexpr FeatureBitset XAIFGroup = {RISCV::FeatureVendorXAIFET};
+ 
+ static constexpr DecoderListEntry DecoderList32[]{
++    {DecoderTableZvt32, {RISCV::FeatureStdExtZvtbase},
++     "Coral Zvt matrix extension"},
+     // Vendor Extensions
+     {DecoderTableXCV32, XCVFeatureGroup, "CORE-V extensions"},
+     {DecoderTableXqci32, XqciFeatureGroup, "Qualcomm uC Extensions"},
+diff --git a/llvm/lib/Target/RISCV/RISCV.h b/llvm/lib/Target/RISCV/RISCV.h
+index 9d443c067..2f80faf99 100644
+--- a/llvm/lib/Target/RISCV/RISCV.h
++++ b/llvm/lib/Target/RISCV/RISCV.h
+@@ -1,3 +1,4 @@
++#include <memory>
+ //===-- RISCV.h - Top-level interface for RISC-V ----------------*- C++ -*-===//
+ //
+ // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+@@ -154,6 +155,10 @@ FunctionPass *createRISCVExpandPseudoAtomicsLegacyPass();
+ void initializeRISCVExpandPseudoAtomicsLegacyPass(PassRegistry &);
+ 
+ FunctionPass *createRISCVInsertVSETVLIPass();
++FunctionPass *createRISCVZvtHazardVerifierPass();
++void initializeRISCVZvtHazardVerifierPass(PassRegistry &);
++class ScheduleDAGMutation;
++std::unique_ptr<ScheduleDAGMutation> createRISCVZvtRegionDAGMutation();
+ void initializeRISCVInsertVSETVLIPass(PassRegistry &);
+ extern char &RISCVInsertVSETVLIID;
+ 
+diff --git a/llvm/lib/Target/RISCV/RISCV.td b/llvm/lib/Target/RISCV/RISCV.td
+index bc56b3e05..173754a22 100644
+--- a/llvm/lib/Target/RISCV/RISCV.td
++++ b/llvm/lib/Target/RISCV/RISCV.td
+@@ -52,6 +52,7 @@ include "RISCVMacroFusion.td"
+ // RISC-V Scheduling Models
+ //===----------------------------------------------------------------------===//
+ include "RISCVSchedAndes45.td"
++include "RISCVSchedCoralZvt.td"
+ include "RISCVSchedGenericOOO.td"
+ include "RISCVSchedMIPSP8700.td"
+ include "RISCVSchedRocket.td"
+diff --git a/llvm/lib/Target/RISCV/RISCVFeatures.td b/llvm/lib/Target/RISCV/RISCVFeatures.td
+index 0b1070681..30a43384b 100644
+--- a/llvm/lib/Target/RISCV/RISCVFeatures.td
++++ b/llvm/lib/Target/RISCV/RISCVFeatures.td
+@@ -791,7 +791,7 @@ def HasStdExtZvfbfminOrZvfofp8min
+ 
+ def FeatureStdExtZvtbase
+     : RISCVExtension<0, 3, "RISC-V Vector Matrix Extension Base",
+-                     [FeatureStdExtZve32f]>;
++                     [FeatureStdExtZve32x]>;
+ def HasStdExtZvtbase : Predicate<"Subtarget->hasStdExtZvtbase()">,
+                        AssemblerPredicate<(all_of FeatureStdExtZvtbase),
+                            "'Zvtbase' (RISC-V Vector Matrix Extension Base)">;
+@@ -826,21 +826,21 @@ def HasStdExtZvti8i32mm : Predicate<"Subtarget->hasStdExtZvti8i32mm()">,
+ 
+ def FeatureStdExtZvtf8f32mm
+     : RISCVExtension<0, 3, "RISC-V Vector Matrix Extension FP8-FP32 Matrix Multiply",
+-                     [FeatureStdExtZvtbase]>;
++                     [FeatureStdExtZvtbase, FeatureStdExtZve32f]>;
+ def HasStdExtZvtf8f32mm : Predicate<"Subtarget->hasStdExtZvtf8f32mm()">,
+                           AssemblerPredicate<(all_of FeatureStdExtZvtf8f32mm),
+                               "'Zvtf8f32mm' (RISC-V Vector Matrix Extension FP8-FP32 Matrix Multiply)">;
+ 
+ def FeatureStdExtZvtf16f32mm
+     : RISCVExtension<0, 3, "RISC-V Vector Matrix Extension FP16-FP32 Matrix Multiply",
+-                     [FeatureStdExtZvtbase]>;
++                     [FeatureStdExtZvtbase, FeatureStdExtZve32f]>;
+ def HasStdExtZvtf16f32mm : Predicate<"Subtarget->hasStdExtZvtf16f32mm()">,
+                            AssemblerPredicate<(all_of FeatureStdExtZvtf16f32mm),
+                                "'Zvtf16f32mm' (RISC-V Vector Matrix Extension FP16-FP32 Matrix Multiply)">;
+ 
+ def FeatureStdExtZvtf32f32mm
+     : RISCVExtension<0, 3, "RISC-V Vector Matrix Extension FP32-FP32 Matrix Multiply",
+-                     [FeatureStdExtZvtbase]>;
++                     [FeatureStdExtZvtbase, FeatureStdExtZve32f]>;
+ def HasStdExtZvtf32f32mm : Predicate<"Subtarget->hasStdExtZvtf32f32mm()">,
+                            AssemblerPredicate<(all_of FeatureStdExtZvtf32f32mm),
+                                "'Zvtf32f32mm' (RISC-V Vector Matrix Extension FP32-FP32 Matrix Multiply)">;
+diff --git a/llvm/lib/Target/RISCV/RISCVProcessors.td b/llvm/lib/Target/RISCV/RISCVProcessors.td
+index 38c3c884b..5e3fd4e79 100644
+--- a/llvm/lib/Target/RISCV/RISCVProcessors.td
++++ b/llvm/lib/Target/RISCV/RISCVProcessors.td
+@@ -1147,4 +1147,20 @@ def XUANTIE_C920V2 : RISCVProcessorModel<"xt-c920v2",
+                                             FeatureUnalignedScalarMem]),
+                                          [TuneVXRMPipelineFlush,
+                                           TunePostRAScheduler]>;
++
++def CORAL_RV32 : RISCVProcessorModel<"coral-rv32",
++                                     CoralZvtModel,
++                                     [Feature32Bit,
++                                      FeatureStdExtI,
++                                      FeatureStdExtM,
++                                      FeatureStdExtF,
++                                      FeatureStdExtZicsr,
++                                      FeatureStdExtZve32x,
++                                      FeatureStdExtZvtbase,
++                                      FeatureStdExtZvt8e,
++                                      FeatureStdExtZvti8i32mm],
++                                     [],
++                                     "rv32imf_zicsr_zve32x">,
++                  GenericTuneInfo;
++
+ // clang-format on
+diff --git a/llvm/lib/Target/RISCV/RISCVSchedCoralZvt.td b/llvm/lib/Target/RISCV/RISCVSchedCoralZvt.td
+new file mode 100644
+index 000000000..237b6f3ca
+--- /dev/null
++++ b/llvm/lib/Target/RISCV/RISCVSchedCoralZvt.td
+@@ -0,0 +1,310 @@
++//==- RISCVSchedCoralZvt.td - Coral RV32 Zvt Scheduling Definitions -*- tablegen -*-=//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++// Coral RV32 in-order scheduling model covering RV32IMF + core Zve32x + Zvt.
++// Latencies and ReleaseAtCycles are calibratable placeholders until RTL/sim
++// measurements are backfilled.
++def CoralZvtModel : SchedMachineModel {
++  let MicroOpBufferSize = 0; // In-order execution
++  let IssueWidth = 1;        // Single-issue baseline
++  let LoadLatency = 4;
++  let MispredictPenalty = 3;
++  let CompleteModel = 0;     // Allow unmodeled extensions to fall back
++}
++
++def WriteCoralCfg      : SchedWrite;
++def WriteCoralTileMem  : SchedWrite;
++def WriteCoralTileMove : SchedWrite;
++def WriteCoralTileMMA  : SchedWrite;
++def WriteCoralVSet     : SchedWrite;
++def WriteCoralVALU     : SchedWrite;
++def WriteCoralVMul     : SchedWrite;
++def WriteCoralVMem     : SchedWrite;
++
++let SchedModel = CoralZvtModel in {
++
++//===----------------------------------------------------------------------===//
++// Processor resources (BufferSize = 0 for in-order pipelines)
++let BufferSize = 0 in {
++  // Scalar RV32IMF baseline units
++  def CoralUnitALU      : ProcResource<1>; // Scalar Int ALU + VSETVLI
++  def CoralUnitLSU      : ProcResource<1>; // Scalar Load/Store
++  def CoralUnitMUL      : ProcResource<1>; // Scalar Int Multiply
++  def CoralUnitDIV      : ProcResource<1>; // Scalar Int Divide
++  def CoralUnitBranch   : ProcResource<1>; // Scalar Branch/Control Flow
++  def CoralUnitFPALU    : ProcResource<1>; // Scalar FP ALU/Mul/Cvt
++  def CoralUnitFPDivSqrt: ProcResource<1>; // Scalar FP Div/Sqrt
++
++  // Core RVV (Zve32x) vector units
++  def CoralUnitVALU     : ProcResource<1>; // Vector Int ALU/Mul/Move
++  def CoralUnitVMem     : ProcResource<1>; // Vector Unit-Stride Load/Store
++
++  // Zvt matrix extension units
++  def CoralUnitCfg      : ProcResource<1>; // msetmtype / msett*
++  def CoralUnitTileMem  : ProcResource<1>; // vtle* / vtse*
++  def CoralUnitTileMove : ProcResource<1>; // vtmv* / vtzero / vtdiscard
++  def CoralUnitTileMMA  : ProcResource<1>; // vtmms / vtmmu / vtfmm*
++}
++
++//===----------------------------------------------------------------------===//
++// Scalar RV32IM + Zicsr WriteRes
++def : WriteRes<WriteJmp, [CoralUnitBranch]>;
++def : WriteRes<WriteJal, [CoralUnitBranch]>;
++def : WriteRes<WriteJalr, [CoralUnitBranch]>;
++
++def : WriteRes<WriteIALU32, [CoralUnitALU]>;
++def : WriteRes<WriteIALU, [CoralUnitALU]>;
++def : WriteRes<WriteShiftImm32, [CoralUnitALU]>;
++def : WriteRes<WriteShiftImm, [CoralUnitALU]>;
++def : WriteRes<WriteShiftReg32, [CoralUnitALU]>;
++def : WriteRes<WriteShiftReg, [CoralUnitALU]>;
++
++def : WriteRes<WriteIMul, [CoralUnitMUL]>;
++def : WriteRes<WriteIMul32, [CoralUnitMUL]>;
++
++let Latency = 16, ReleaseAtCycles = [16] in {
++  def : WriteRes<WriteIDiv32, [CoralUnitDIV]>;
++  def : WriteRes<WriteIDiv, [CoralUnitDIV]>;
++  def : WriteRes<WriteIRem32, [CoralUnitDIV]>;
++  def : WriteRes<WriteIRem, [CoralUnitDIV]>;
++}
++
++let Latency = 4, ReleaseAtCycles = [1] in {
++  def : WriteRes<WriteSTB, [CoralUnitLSU]>;
++  def : WriteRes<WriteSTH, [CoralUnitLSU]>;
++  def : WriteRes<WriteSTW, [CoralUnitLSU]>;
++  def : WriteRes<WriteSTD, [CoralUnitLSU]>;
++  def : WriteRes<WriteFST32, [CoralUnitLSU]>;
++  def : WriteRes<WriteFST64, [CoralUnitLSU]>;
++  def : WriteRes<WriteLDB, [CoralUnitLSU]>;
++  def : WriteRes<WriteLDH, [CoralUnitLSU]>;
++  def : WriteRes<WriteLDW, [CoralUnitLSU]>;
++  def : WriteRes<WriteLDD, [CoralUnitLSU]>;
++  def : WriteRes<WriteFLD32, [CoralUnitLSU]>;
++  def : WriteRes<WriteFLD64, [CoralUnitLSU]>;
++}
++
++//===----------------------------------------------------------------------===//
++// Scalar Floating-Point (RV32F/D) WriteRes
++let Latency = 4, ReleaseAtCycles = [1] in {
++  def : WriteRes<WriteFAdd32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFSGNJ32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMinMax32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFAdd64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFSGNJ64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMinMax64, [CoralUnitFPALU]>;
++}
++
++let Latency = 2, ReleaseAtCycles = [1] in {
++  def : WriteRes<WriteFCvtI32ToF32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtI32ToF64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtI64ToF32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtI64ToF64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtF32ToI32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtF32ToI64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtF64ToI32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtF64ToI64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtF32ToF64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCvtF64ToF32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFClass32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFClass64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCmp32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFCmp64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMovF32ToI32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMovI32ToF32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMovF64ToI64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMovI64ToF64, [CoralUnitFPALU]>;
++}
++
++let Latency = 5, ReleaseAtCycles = [1] in {
++  def : WriteRes<WriteFMul32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMA32, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMul64, [CoralUnitFPALU]>;
++  def : WriteRes<WriteFMA64, [CoralUnitFPALU]>;
++}
++
++let Latency = 20, ReleaseAtCycles = [20] in {
++  def : WriteRes<WriteFDiv32, [CoralUnitFPDivSqrt]>;
++  def : WriteRes<WriteFDiv64, [CoralUnitFPDivSqrt]>;
++  def : WriteRes<WriteFSqrt32, [CoralUnitFPDivSqrt]>;
++  def : WriteRes<WriteFSqrt64, [CoralUnitFPDivSqrt]>;
++}
++
++def : WriteRes<WriteCSR, []>;
++def : WriteRes<WriteNop, []>;
++def : InstRW<[WriteIALU], (instrs COPY)>;
++
++//===----------------------------------------------------------------------===//
++// Scalar & FP ReadAdvances (in-order, no early bypass)
++def : ReadAdvance<ReadJmp, 0>;
++def : ReadAdvance<ReadJalr, 0>;
++def : ReadAdvance<ReadCSR, 0>;
++def : ReadAdvance<ReadStoreData, 0>;
++def : ReadAdvance<ReadMemBase, 0>;
++def : ReadAdvance<ReadIALU, 0>;
++def : ReadAdvance<ReadIALU32, 0>;
++def : ReadAdvance<ReadShiftImm, 0>;
++def : ReadAdvance<ReadShiftImm32, 0>;
++def : ReadAdvance<ReadShiftReg, 0>;
++def : ReadAdvance<ReadShiftReg32, 0>;
++def : ReadAdvance<ReadIDiv, 0>;
++def : ReadAdvance<ReadIDiv32, 0>;
++def : ReadAdvance<ReadIRem, 0>;
++def : ReadAdvance<ReadIRem32, 0>;
++def : ReadAdvance<ReadIMul, 0>;
++def : ReadAdvance<ReadIMul32, 0>;
++def : ReadAdvance<ReadFStoreData, 0>;
++def : ReadAdvance<ReadFMemBase, 0>;
++def : ReadAdvance<ReadFAdd32, 0>;
++def : ReadAdvance<ReadFAdd64, 0>;
++def : ReadAdvance<ReadFMul32, 0>;
++def : ReadAdvance<ReadFMul64, 0>;
++def : ReadAdvance<ReadFMA32, 0>;
++def : ReadAdvance<ReadFMA32Addend, 0>;
++def : ReadAdvance<ReadFMA64, 0>;
++def : ReadAdvance<ReadFMA64Addend, 0>;
++def : ReadAdvance<ReadFDiv32, 0>;
++def : ReadAdvance<ReadFDiv64, 0>;
++def : ReadAdvance<ReadFSqrt32, 0>;
++def : ReadAdvance<ReadFSqrt64, 0>;
++def : ReadAdvance<ReadFCmp32, 0>;
++def : ReadAdvance<ReadFCmp64, 0>;
++def : ReadAdvance<ReadFSGNJ32, 0>;
++def : ReadAdvance<ReadFSGNJ64, 0>;
++def : ReadAdvance<ReadFMinMax32, 0>;
++def : ReadAdvance<ReadFMinMax64, 0>;
++def : ReadAdvance<ReadFCvtF32ToI32, 0>;
++def : ReadAdvance<ReadFCvtF32ToI64, 0>;
++def : ReadAdvance<ReadFCvtF64ToI32, 0>;
++def : ReadAdvance<ReadFCvtF64ToI64, 0>;
++def : ReadAdvance<ReadFCvtI32ToF32, 0>;
++def : ReadAdvance<ReadFCvtI32ToF64, 0>;
++def : ReadAdvance<ReadFCvtI64ToF32, 0>;
++def : ReadAdvance<ReadFCvtI64ToF64, 0>;
++def : ReadAdvance<ReadFCvtF32ToF64, 0>;
++def : ReadAdvance<ReadFCvtF64ToF32, 0>;
++def : ReadAdvance<ReadFMovF32ToI32, 0>;
++def : ReadAdvance<ReadFMovI32ToF32, 0>;
++def : ReadAdvance<ReadFMovF64ToI64, 0>;
++def : ReadAdvance<ReadFMovI64ToF64, 0>;
++def : ReadAdvance<ReadFClass32, 0>;
++def : ReadAdvance<ReadFClass64, 0>;
++
++//===----------------------------------------------------------------------===//
++// Fallback scheduling classes for other extensions
++defm : UnsupportedSchedA;
++defm : UnsupportedSchedQ;
++defm : UnsupportedSchedZfhmin;
++defm : UnsupportedSchedSFB;
++defm : UnsupportedSchedV;
++defm : UnsupportedSchedZabha;
++defm : UnsupportedSchedZba;
++defm : UnsupportedSchedZbb;
++defm : UnsupportedSchedZbc;
++defm : UnsupportedSchedZbs;
++defm : UnsupportedSchedZbkb;
++defm : UnsupportedSchedZbkx;
++defm : UnsupportedSchedZfa;
++defm : UnsupportedSchedZvk;
++defm : UnsupportedSchedXsf;
++
++//===----------------------------------------------------------------------===//
++// Core RVV (Zve32x) & Zvt WriteRes (calibratable placeholders)
++def : WriteRes<WriteCoralVSet, [CoralUnitALU]> {
++  let Latency = 1;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralVALU, [CoralUnitVALU]> {
++  let Latency = 2;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralVMul, [CoralUnitVALU]> {
++  let Latency = 4;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralVMem, [CoralUnitVMem]> {
++  let Latency = 4;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralCfg, [CoralUnitCfg]> {
++  let Latency = 1;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralTileMem, [CoralUnitTileMem]> {
++  let Latency = 4;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralTileMove, [CoralUnitTileMove]> {
++  let Latency = 2;
++  let ReleaseAtCycles = [1];
++}
++
++def : WriteRes<WriteCoralTileMMA, [CoralUnitTileMMA]> {
++  let Latency = 16;
++  let ReleaseAtCycles = [16];
++}
++
++//===----------------------------------------------------------------------===//
++// Core RVV (Zve32x) instruction mappings (enables llvm-mca on GEMM + Epilogue)
++def : InstRW<[WriteCoralVSet],
++             (instrs VSETVLI, VSETIVLI, VSETVL,
++                     PseudoVSETVLI, PseudoVSETVLIX0, PseudoVSETIVLI)>;
++
++def : InstRW<[WriteCoralVMem],
++             (instrs VLE8_V, VLE16_V, VLE32_V,
++                     VSE8_V, VSE16_V, VSE32_V)>;
++def : InstRW<[WriteCoralVMem],
++             (instregex "^PseudoVL(E8|E16|E32)_V_.*$",
++                        "^PseudoVS(E8|E16|E32)_V_.*$")>;
++
++def : InstRW<[WriteCoralVALU],
++             (instrs VADD_VV, VADD_VX, VADD_VI,
++                     VSUB_VV, VSUB_VX,
++                     VAND_VV, VOR_VV, VXOR_VV,
++                     VMV_V_V, VMV_V_X, VMV_V_I)>;
++def : InstRW<[WriteCoralVALU],
++             (instregex "^PseudoV(ADD|SUB|AND|OR|XOR)_(VV|VX|VI)_.*$",
++                        "^PseudoVMV_V_(V|X|I)_.*$")>;
++
++def : InstRW<[WriteCoralVMul],
++             (instrs VMUL_VV, VMUL_VX)>;
++def : InstRW<[WriteCoralVMul],
++             (instregex "^PseudoVMUL_(VV|VX)_.*$")>;
++
++//===----------------------------------------------------------------------===//
++// Zvt instruction and pseudo mappings
++def : InstRW<[WriteCoralCfg],
++             (instrs MSETMTYPE, MSETTN, MSETTM, MSETTK)>;
++
++def : InstRW<[WriteCoralTileMem],
++             (instrs VTLE8, VTLE16, VTLE32, VTLE64,
++                     VTSE8, VTSE16, VTSE32, VTSE64,
++                     PseudoVTLE8, PseudoVTLE16, PseudoVTLE32, PseudoVTLE64,
++                     PseudoVTSE8, PseudoVTSE16, PseudoVTSE32, PseudoVTSE64)>;
++
++def : InstRW<[WriteCoralTileMove],
++             (instrs VTMV_V_T, VTMV_T_V, VTZERO, VTDISCARD,
++                     PseudoVTMV_V_T_E8, PseudoVTMV_V_T_E16,
++                     PseudoVTMV_V_T_E32, PseudoVTMV_V_T_E64,
++                     PseudoVTMV_T_V_E8, PseudoVTMV_T_V_E16,
++                     PseudoVTMV_T_V_E32, PseudoVTMV_T_V_E64,
++                     PseudoVTZERO, PseudoVTDISCARD)>;
++
++def : InstRW<[WriteCoralTileMMA],
++             (instrs VTMMS_TVV, VTMMU_TVV, VTFMM_TVV, VTFMM_ALT_TVV,
++                     PseudoVTMMS_TVV, PseudoVTMMU_TVV,
++                     PseudoVTFMM_F32_TVV, PseudoVTFMM_F16_TVV,
++                     PseudoVTFMM_ALT_TVV)>;
++
++} // SchedModel = CoralZvtModel
+diff --git a/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp b/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp
+index 74dad048b..b4b8beef7 100644
+--- a/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp
++++ b/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp
+@@ -139,6 +139,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
+   initializeRISCVVLOptimizerLegacyPass(*PR);
+   initializeRISCVVMV0EliminationPass(*PR);
+   initializeRISCVInsertVSETVLIPass(*PR);
++  initializeRISCVZvtHazardVerifierPass(*PR);
+   initializeRISCVInsertReadWriteCSRPass(*PR);
+   initializeRISCVInsertWriteVXRMPass(*PR);
+   initializeRISCVDAGToDAGISelLegacyPass(*PR);
+@@ -299,6 +300,9 @@ RISCVTargetMachine::createMachineScheduler(MachineSchedContext *C) const {
+   if (!DisableVectorMaskMutation && ST.hasVInstructions())
+     DAG->addMutation(createRISCVVectorMaskDAGMutation(DAG->TRI));
+ 
++  if (ST.hasStdExtZvtbase())
++    DAG->addMutation(createRISCVZvtRegionDAGMutation());
++
+   return DAG;
+ }
+ 
+@@ -448,6 +452,7 @@ FunctionPass *RISCVPassConfig::createRVVRegAllocPass(bool Optimized) {
+ bool RISCVPassConfig::addRegAssignAndRewriteFast() {
+   addPass(createRVVRegAllocPass(false));
+   addPass(createRISCVInsertVSETVLIPass());
++  addPass(createRISCVZvtHazardVerifierPass());
+   if (TM->getOptLevel() != CodeGenOptLevel::None &&
+       EnableRISCVDeadRegisterElimination)
+     addPass(createRISCVDeadRegisterDefinitionsPass());
+@@ -458,6 +463,7 @@ bool RISCVPassConfig::addRegAssignAndRewriteOptimized() {
+   addPass(createRVVRegAllocPass(true));
+   addPass(createVirtRegRewriter(false));
+   addPass(createRISCVInsertVSETVLIPass());
++  addPass(createRISCVZvtHazardVerifierPass());
+   if (TM->getOptLevel() != CodeGenOptLevel::None &&
+       EnableRISCVDeadRegisterElimination)
+     addPass(createRISCVDeadRegisterDefinitionsPass());
+diff --git a/llvm/lib/Target/RISCV/RISCVZvtHazardVerifier.cpp b/llvm/lib/Target/RISCV/RISCVZvtHazardVerifier.cpp
+new file mode 100644
+index 000000000..1be18a9f3
+--- /dev/null
++++ b/llvm/lib/Target/RISCV/RISCVZvtHazardVerifier.cpp
+@@ -0,0 +1,216 @@
++//===- RISCVZvtHazardVerifier.cpp - Verify Zvt/VSETVLI region hazards -----===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "RISCV.h"
++#include "RISCVInstrInfo.h"
++#include "RISCVSubtarget.h"
++#include "llvm/ADT/DenseMap.h"
++#include "llvm/ADT/SmallVector.h"
++#include "llvm/CodeGen/MachineBasicBlock.h"
++#include "llvm/CodeGen/MachineFunctionPass.h"
++#include "llvm/CodeGen/MachineInstr.h"
++#include "llvm/CodeGen/ScheduleDAGInstrs.h"
++#include "llvm/CodeGen/ScheduleDAGMutation.h"
++#include "llvm/IR/DiagnosticInfo.h"
++#include "llvm/Support/CommandLine.h"
++#include "llvm/Support/Debug.h"
++
++using namespace llvm;
++
++#define DEBUG_TYPE "riscv-zvt-hazard"
++
++static cl::opt<bool> EnableZvtHazardCheck(
++    "riscv-verify-zvt-hazards", cl::init(false), cl::Hidden,
++    cl::desc("Verify that no non-Zvt vsetvli clobbers an active Zvt region"));
++
++static cl::opt<bool> EnableZvtSchedBarrier(
++    "riscv-enable-zvt-sched-barrier", cl::init(false), cl::Hidden,
++    cl::desc("Add scheduling barrier edges to prevent non-Zvt RVV ops from "
++             "being scheduled inside an active Zvt region"));
++
++namespace {
++
++static bool isZvtEnter(unsigned Opc) {
++  return Opc == RISCV::MSETMTYPE || Opc == RISCV::MSETTM ||
++         Opc == RISCV::MSETTN || Opc == RISCV::MSETTK;
++}
++
++static bool isZvtExit(unsigned Opc) {
++  return Opc == RISCV::VTDISCARD || Opc == RISCV::PseudoVTDISCARD;
++}
++
++static bool isZvtComputeOrMem(unsigned Opc) {
++  switch (Opc) {
++  case RISCV::VTMMS_TVV:
++  case RISCV::VTMMU_TVV:
++  case RISCV::VTFMM_TVV:
++  case RISCV::VTFMM_ALT_TVV:
++  case RISCV::PseudoVTMMS_TVV:
++  case RISCV::PseudoVTMMU_TVV:
++  case RISCV::PseudoVTFMM_F16_TVV:
++  case RISCV::PseudoVTFMM_F32_TVV:
++  case RISCV::PseudoVTFMM_ALT_TVV:
++  case RISCV::VTLE8:
++  case RISCV::VTLE16:
++  case RISCV::VTLE32:
++  case RISCV::VTLE64:
++  case RISCV::VTSE8:
++  case RISCV::VTSE16:
++  case RISCV::VTSE32:
++  case RISCV::VTSE64:
++  case RISCV::PseudoVTLE8:
++  case RISCV::PseudoVTLE16:
++  case RISCV::PseudoVTLE32:
++  case RISCV::PseudoVTLE64:
++  case RISCV::PseudoVTSE8:
++  case RISCV::PseudoVTSE16:
++  case RISCV::PseudoVTSE32:
++  case RISCV::PseudoVTSE64:
++    return true;
++  default:
++    return false;
++  }
++}
++
++static bool isClobberingVSetVLI(const MachineInstr &MI) {
++  unsigned Opc = MI.getOpcode();
++  return Opc == RISCV::PseudoVSETVLI || Opc == RISCV::PseudoVSETVLIX0 ||
++         Opc == RISCV::PseudoVSETIVLI || Opc == RISCV::VSETVLI ||
++         Opc == RISCV::VSETIVLI || Opc == RISCV::VSETVL;
++}
++
++struct ZvtRegionState {
++  bool InRegion = false;
++  bool Clobbered = false;
++  bool operator==(const ZvtRegionState &O) const {
++    return InRegion == O.InRegion && Clobbered == O.Clobbered;
++  }
++  bool operator!=(const ZvtRegionState &O) const { return !(*this == O); }
++};
++
++class RISCVZvtHazardVerifier : public MachineFunctionPass {
++public:
++  static char ID;
++  RISCVZvtHazardVerifier() : MachineFunctionPass(ID) {}
++
++  StringRef getPassName() const override {
++    return "RISC-V Zvt Active Region Hazard Verifier";
++  }
++
++  ZvtRegionState transferBlock(const MachineBasicBlock &MBB,
++                               ZvtRegionState State, bool EmitDiagnostics,
++                               MachineFunction &MF) const {
++    for (const MachineInstr &MI : MBB) {
++      unsigned Opc = MI.getOpcode();
++      if (isZvtEnter(Opc)) {
++        State.InRegion = true;
++        State.Clobbered = false;
++        LLVM_DEBUG(dbgs() << "ZVT-HAZARD: enter region at " << MI);
++      } else if (isZvtExit(Opc)) {
++        State.InRegion = false;
++        State.Clobbered = false;
++        LLVM_DEBUG(dbgs() << "ZVT-HAZARD: exit region at " << MI);
++      } else if (State.InRegion && isClobberingVSetVLI(MI)) {
++        State.Clobbered = true;
++        LLVM_DEBUG(dbgs() << "ZVT-HAZARD: vsetvli inside active region: " << MI);
++      } else if (State.InRegion && State.Clobbered && isZvtComputeOrMem(Opc)) {
++        if (EmitDiagnostics) {
++          MF.getFunction().getContext().diagnose(DiagnosticInfoUnsupported(
++              MF.getFunction(),
++              "Zvt hazard: vsetvli clobbered active Zvt region before matrix op",
++              MI.getDebugLoc()));
++        }
++        State.Clobbered = false;
++      }
++    }
++    return State;
++  }
++
++  bool runOnMachineFunction(MachineFunction &MF) override {
++    if (!EnableZvtHazardCheck)
++      return false;
++
++    const auto &STI = MF.getSubtarget<RISCVSubtarget>();
++    if (!STI.hasStdExtZvtbase())
++      return false;
++
++    // Cross-block forward worklist dataflow so InRegion propagates from entry
++    // blocks into K-loops.
++    DenseMap<const MachineBasicBlock *, ZvtRegionState> InState;
++    DenseMap<const MachineBasicBlock *, ZvtRegionState> OutState;
++    SmallVector<const MachineBasicBlock *, 16> Worklist;
++
++    for (const MachineBasicBlock &MBB : MF)
++      Worklist.push_back(&MBB);
++
++    while (!Worklist.empty()) {
++      const MachineBasicBlock *MBB = Worklist.pop_back_val();
++      ZvtRegionState CurIn;
++      for (const MachineBasicBlock *Pred : MBB->predecessors()) {
++        auto It = OutState.find(Pred);
++        if (It != OutState.end()) {
++          CurIn.InRegion |= It->second.InRegion;
++          CurIn.Clobbered |= It->second.Clobbered;
++        }
++      }
++      InState[MBB] = CurIn;
++      ZvtRegionState NewOut = transferBlock(*MBB, CurIn, false, MF);
++      auto It = OutState.find(MBB);
++      if (It == OutState.end() || It->second != NewOut) {
++        OutState[MBB] = NewOut;
++        for (const MachineBasicBlock *Succ : MBB->successors())
++          Worklist.push_back(Succ);
++      }
++    }
++
++    // Final diagnostic pass with converged incoming states.
++    for (const MachineBasicBlock &MBB : MF)
++      transferBlock(MBB, InState[&MBB], true, MF);
++
++    return false;
++  }
++};
++
++class ZvtRegionDAGMutation : public ScheduleDAGMutation {
++public:
++  void apply(ScheduleDAGInstrs *DAG) override {
++    if (!EnableZvtSchedBarrier)
++      return;
++
++    SUnit *RegionEnter = nullptr;
++    for (SUnit &SU : DAG->SUnits) {
++      const MachineInstr *MI = SU.getInstr();
++      if (!MI)
++        continue;
++      unsigned Opc = MI->getOpcode();
++      if (isZvtEnter(Opc)) {
++        RegionEnter = &SU;
++      } else if (isZvtExit(Opc)) {
++        RegionEnter = nullptr;
++      } else if (RegionEnter && RISCVII::hasSEWOp(MI->getDesc().TSFlags)) {
++        SU.addPred(SDep(RegionEnter, SDep::Artificial));
++      }
++    }
++  }
++};
++
++} // namespace
++
++char RISCVZvtHazardVerifier::ID = 0;
++
++INITIALIZE_PASS(RISCVZvtHazardVerifier, DEBUG_TYPE,
++                "RISC-V Zvt Active Region Hazard Verifier", false, false)
++
++FunctionPass *llvm::createRISCVZvtHazardVerifierPass() {
++  return new RISCVZvtHazardVerifier();
++}
++
++std::unique_ptr<ScheduleDAGMutation>
++llvm::createRISCVZvtRegionDAGMutation() {
++  return std::make_unique<ZvtRegionDAGMutation>();
++}

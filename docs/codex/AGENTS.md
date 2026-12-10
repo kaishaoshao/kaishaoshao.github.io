@@ -18,15 +18,16 @@
 
 ## LLVM Coral Zvt 的固定文件
 
-- `llvm-coral-zvt/README.md`：主题首页，说明补丁基线、`-mcpu`/调度模型的边界与阅读路径。
-- `llvm-coral-zvt/tutorial.md`：全书目录、每章产物、验收矩阵与最终命令。
-- `llvm-coral-zvt/chapters/`：第 0–7 章正文；每章一个 README，节文件按 `NN-topic.md` 命名。
-- `llvm-coral-zvt/examples/check_docs.py`：相对链接、锚点与代码围栏自检；改正文后运行。
+- `llvm-coral-zvt/README.md`：主题首页，说明补丁基线、`-mcpu`/调度模型的边界、完成度快照与阅读路径。
+- `llvm-coral-zvt/tutorial.md`：全书目录（含逐节状态标签）、每章产物、验收矩阵与最终命令。
+- `llvm-coral-zvt/build.md`：构建、增量编译与全量回归命令；换机器只覆盖 `CORAL_ROOT`、`RISCV_TOOLCHAIN` 两个变量。
+- `llvm-coral-zvt/chapters/`：第 0–7 章正文；每章一个 README（小节目录 + 前后章导航），节文件按 `NN-topic.md` 命名。
+- `llvm-coral-zvt/examples/`：`check_docs.py` 自检、`verify_examples.sh` 一键验收、`zvt*.s` / `*.ll` / `*.mir` 输入样例与 `patches/` 参考补丁。
 
 ## 状态与证据
 
-- 状态标签只使用四种：`[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]`，含义见 `triton-coral/README.md` 顶部。
-- 状态以 README 的章节清单为准。修改某节状态时同步章 README 与总目录两处，避免漂移；小节正文不带状态标签。
+- 状态标签只使用四种：`[已验证]`、`[本地已验证]`、`[当前实施]`、`[待工程落地]`，含义见 `triton-coral/README.md` 与 `llvm-coral-zvt/tutorial.md` 顶部。
+- 状态以总目录为准：`triton-coral/README.md` 的章节清单与 `llvm-coral-zvt/tutorial.md` 的全书目录。修改某节状态时，同步章 README 与总目录，避免漂移；小节正文不带状态标签。
 - `[已验证]` 表示主线代码已按本节命令跑通并留下可复现产物；宿主编译、打包或 QEMU 验证也算，但正文必须写明未启动设备。
 - `[本地已验证]` 表示只在本地工作区验证，尚未进入主线，或缺少可复现命令与产物。
 - 阶段门禁（G2–G10）通过必须有设备或 RTL 证据，不能用宿主结果代替。
@@ -44,6 +45,7 @@
 ## 修改与校验
 
 - 修改正文后运行 `python3 -m unittest discover -s examples -p test_suite.py -q`。它包含链接与锚点检查、覆盖率配置一致性和主机自检。
+- `llvm-coral-zvt` 改正文后运行 `cd docs/codex/llvm-coral-zvt && python3 examples/check_docs.py`；状态变更同时改 `tutorial.md` 与该章 README。
 - 语法或用例变化时，同时核对 `examples/coverage_config.json` 与 `examples/suite.py` 的用例 ID；kernel 放在 `examples/kernels/`，各阶段数据、参考值和负例放在 `examples/stage_cases/`。
 - 新增章节时同步总目录、章 README 的小节目录、上一章/下一章导航，以及 `examples/check_docs.py` 可解析的相对链接。
 - 日期使用 `Asia/Shanghai`，并更新 `triton-coral/README.md` 顶部的“更新日期”。

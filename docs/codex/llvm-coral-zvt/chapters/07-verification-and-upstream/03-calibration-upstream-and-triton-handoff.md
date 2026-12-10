@@ -70,7 +70,7 @@
 
 ## 5. 全书收尾挑战
 
-把你在本教程中完成的全部改动（`RISCVFeatures.td`、`RISCVDisassembler.cpp`、`RISCVProcessors.td`、`RISCVSchedCoralZvt.td`、`RISCV.td`、以及 6 个新 lit 测试文件）用 `git diff` 整理成一组干净的原子补丁集，按以下顺序拆分：
+把你在本教程中完成的全部改动（`RISCVFeatures.td`、`RISCVDisassembler.cpp`、`RISCVProcessors.td`、`RISCVSchedCoralZvt.td`、`RISCV.td`、以及 9 个新增 lit 测试文件）用 `git diff` 整理成一组干净的原子补丁集，按以下顺序拆分：
 1. `0001-riscv-zvt-fix-disassembler-and-zve32x-dep.patch`
 2. `0002-riscv-zvt-fix-vtmv-v-t-side-effects.patch`
 3. `0003-riscv-add-coral-rv32-cpu-and-sched-model.patch`

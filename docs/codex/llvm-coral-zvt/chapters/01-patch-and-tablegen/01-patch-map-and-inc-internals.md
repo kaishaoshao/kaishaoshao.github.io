@@ -27,7 +27,7 @@
 
 ## 3. 底层原理（Under the Hood）：掀开 4 份核心 `.inc` 生成代码
 
-进入构建目录 `/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build`，看看 `llvm-tblgen` 把我们的 `.td` 编译成了什么 C++ 代码。
+进入 LLVM 构建目录（本文实测机为 `/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build`，下文用 `$BUILD` 指代），看看 `llvm-tblgen` 把我们的 `.td` 编译成了什么 C++ 代码。
 
 ### `.inc` #1：`RISCVGenMCCodeEmitter.inc`（指令编码表 + 操作数拼接）
 
@@ -103,7 +103,7 @@ static const llvm::MCSchedClassDesc CoralZvtModelSchedClasses[] = { ... };
 在你的构建目录中直接检索这 4 份生成文件：
 
 ```bash
-BUILD=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build
+BUILD="${BUILD:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/build}"
 
 grep -n -C 2 "VTMMS_TVV" "$BUILD/lib/Target/RISCV/RISCVGenMCCodeEmitter.inc" | head -n 20
 grep -n -C 3 "DecoderTableZvt32" "$BUILD/lib/Target/RISCV/RISCVGenDisassemblerTables.inc" | head -n 15

@@ -207,6 +207,20 @@ def ReadZvtAcc : SchedRead;
 def : ReadAdvance<ReadZvtAcc, 8, [WriteZvtMMA_MultiUop]>;
 ```
 
+### 进阶补全：支持 RV32F 与 `Zve32x`（以及 `llvm-mca` 动态 LMUL 改写的深坑！）
+
+如果真实算子不只是 `addi + vsetvli + Zvt`，还包含完整的向量载入/后处理与标量浮点（见 `examples/gemm_epilogue.s`：`vsetvli` + `vle8.v` + `vtmms.tvv` + `vadd.vv` + `vse8.v` + `fadd.s` + `fmul.s`），还需要补齐两项（完整代码见 `examples/patches/01-coral-zvt-backend-enhancements.patch`）：
+
+1. **标量浮点单元**：新增 `CoralUnitFPALU` / `CoralUnitFPDivSqrt`，替换 `UnsupportedSchedF` 为标准 `WriteFAdd32`/`WriteFMul32`/`WriteFMA32`/`WriteFDiv32` 等；
+2. **RVV 向量单元与 `PseudoV*` `instregex` 映射**：新增 `CoralUnitVALU` / `CoralUnitVMem`。**关键坑点**：在 LLVM 24 中，单跑 `vle8.v` 时 `llvm-mca` 匹配的是 MC 指令 `VLE8_V`，但一旦前面出现了 `vsetvli ..., m1`，`RISCVCustomBehaviour.cpp` 中的 `RISCVInstrumentManager` 会把 `VLE8_V` 动态改写为对应 LMUL 的 **`PseudoVLE8_V_M1`**！因此必须用 `instregex` 同时覆盖 MC 指令与全系列 `PseudoV*`：
+   ```tablegen
+   def : InstRW<[WriteCoralVMem], (instrs VLE8_V, VLE16_V, VLE32_V, VSE8_V, VSE16_V, VSE32_V)>;
+   def : InstRW<[WriteCoralVMem], (instregex "^PseudoVL(E8|E16|E32)_V_.*$", "^PseudoVS(E8|E16|E32)_V_.*$")>;
+   def : InstRW<[WriteCoralVALU], (instregex "^PseudoV(ADD|SUB|AND|OR|XOR)_(VV|VX|VI)_.*$", "^PseudoVMV_V_(V|X|I)_.*$")>;
+   ```
+
+实测对 12 条指令的完整 GEMM + RVV + FP32 后处理序列（`examples/gemm_epilogue.s`）运行 `llvm-mca -mtriple=riscv32 -mcpu=coral-rv32 -iterations=50`，零报错输出 13 个资源列（`Total Cycles: 1752`, `Block RThroughput: 16.0`，其中 `CoralUnitFPALU=2.00`, `CoralUnitVALU=1.00`, `CoralUnitVMem=3.00`, `CoralUnitTileMMA=16.00`）！
+
 ## 3. 可观测验证（Observe）：混合标量 + `vsetvli` + Zvt 实测报告
 
 运行 `llvm-mca -mtriple=riscv32 -mcpu=coral-rv32 -iterations=100 examples/zvt-mixed.s`，实测输出如下：

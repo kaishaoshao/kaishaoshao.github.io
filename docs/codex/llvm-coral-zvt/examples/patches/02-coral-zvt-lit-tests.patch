@@ -1,0 +1,355 @@
+diff --git a/llvm/test/CodeGen/RISCV/zvt-cpu.ll b/llvm/test/CodeGen/RISCV/zvt-cpu.ll
+new file mode 100644
+index 000000000..359e650b1
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-cpu.ll
+@@ -0,0 +1,52 @@
++; RUN: llc -mtriple=riscv32 -mcpu=coral-rv32 -mattr=+zvtf32f32mm -filetype=asm %s -o - \
++; RUN:   | FileCheck %s
++
++declare i32 @llvm.riscv.zvt.msettn.i32(i32)
++declare i32 @llvm.riscv.zvt.msettm.i32(i32)
++declare i32 @llvm.riscv.zvt.msettk.i32(i32)
++declare void @llvm.riscv.zvt.msetmtype.i32(i32, i32)
++declare void @llvm.riscv.zvt.vtzero.i32(i32 immarg)
++declare void @llvm.riscv.zvt.vtdiscard()
++declare void @llvm.riscv.zvt.vtle8.i32(i32, ptr)
++declare void @llvm.riscv.zvt.vtse8.i32(i32, ptr)
++declare void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 immarg, <vscale x 8 x i8>, <vscale x 8 x i8>)
++declare void @llvm.riscv.zvt.vtmmu.tvv.i32.nxv8i8.nxv8i8(i32 immarg, <vscale x 8 x i8>, <vscale x 8 x i8>)
++declare void @llvm.riscv.zvt.vtfmm.tvv.i32.nxv8f32.nxv8f32(i32 immarg, <vscale x 8 x float>, <vscale x 8 x float>)
++declare <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32)
++declare void @llvm.riscv.zvt.vtmv.t.v.i32.nxv8i8(i32, <vscale x 8 x i8>)
++
++; CHECK-LABEL: test_int8_kernel:
++; CHECK: msetmtype
++; CHECK: msettn
++; CHECK: msettm
++; CHECK: msettk
++; CHECK: vtzero mt0
++; CHECK: vtle8
++; CHECK: vtmms.tvv mt0,
++; CHECK: vtmmu.tvv mt1,
++; CHECK: vtmv.t.v
++; CHECK: vtmv.v.t
++; CHECK: vtse8
++; CHECK: vtdiscard
++define <vscale x 8 x i8> @test_int8_kernel(i32 %mtype, i32 %vtype, i32 %dim, i32 %tidx, ptr %p, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b) {
++  call void @llvm.riscv.zvt.msetmtype.i32(i32 %mtype, i32 %vtype)
++  %n = call i32 @llvm.riscv.zvt.msettn.i32(i32 %dim)
++  %m = call i32 @llvm.riscv.zvt.msettm.i32(i32 %n)
++  %k = call i32 @llvm.riscv.zvt.msettk.i32(i32 %m)
++  call void @llvm.riscv.zvt.vtzero.i32(i32 0)
++  call void @llvm.riscv.zvt.vtle8.i32(i32 %tidx, ptr %p)
++  call void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++  call void @llvm.riscv.zvt.vtmmu.tvv.i32.nxv8i8.nxv8i8(i32 1, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++  call void @llvm.riscv.zvt.vtmv.t.v.i32.nxv8i8(i32 %k, <vscale x 8 x i8> %a)
++  %res = call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 %tidx)
++  call void @llvm.riscv.zvt.vtse8.i32(i32 %tidx, ptr %p)
++  call void @llvm.riscv.zvt.vtdiscard()
++  ret <vscale x 8 x i8> %res
++}
++
++; CHECK-LABEL: test_fp32_matmul:
++; CHECK: vtfmm.tvv mt2,
++define void @test_fp32_matmul(<vscale x 8 x float> %a, <vscale x 8 x float> %b) {
++  call void @llvm.riscv.zvt.vtfmm.tvv.i32.nxv8f32.nxv8f32(i32 2, <vscale x 8 x float> %a, <vscale x 8 x float> %b)
++  ret void
++}
+diff --git a/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir b/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir
+new file mode 100644
+index 000000000..6c8e5f8ed
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir
+@@ -0,0 +1,34 @@
++# RUN: not llc -mtriple=riscv32 -mcpu=coral-rv32 -riscv-verify-zvt-hazards \
++# RUN:   -run-pass=riscv-zvt-hazard %s -o /dev/null 2>&1 | FileCheck %s
++
++---
++name: zvt_clean_region
++tracksRegLiveness: true
++body: |
++  bb.0:
++    liveins: $x10, $x11, $v8, $v9
++    MSETMTYPE $x10, $x11, implicit-def $vtype, implicit-def $vl
++    PseudoVTMMS_TVV $t0, $v8, $v9, implicit $vtype, implicit $vl
++    PseudoVTDISCARD implicit $vtype, implicit $vl
++    dead $x12 = PseudoVSETVLI $x10, 192, implicit-def $vtype, implicit-def $vl
++    PseudoRET
++...
++---
++name: zvt_cross_block_hazard
++tracksRegLiveness: true
++body: |
++  bb.0:
++    successors: %bb.1
++    liveins: $x10, $x11, $v8, $v9
++    MSETMTYPE $x10, $x11, implicit-def $vtype, implicit-def $vl
++    PseudoBR %bb.1
++
++  bb.1:
++    liveins: $x10, $v8, $v9, $vtype, $vl
++    dead $x12 = PseudoVSETVLI $x10, 192, implicit-def $vtype, implicit-def $vl
++    PseudoVTMMS_TVV $t0, $v8, $v9, implicit $vtype, implicit $vl
++    PseudoRET
++...
++
++# CHECK-NOT: in function zvt_clean_region
++# CHECK: error: <unknown>:0:0: in function zvt_cross_block_hazard {{.*}}: Zvt hazard: vsetvli clobbered active Zvt region before matrix op
+diff --git a/llvm/test/CodeGen/RISCV/zvt-sched.mir b/llvm/test/CodeGen/RISCV/zvt-sched.mir
+new file mode 100644
+index 000000000..46f7dc1d4
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-sched.mir
+@@ -0,0 +1,25 @@
++# RUN: llc -mtriple=riscv32 -mcpu=coral-rv32 -run-pass=machine-scheduler %s -o - \
++# RUN:   | FileCheck %s
++# RUN: llc -mtriple=riscv32 -mcpu=generic-rv32 -mtune=coral-rv32 \
++# RUN:   -mattr=+zvtbase,+zvt8e,+zvti8i32mm -run-pass=machine-scheduler %s -o - \
++# RUN:   | FileCheck %s
++---
++name: zvt_sched_test
++tracksRegLiveness: true
++body: |
++  bb.0:
++    liveins: $x10, $x11, $x12, $x13, $v8, $v9
++
++    ; CHECK-LABEL: name: zvt_sched_test
++    ; CHECK: MSETMTYPE
++    ; CHECK: PseudoVTZERO
++    ; CHECK: PseudoVTLE8
++    ; CHECK: PseudoVTMMS_TVV
++    ; CHECK: PseudoVTMV_V_T_E8
++    MSETMTYPE $x10, $x11, implicit-def $vtype, implicit-def $vl
++    PseudoVTZERO $t0, implicit $vtype, implicit $vl
++    PseudoVTLE8 $x12, $x13, implicit $vtype, implicit $vl
++    PseudoVTMMS_TVV $t0, killed renamable $v8, killed renamable $v9, implicit $vtype, implicit $vl
++    renamable $v8 = PseudoVTMV_V_T_E8 $x12, implicit $vtype, implicit $vl
++    PseudoRET implicit $v8
++...
+diff --git a/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir b/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir
+new file mode 100644
+index 000000000..26de75215
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir
+@@ -0,0 +1,22 @@
++# RUN: llc -mtriple=riscv32 -mcpu=coral-rv32 -run-pass=riscv-insert-vsetvli %s -o - \
++# RUN:   | FileCheck %s
++---
++name: zvt_vsetvli_sequence
++tracksRegLiveness: true
++body: |
++  bb.0:
++    liveins: $x10, $x11, $x12, $x13, $v8, $v9
++
++    ; CHECK-LABEL: name: zvt_vsetvli_sequence
++    ; CHECK: MSETMTYPE $x10, $x11
++    ; CHECK-NEXT: PseudoVTZERO $t0
++    ; CHECK-NEXT: PseudoVTLE8 $x12, $x13
++    ; CHECK-NEXT: PseudoVTMMS_TVV $t0, killed renamable $v8, killed renamable $v9
++    ; CHECK-NEXT: renamable $v8 = PseudoVTMV_V_T_E8 $x12
++    MSETMTYPE $x10, $x11, implicit-def dead $vtype, implicit-def dead $vl
++    PseudoVTZERO $t0, implicit $vtype, implicit $vl
++    PseudoVTLE8 $x12, $x13, implicit $vtype, implicit $vl
++    PseudoVTMMS_TVV $t0, killed renamable $v8, killed renamable $v9, implicit $vtype, implicit $vl
++    renamable $v8 = PseudoVTMV_V_T_E8 $x12, implicit $vtype, implicit $vl
++    PseudoRET implicit $v8
++...
+diff --git a/llvm/test/MC/RISCV/rvv/zvt.s b/llvm/test/MC/RISCV/rvv/zvt.s
+new file mode 100644
+index 000000000..88a94bddc
+--- /dev/null
++++ b/llvm/test/MC/RISCV/rvv/zvt.s
+@@ -0,0 +1,26 @@
++# RUN: llvm-mc -triple=riscv32 -mattr=+zvtbase,+zvti8i32mm,+zvtf16f32mm,+zvtf32f32mm -filetype=obj %s -o %t.o
++# RUN: llvm-objdump -d --mattr=+zvtbase,+zvti8i32mm,+zvtf16f32mm,+zvtf32f32mm %t.o | FileCheck %s
++# RUN: not llvm-mc -triple=riscv32 -filetype=obj %s -o %t.negative.o 2>&1 | FileCheck %s --check-prefix=NOEXT
++
++# CHECK: 83ff7057 {{.*}}msetmtype t5, t6
++msetmtype t5, t6
++# CHECK: 840ff057 {{.*}}msettn zero, t6
++msettn zero, t6
++# CHECK: 841ff057 {{.*}}msettm zero, t6
++msettm zero, t6
++# CHECK: 842ff057 {{.*}}msettk zero, t6
++msettk zero, t6
++# CHECK: 43e06057 {{.*}}vtzero mt0
++vtzero mt0
++# CHECK: f2441077 {{.*}}vtfmm.tvv mt0, v4, v8
++vtfmm.tvv mt0, v4, v8
++# CHECK: f24414f7 {{.*}}vtfmm.alt.tvv mt4, v4, v8
++vtfmm.alt.tvv mt4, v4, v8
++# CHECK: f24408f7 {{.*}}vtmms.tvv mt8, v4, v8
++vtmms.tvv mt8, v4, v8
++# CHECK: f2440c77 {{.*}}vtmmu.tvv mt12, v4, v8
++vtmmu.tvv mt12, v4, v8
++# CHECK: 43c06057 {{.*}}vtdiscard
++vtdiscard
++
++# NOEXT: error: instruction requires the following:
+diff --git a/llvm/test/MC/RISCV/zvt-basic.s b/llvm/test/MC/RISCV/zvt-basic.s
+new file mode 100644
+index 000000000..fa69dc045
+--- /dev/null
++++ b/llvm/test/MC/RISCV/zvt-basic.s
+@@ -0,0 +1,75 @@
++# RUN: llvm-mc -triple=riscv32 -mcpu=coral-rv32 -mattr=+zvt16e,+zvt64e -show-encoding %s \
++# RUN:   | FileCheck %s --check-prefix=CHECK-ENC
++# RUN: llvm-mc -triple=riscv32 -mcpu=coral-rv32 -mattr=+zvt16e,+zvt64e -filetype=obj %s -o %t.o
++# RUN: llvm-objdump -d --mcpu=coral-rv32 --mattr=+zvt16e,+zvt64e %t.o \
++# RUN:   | FileCheck %s --check-prefix=CHECK-DIS
++# RUN: not llvm-mc -triple=riscv32 -mcpu=coral-rv32 -mattr=-zvtbase %s 2>&1 \
++# RUN:   | FileCheck %s --check-prefix=CHECK-NOBASE
++# RUN: not llvm-mc -triple=riscv32 -mcpu=coral-rv32 %s 2>&1 \
++# RUN:   | FileCheck %s --check-prefix=CHECK-NO16
++
++msetmtype a0, a1
++# CHECK-ENC: msetmtype a0, a1 # encoding: [0x57,0x70,0xb5,0x82]
++# CHECK-DIS: 82b57057 msetmtype a0, a1
++# CHECK-NOBASE: error: instruction requires the following: 'Zvtbase'
++
++msettn a0, a1
++# CHECK-ENC: msettn a0, a1 # encoding: [0x57,0xf5,0x05,0x84]
++# CHECK-DIS: 8405f557 msettn a0, a1
++
++msettm a0, a1
++# CHECK-ENC: msettm a0, a1 # encoding: [0x57,0xf5,0x15,0x84]
++# CHECK-DIS: 8415f557 msettm a0, a1
++
++msettk a0, a1
++# CHECK-ENC: msettk a0, a1 # encoding: [0x57,0xf5,0x25,0x84]
++# CHECK-DIS: 8425f557 msettk a0, a1
++
++vtmv.v.t v8, a0
++# CHECK-ENC: vtmv.v.t v8, a0 # encoding: [0x57,0x64,0xf5,0x43]
++# CHECK-DIS: 43f56457 vtmv.v.t v8, a0
++
++vtmv.t.v a0, v8
++# CHECK-ENC: vtmv.t.v a0, v8 # encoding: [0x57,0x60,0x85,0x5e]
++# CHECK-DIS: 5e856057 vtmv.t.v a0, v8
++
++vtzero mt2
++# CHECK-ENC: vtzero mt2 # encoding: [0x57,0x62,0xe0,0x43]
++# CHECK-DIS: 43e06257 vtzero mt2
++
++vtdiscard
++# CHECK-ENC: vtdiscard # encoding: [0x57,0x60,0xc0,0x43]
++# CHECK-DIS: 43c06057 vtdiscard
++
++vtle8 a0, 0(a1)
++# CHECK-ENC: vtle8 a0, (a1) # encoding: [0x07,0xf0,0xa5,0x12]
++# CHECK-DIS: 12a5f007 vtle8 a0, (a1)
++
++vtse8 a0, 0(a1)
++# CHECK-ENC: vtse8 a0, (a1) # encoding: [0x27,0xf0,0xa5,0x12]
++# CHECK-DIS: 12a5f027 vtse8 a0, (a1)
++
++vtle16 a0, 0(a1)
++# CHECK-ENC: vtle16 a0, (a1) # encoding: [0x07,0xf0,0xa5,0x32]
++# CHECK-DIS: 32a5f007 vtle16 a0, (a1)
++# CHECK-NO16: error: instruction requires the following: 'Zvt16e'
++
++vtse16 a0, 0(a1)
++# CHECK-ENC: vtse16 a0, (a1) # encoding: [0x27,0xf0,0xa5,0x32]
++# CHECK-DIS: 32a5f027 vtse16 a0, (a1)
++
++vtle32 a0, 0(a1)
++# CHECK-ENC: vtle32 a0, (a1) # encoding: [0x07,0xf0,0xa5,0x52]
++# CHECK-DIS: 52a5f007 vtle32 a0, (a1)
++
++vtse32 a0, 0(a1)
++# CHECK-ENC: vtse32 a0, (a1) # encoding: [0x27,0xf0,0xa5,0x52]
++# CHECK-DIS: 52a5f027 vtse32 a0, (a1)
++
++vtle64 a0, 0(a1)
++# CHECK-ENC: vtle64 a0, (a1) # encoding: [0x07,0xf0,0xa5,0x72]
++# CHECK-DIS: 72a5f007 vtle64 a0, (a1)
++
++vtse64 a0, 0(a1)
++# CHECK-ENC: vtse64 a0, (a1) # encoding: [0x27,0xf0,0xa5,0x72]
++# CHECK-DIS: 72a5f027 vtse64 a0, (a1)
+diff --git a/llvm/test/MC/RISCV/zvt-matmul.s b/llvm/test/MC/RISCV/zvt-matmul.s
+new file mode 100644
+index 000000000..3810a7b21
+--- /dev/null
++++ b/llvm/test/MC/RISCV/zvt-matmul.s
+@@ -0,0 +1,20 @@
++# RUN: llvm-mc -triple=riscv32 -mcpu=coral-rv32 -mattr=+zvtf16f32mm,+zvtf32f32mm -show-encoding %s \
++# RUN:   | FileCheck %s --check-prefix=CHECK-ENC
++# RUN: not llvm-mc -triple=riscv32 -mcpu=coral-rv32 -mattr=-zvti8i32mm %s 2>&1 \
++# RUN:   | FileCheck %s --check-prefix=CHECK-NOI8
++# RUN: not llvm-mc -triple=riscv32 -mcpu=coral-rv32 %s 2>&1 \
++# RUN:   | FileCheck %s --check-prefix=CHECK-NOFP
++
++vtmms.tvv mt0, v8, v10
++# CHECK-ENC: vtmms.tvv mt0, v8, v10 # encoding: [0xf7,0x00,0x85,0xf2]
++# CHECK-NOI8: error: instruction requires the following: 'Zvti8i32mm'
++
++vtmmu.tvv mt1, v8, v10
++# CHECK-ENC: vtmmu.tvv mt1, v8, v10 # encoding: [0x77,0x01,0x85,0xf2]
++
++vtfmm.tvv mt0, v8, v10
++# CHECK-ENC: vtfmm.tvv mt0, v8, v10 # encoding: [0x77,0x10,0x85,0xf2]
++# CHECK-NOFP: error: instruction requires the following: either 'Zvtf16f32mm' or 'Zvtf32f32mm'
++
++vtfmm.alt.tvv mt1, v8, v10
++# CHECK-ENC: vtfmm.alt.tvv mt1, v8, v10 # encoding: [0xf7,0x11,0x85,0xf2]
+diff --git a/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll b/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll
+new file mode 100644
+index 000000000..85b912990
+--- /dev/null
++++ b/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll
+@@ -0,0 +1,19 @@
++; RUN: opt -passes=gvn -S %s | FileCheck %s
++
++declare void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 immarg, <vscale x 8 x i8>, <vscale x 8 x i8>)
++declare <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32)
++
++; Verify GVN does NOT eliminate the second vtmv.v.t across vtmms.tvv.
++; CHECK-LABEL: define <vscale x 8 x i8> @gvn_preserves_vtmv
++; CHECK: %before = call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 %tidx)
++; CHECK-NEXT: call void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++; CHECK-NEXT: %after = call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 %tidx)
++; CHECK-NEXT: %diff = sub <vscale x 8 x i8> %after, %before
++; CHECK-NEXT: ret <vscale x 8 x i8> %diff
++define <vscale x 8 x i8> @gvn_preserves_vtmv(i32 %tidx, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b) {
++  %before = call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 %tidx)
++  call void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++  %after = call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 %tidx)
++  %diff = sub <vscale x 8 x i8> %after, %before
++  ret <vscale x 8 x i8> %diff
++}
+diff --git a/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s b/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s
+new file mode 100644
+index 000000000..1781bf162
+--- /dev/null
++++ b/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s
+@@ -0,0 +1,28 @@
++# RUN: llvm-mca -mtriple=riscv32 -mcpu=coral-rv32 -iterations=50 < %s \
++# RUN:   | FileCheck %s
++
++vsetvli t0, a0, e8, m1, ta, ma
++vle8.v v8, (a1)
++vle8.v v10, (a2)
++msetmtype a3, a4
++vtzero mt0
++vtle8 a0, 0(a1)
++vtmms.tvv mt0, v8, v10
++vtmv.v.t v12, a0
++vadd.vv v12, v12, v8
++vse8.v v12, (a5)
++fadd.s fa0, fa1, fa2
++fmul.s fa0, fa0, fa3
++
++# CHECK: Iterations:        50
++# CHECK: Instructions:      600
++# CHECK: Block RThroughput: 16.0
++# CHECK: CoralUnitALU
++# CHECK: CoralUnitCfg
++# CHECK: CoralUnitFPALU
++# CHECK: CoralUnitTileMMA
++# CHECK: CoralUnitTileMem
++# CHECK: CoralUnitTileMove
++# CHECK: CoralUnitVALU
++# CHECK: CoralUnitVMem
++# CHECK: Resource pressure per iteration:

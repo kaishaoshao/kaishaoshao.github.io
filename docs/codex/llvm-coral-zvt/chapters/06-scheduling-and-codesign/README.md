@@ -4,9 +4,9 @@
 
 ## 本章目录
 
-- [L06.1 `MachineScheduler` 原理：`ScheduleDAGMI`、`SUnit` 与 `MicroOpBufferSize`](01-machine-scheduler-and-sched-model.md)
-- [L06.2 编写 LLVM 24 `RISCVSchedCoralZvt.td`：`ReleaseAtCycles`、标量基线与 `InstRW`](02-coral-zvt-sched-model-llvm24.md)
-- [L06.3 双缓冲 GEMM 甘特图实战：顺序单发射 vs 乱序队列 vs 共享/独立端口协同实验](03-double-buffer-mca-and-hw-codesign.md)
+- [L06.1 `MachineScheduler` 原理：`ScheduleDAGMI`、`SUnit` 与 `MicroOpBufferSize`](01-machine-scheduler-and-sched-model.md) `[已验证]`
+- [L06.2 编写 LLVM 24 `RISCVSchedCoralZvt.td`：`ReleaseAtCycles`、标量基线与 `InstRW`](02-coral-zvt-sched-model-llvm24.md) `[已验证]`
+- [L06.3 双缓冲 GEMM 甘特图实战：顺序单发射 vs 乱序队列 vs 共享/独立端口协同实验](03-double-buffer-mca-and-hw-codesign.md) `[已验证]`
 
 ## 进入本章时
 
@@ -17,3 +17,9 @@
 
 - 落地完整可编译的 `RISCVSchedCoralZvt.td`，使纯 Zvt 与混合 `addi + vsetvli + Zvt` 序列在 `llvm-mca` 中全部零报错输出资源压力；
 - 能读懂 `llvm-mca -timeline` 甘特图里的 `D/e/E` 标记，并解释为什么在 `MicroOpBufferSize = 0` 下独立硬件端口仍可能串行等待。
+
+## 上一章 / 下一章
+
+- 上一章：[第 5 章 VSETVLI 数据流格与手写 Zvt Hazard Pass](../05-vsetvli-and-hazard-pass/README.md)
+- 下一章：[第 7 章 回归门禁、TableGen 调试大全、校准与衔接 Triton](../07-verification-and-upstream/README.md)
+- 全书目录：[tutorial.md](../../tutorial.md)

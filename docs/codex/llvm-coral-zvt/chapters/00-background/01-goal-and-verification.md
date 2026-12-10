@@ -59,7 +59,7 @@ note: instruction: 	msetmtype	a0, a1
 在开始任何修改前，先用下面一组命令确认你的 LLVM 24 构建环境齐全：
 
 ```bash
-export LLVM_BUILD=/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build
+export LLVM_BUILD="${LLVM_BUILD:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/build}"  # 实测机为 /home/compiler-1/work/coral/...，按需覆盖
 export BIN="$LLVM_BUILD/bin"
 
 # 1. 工具版本与断言状态（建议开启 Assertions，否则很多非法 MIR/DAG 不会立刻暴露）

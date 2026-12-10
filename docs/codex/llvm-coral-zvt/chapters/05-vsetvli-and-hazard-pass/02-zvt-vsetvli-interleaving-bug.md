@@ -5,13 +5,15 @@
 在真实 AI 算子（如 **GEMM + BiasAdd / ReLU / Quantize**）中，普通 RVV 向量算术（`vadd.vv`）和 Zvt 矩阵乘（`vtmms.tvv`）必然共存于同一个函数里。看 `examples/mixed_vadd_zvt.ll`：
 
 ```llvm
-define <vscale x 8 x i8> @mixed_vadd_zvt(
+; 场景 A（无数据依赖型）：普通 vadd.vv 在未建模 RVV 调度时可能被重排进 msetmtype..vtmms 区间
+; 场景 B（examples/mixed_vadd_zvt.ll，强数据依赖型，无法靠重排消除）：
+define void @mixed_vadd_zvt(
     i32 %mtype, i32 %vtype, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b) {
-  %c = add <vscale x 8 x i8> %a, %b
   call void @llvm.riscv.zvt.msetmtype.i32(i32 %mtype, i32 %vtype)
+  %t = call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 0)
+  %c = add <vscale x 8 x i8> %t, %a
   call void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %c, <vscale x 8 x i8> %b)
-  %d = add <vscale x 8 x i8> %c, %a
-  ret <vscale x 8 x i8> %d
+  ret void
 }
 ```
 

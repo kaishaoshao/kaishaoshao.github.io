@@ -63,7 +63,7 @@ ReplaceNode(Node, NewNode);
 1. **给 `RISCVInsertVSETVLI` 携带元信息**：MC 指令 `VTMV_V_T` 本身不知道当前的 SEW 是 8 还是 32，而 `PseudoVTMV_V_T_E8` / `PseudoVTMV_V_T_E32` 把 SEW 编码在了 opcode 和 `TSFlags` 里；同理 `PseudoVTFMM_F16_TVV`（`VRM2`）与 `PseudoVTFMM_F32_TVV`（`VRM4`）在 RA 阶段需要不同宽度的寄存器类，但在 MC 汇编阶段共享同一条指令 `VTFMM_TVV`；
 2. **最终自动降级（Zero-Cost Lowering）**：借助 `RISCVInstrInfoVPseudos.td` 里的 `PseudoToVInst` 表（以及补丁加上的 `["_F32", ""]` / `["_F16", ""]` 两行），`llvm-tblgen -gen-pseudo-lowering` 会自动生成 `RISCVGenMCPseudoLowering.inc`。到了 `AsmPrinter` 发射阶段，所有 `PseudoVT*` 在零运行时开销下直接降级为对应的 MC 指令。
 
-## 4. 可观测验证（Observe）：用 `-debug-only=isel` 追踪真实选择日志
+## 3. 可观测验证（Observe）：用 `-debug-only=isel` 追踪真实选择日志
 
 对贯穿微核 `examples/gemm_int8_16x16.ll` 跑 ISel 调试日志：
 
@@ -77,7 +77,7 @@ llc -mtriple=riscv32 -mcpu=coral-rv32 -debug-only=isel \
 - `int_riscv_zvt_msettm`、`int_riscv_zvt_vtle8` 走 TableGen MatcherTable 自动匹配成 `MSETTM`、`PseudoVTLE8`；
 - `int_riscv_zvt_vtzero`、`int_riscv_zvt_vtmms_tvv` 直接命中 C++ `Select()`，构造出带 `$t0`/`$t1` 物理寄存器与输出 Chain 的 `PseudoVTZERO`/`PseudoVTMMS_TVV`。
 
-## 5. 刻意破坏实验（Break-It Lab）：验证浮点 `FRM` 隐式依赖
+## 4. 刻意破坏实验（Break-It Lab）：验证浮点 `FRM` 隐式依赖
 
 查看 `llvm/test/CodeGen/RISCV/zvt-cpu.ll` 中的 `@test_fp32_matmul`：
 
@@ -89,7 +89,7 @@ llc -mtriple=riscv32 -mcpu=coral-rv32 -mattr=+zvtf32f32mm \
 
 注意观察 `PseudoVTFMM_F32_TVV` 的操作数里多了一个常量 `7`（即 `RISCVFPRndMode::DYN = 0b111`）以及 `implicit $frm`。如果 `HasFRM` 漏设为 `true`，`CurDAG->getMachineNode` 构造出的操作数个数就会比 `VPseudoZvt_MatMul_FRM` 声明的少 1 个，`-verify-machineinstrs` 会立刻报 `Too few operands`！
 
-## 6. 进阶思考（Deep Dive）
+## 5. 进阶思考（Deep Dive）
 
 - 如果将来需要给 `vtmms.tvv` 支持 **GlobalISel**（RISC-V 在 LLVM 24 中正在推进的下一代指令选择器），当前写在 `RISCVISelDAGToDAG.cpp` 里的 55 行 C++ 选择逻辑还能复用吗？需要在 `GISel/RISCVInstructionSelector.cpp` 中如何对应实现？
 

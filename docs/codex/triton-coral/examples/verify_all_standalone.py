@@ -84,6 +84,8 @@ def main() -> None:
                 ("ch08-leaves", [py, "-B", str(EXAMPLES / "ch08/check_workload_leaves.py"),
                                  "--sdk", str(sdk), "--out", str(out / "ch08_leaves")], EXAMPLES / "ch08"),
                 ("ch08-8opts-lit", [py, "-B", str(EXAMPLES / "ch08/check_optimizations.py")], EXAMPLES / "ch08"),
+                ("ch12-rvv-opt", [py, "-B", str(EXAMPLES / "ch12/check_ch12_rvv.py"),
+                                   "--sdk", str(sdk)], EXAMPLES / "ch12"),
                 ("ch10-dialects", [py, "-B", str(EXAMPLES / "ch10/check_dialects.py"),
                                    "--sdk", str(sdk), "--out", str(out / "ch10")], EXAMPLES / "ch10"),
             ])

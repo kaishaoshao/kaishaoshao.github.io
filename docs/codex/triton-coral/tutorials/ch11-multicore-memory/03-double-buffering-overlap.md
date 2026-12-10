@@ -138,3 +138,9 @@ python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py
 1. `S9.overlap.jit` 的 257 元素输出结果与 `S7.tiers.mask15.jit`（单缓冲）及独立参考逐项一致；
 2. 轨迹通过单通道 DMA 不超订、同核互斥与跨核 `dma`/`launch` 时间区间重叠校验；
 3. 报告分别记录设备全局周期跨度、单/双缓冲分项耗时与宿主仿真耗时。
+
+---
+
+## 下一步：工业级 NPU 编译器实战模式与 RVV / Zvt 深度优化
+
+主线第 1–11 章已完整打通从前端 TTIR 到多核分层双缓冲的全栈闭环。继续推进生产级算子调优与工业后端模式（FlagTree / SpacemiT + Triton-Ascend 完整源码实现），请进入 **[第 12 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch12-industrial-opt-patterns/README.md)**。

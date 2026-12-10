@@ -351,4 +351,6 @@ PASS Opt8 QDQ Fusion + FileCheck lit: input DTCM 4096B->1024B (-75.0%), FileChec
 
 > **挂接建议**：等你的主线后端跑通第 5 章（[5.6 节](../ch05-structured-tts/06-converge-structured.md)）与第 7 章（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md)）后，即可按需把 `examples/ch08/passes/` 中的 8 个 C++ Pass（含 `CoralOptPasses.h`） 直接并入 `third_party/coral/lib/TritonCoralToLLVM/`，后续进入片外分层存储与物理多核阶段时，可结合 [11.2 节](../ch11-multicore-memory/02-profiling-baseline.md) 的设备 `mcycle`/`minstret` 计数器做硬件周期级对照。
 
-下一节作为第一阶段（单核编译器）的实战拓展收官，横向对标工业开源后端 FlagTree / SpacemiT 提炼 RVV、Zvt 与生产管线深度优化模式：[8.7 节：从 FlagTree（SpacemiT）与 Triton-Ascend 借鉴 NPU 编译器实战模式与 RVV/Zvt 深度优化](07-flagtree-spacemit-patterns.md)。
+> **工业进阶拓展提示**：如果你希望在进入第 9–11 章多核分层之前，进一步吃透来自 FlagTree（SpacemiT）与 Triton-Ascend 的生产管线避坑、RVV 向量累加/LMUL（动态指令数 −80.8%）、Zvt `mmt4d`、`AutoBlockify` 持久化核、自动 Ping-Pong 双缓冲与静态 Roofline 代价模型，可直接跳读独立成章的 **[第 12 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch12-industrial-opt-patterns/README.md)**（全量无删减代码）。
+
+下一章开始第二阶段（片外分层存储与物理多核）：[第 9 章：单核多级存储与显式 DMA（coral_mem）](../ch09-single-core-memory/README.md)。

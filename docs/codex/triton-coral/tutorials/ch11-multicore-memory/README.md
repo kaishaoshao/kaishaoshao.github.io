@@ -16,4 +16,5 @@
 
 - 上一章：[第 10 章：共享 SRAM 上的多核调度（coral_rt）](../ch10-multicore-rt/README.md)
 - 下一章：全书完结（回看 [全书总目录](../../README.md)）
+- 下一章（工业进阶拓展）：[第 12 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch12-industrial-opt-patterns/README.md)
 - 返回：[全书总目录](../../README.md)

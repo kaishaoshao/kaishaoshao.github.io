@@ -1,12 +1,12 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-12-09（Asia/Shanghai）。
+更新日期：2026-12-10（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
-全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **11 章、47 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
+全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **12 章、50 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
 
-> **完成度快照（2026-12-08）**：47 节实施课中，10 节已有非待定状态（1.1、1.2、2.1–2.4 为 `[已验证]`，1.3、8.6 与 8.7 为 `[本地已验证]`，2.5 为 `[当前实施]`），其余 **37 节**标 `[待工程落地]`。
+> **完成度快照（2026-12-10）**：50 节实施课中，13 节已有非待定状态（1.1、1.2、2.1–2.4 为 `[已验证]`，1.3、8.6 与 12.1–12.4 为 `[本地已验证]`，2.5 为 `[当前实施]`），其余 **37 节**标 `[待工程落地]`。
 > - **状态口径（重要）**：`[已验证]` / `[本地已验证]` 仅代表 **宿主机编译、IR/汇编生成或打包测试已跑通，不代表真实 Coral RTL/硬件执行验收**；端到端单核执行验证从 2.6 起，正式阶段门禁（G2–G10）需接入真实设备适配器；`[待工程落地]` 给出实施代码与设计约束，尚未在主线设备门禁签核。
 >
 > `examples/` 的主机自检与 ch04–ch09 参考套件现在就能跑，不依赖 Coral 硬件（实测 44 个 unittest、ch04 11 项、ch05 7 项、ch06 22 项、ch07 方言编译、ch08 19 项、ch09 68 项全部通过）。第 3 章起的阶段门禁（G2–G10）需要真实执行适配器与 Coral 设备/RTL；教程提供 [adapter_stub.py](examples/adapter_stub.py) 验证调用链，但它不会让门禁通过。环境从零搭建见 [环境搭建与验收清单](setup.md)。
@@ -107,7 +107,6 @@
 - [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md) `[待工程落地]`
 - [8.5 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md) `[待工程落地]`
 - [8.6 节：单核编译器进阶优化总览与 IR 级入口内联](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) `[本地已验证]`
-- [8.7 节：从 FlagTree（SpacemiT）与 Triton-Ascend 借鉴 NPU 编译器实战模式与 RVV/Zvt 深度优化](tutorials/ch08-single-core-coverage/07-flagtree-spacemit-patterns.md) `[本地已验证]`
 
 ---
 
@@ -129,6 +128,16 @@
 - [11.1 节：验证多核分层执行与恢复](tutorials/ch11-multicore-memory/01-multicore-recovery.md) `[待工程落地]`
 - [11.2 节：建立可解释的单缓冲性能基线](tutorials/ch11-multicore-memory/02-profiling-baseline.md) `[待工程落地]`
 - [11.3 节：证明跨核搬运和计算有实际重叠](tutorials/ch11-multicore-memory/03-double-buffering-overlap.md) `[待工程落地]`
+
+---
+
+> **进阶拓展篇（可在学完 8.6 后跳读，或作为全书收官深度学习，全部代码无删减且已通过锁定 LLVM 24 编译/实测）**
+
+### [第 12 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](tutorials/ch12-industrial-opt-patterns/README.md)（对标 FlagTree & Triton-Ascend）
+- [12.1 节：生产级 Triton→Linalg 中端避坑与规整 Pass](tutorials/ch12-industrial-opt-patterns/01-production-pipeline-and-loop-opt.md) `[本地已验证]`
+- [12.2 节：RVV 向量与 Zvt 矩阵深度代码生成优化](tutorials/ch12-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) `[本地已验证]`
+- [12.3 节：片上 DTCM 压峰、`AutoBlockify` 持久化核与自动 Ping-Pong 双缓冲](tutorials/ch12-industrial-opt-patterns/03-npu-dtcm-blockify-multibuffer.md) `[本地已验证]`
+- [12.4 节：静态 Roofline 代价模型、自动调优剪枝与手写微核逃生舱](tutorials/ch12-industrial-opt-patterns/04-roofline-costmodel-and-escape-hatch.md) `[本地已验证]`
 
 ---
 

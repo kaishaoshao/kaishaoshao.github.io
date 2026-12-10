@@ -10,7 +10,11 @@
 
 namespace mlir::coral {
 
-// 全部 8 个 CoralNPU 单核 MLIR 编译优化 Pass 构造接口：
+// 全部 12 个 CoralNPU MLIR 编译优化 Pass 构造接口：
+//   - Ch05–Ch08 主线单核优化（8 个）：QDQ / Fusion / DTCM Tiling / Zvt Packing /
+//     Loop Interchange / Static Memory Planner / Software Pipelining / KernelEntry
+//   - Ch12 工业 NPU 实战模式扩展（4 个）：FlagTree Canonicalize / SinkI1Producers /
+//     AutoBlockify / AllocMultiCache
 std::unique_ptr<Pass> createCoralQdqFusionPass();
 std::unique_ptr<Pass> createCoralLoopPtrCarryPass();
 std::unique_ptr<Pass> createCoralSinkI1ProducersPass();
@@ -29,9 +33,13 @@ std::unique_ptr<Pass> createCoralSoftwarePipeliningPass();
 std::unique_ptr<Pass> createCoralKernelEntryPass(std::string targetKernelName = "",
                                                  bool withContext = true);
 
-// 注册全部优化 Pass 到 triton-opt / mlir-opt CLI（--coral-* 命令行开关）。
+// 注册全部 12 个优化 Pass 到 triton-opt / mlir-opt CLI（--coral-* 命令行开关）。
 inline void registerCoralOptPasses() {
   registerPass([]() -> std::unique_ptr<Pass> { return createCoralQdqFusionPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralLoopPtrCarryPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralSinkI1ProducersPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralAutoBlockifyPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralAllocMultiCachePass(); });
   registerPass([]() -> std::unique_ptr<Pass> { return createCoralElementwiseFusionPass(); });
   registerPass([]() -> std::unique_ptr<Pass> { return createCoralDTCMTilingPass(); });
   registerPass([]() -> std::unique_ptr<Pass> { return createCoralZvtPackingPass(); });

@@ -1,12 +1,11 @@
-"""Unified single-core Coral RTL runner & Core0RtlTransport (reuses 2.5 bare-metal ELF).
+"""Coral 单核 RTL 统一传输层与 AOT/JIT 执行器（直接复用 2.5 裸机 ELF）。
 
-Used across Chapters 2.6, 3.2, 4.1-4.4, 5.6, and 8.3:
-- `run_abi_v2_elf(...)`: zero-boilerplate helper for Ch02.6 / Ch03.2 AOT RTL tests
-  (does NOT require `abi.py` yet).
-- `Core0RtlTransport`: drop-in transport for Ch04+ `CoralDriver` (supports ABI v2 68B
-  and ABI v3 128B frames, plus `last_cycles()` for `@triton.autotune`).
-- Pass `save_elf="/tmp/run.elf"` to dump a self-contained ELF that you can execute
-  directly with `coral-sim /tmp/run.elf` or `coral-rtl-sim /tmp/run.elf --trace`.
+全书第 2.6、3.2、4.1–4.4、5.6、8.3 节共用这一份模块，零重复启动脚本：
+1. `run_abi_v2_elf(...)`：供第 2.6 / 3.2 节 AOT 回归直接调用（不依赖第 4 章的 `abi.py`）；
+2. `Core0RtlTransport`：供第 4 章起的 `CoralDriver` 标准 `kernel[grid](...)` JIT 复用，
+   同时兼容 68B ABI v2 与 128B ABI v3，并通过 `last_cycles()` 返回真实 RTL `core_cycles`；
+3. 支持 `save_elf="/tmp/run.elf"`：随时把带输入数据的自包含 ELF 落盘，方便直接在终端运行
+   `coral-sim /tmp/run.elf` 或 `coral-rtl-sim /tmp/run.elf --trace` 单独复现与抓波形。
 """
 from __future__ import annotations
 
@@ -18,14 +17,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+# -----------------------------------------------------------------------------
+# Coral core0 DTCM（32 KiB: [0x00010000, 0x00018000)）内存分区约定，与 2.5 link.ld 严格对齐：
+#   [0x10000, 0x10080) : ABI 参数帧（128B，兼容 68B ABI v2 与 128B ABI v3）
+#   [0x10080, 0x10084) : 完成标志字 done（kernel_entry 写 1，与 ABI 帧零重叠）
+#   [0x10100, 0x12000) : 2.5 link.ld 放置的内核 .rodata / .data / .bss（约 7.75 KiB）
+#   [0x12000, 0x17000) : 测试/JIT 读写缓冲窗口（20 KiB，供输入/输出数组使用）
+#   [0x17000, 0x18000) : 顶部 4 KiB 裸机栈（start.S 初始化 sp = 0x18000，向下增长）
+# -----------------------------------------------------------------------------
 ABI_FRAME = 0x00010000
-DONE = 0x00010080       # Sits after both ABI v2 (68B) and ABI v3 (128B) inside [0x10000, 0x10100)
+DONE = 0x00010080
 DTCM_IO_BASE = 0x00012000
-DTCM_IO_SIZE = 0x5000   # 20 KiB [0x12000, 0x17000), strictly below the 4 KiB stack [0x17000, 0x18000)
+DTCM_IO_SIZE = 0x5000
 
 
 @dataclass(frozen=True)
 class RtlRunResult:
+    """封装单次 Coral RTL 执行的硬件状态、周期计数与 DTCM 回读镜像。"""
+
     status: str
     halted: bool
     fault: bool
@@ -42,6 +51,7 @@ class RtlRunResult:
 
 
 def _default_rtl_sim() -> Path:
+    """定位 Coral 单核 Verilator RTL 可执行文件（优先读 CORAL_RTL_SIM）。"""
     env_sim = os.environ.get("CORAL_RTL_SIM")
     if env_sim:
         sim = Path(env_sim).resolve()
@@ -57,7 +67,16 @@ def _default_rtl_sim() -> Path:
 
 
 def _patch_elf_with_segments(base_elf: bytes, segments: list[tuple[int, bytes]]) -> bytes:
-    """Append PT_LOAD RW segments onto 2.5's bare-metal ELF without touching start.S or link.ld."""
+    """在不动 2.5 代码段与 link.ld 的前提下，往 ELF32-LE 末尾追加只读/读写 PT_LOAD 段。
+
+    原理：
+    1. 读取原始 ELF32 头（52B）与原有 Program Header 表（每项 32B）；
+    2. 将每个 `(vaddr, payload)` 4 字节对齐后追加到文件末尾，并构造新的 `PT_LOAD`
+       表项（`p_type=1`, `p_flags=PF_R|PF_W=6`, `p_align=4`）；
+    3. 把“原 Program Header + 新增 Program Header”整体写到新的文件末尾，最后回填
+       ELF 头偏移 28 的 `e_phoff` 与偏移 44 的 `e_phnum`。
+    这样 `coral-rvv-sim` 装载 ELF 时会自动把代码写进 ITCM、把 ABI 帧和输入数据写进 DTCM。
+    """
     (e_ident, _e_type, _e_machine, _e_version, _e_entry, e_phoff, _e_shoff,
      _e_flags, _e_ehsize, e_phentsize, e_phnum, *_rest) = struct.unpack_from(
         "<16sHHIIIIIHHHHHH", base_elf, 0
@@ -91,6 +110,7 @@ def _patch_elf_with_segments(base_elf: bytes, segments: list[tuple[int, bytes]])
 
 
 def _parse_dump(dump_path: Path) -> list[tuple[int, bytes]]:
+    """解析 `coral-rvv-sim --dump_memory` 输出的二进制块：重复的 `<QI (base, size) + raw_bytes`。"""
     raw = dump_path.read_bytes()
     blocks: list[tuple[int, bytes]] = []
     pos = 0
@@ -103,6 +123,7 @@ def _parse_dump(dump_path: Path) -> list[tuple[int, bytes]]:
 
 
 def _read_from_blocks(blocks: list[tuple[int, bytes]], addr: int, size: int) -> bytes:
+    """按物理地址从导出的 DTCM 内存块中连续切片读回字节（支持跨 8 KiB bank 边界）。"""
     out = bytearray()
     while len(out) < size:
         cur = addr + len(out)
@@ -123,7 +144,9 @@ def _run_patched_elf(
     cycles: int,
     save_elf: str | Path | None = None,
 ) -> tuple[dict, list[tuple[int, bytes]]]:
+    """执行拼接后的自包含 ELF，校验 RTL 正常停机（mpause）并返回周期记录与内存镜像。"""
     if save_elf is not None:
+        # 可选落盘自包含 ELF，方便直接用 `coral-sim` / `coral-rtl-sim --trace` 手动调试。
         dest = Path(save_elf)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(patched_elf)
@@ -163,12 +186,13 @@ def run_abi_v2_elf(
     sim: Path | None = None,
     save_elf: str | Path | None = None,
 ) -> RtlRunResult:
-    """Attach ABI v2 frame + DTCM I/O payload to a 2.5 ELF and execute on Coral RTL."""
+    """第 2.6 / 3.2 节 AOT 便捷入口：为 2.5 裸机 ELF 注入 ABI v2 帧与 DTCM 数据并执行。"""
     if len(bindings) > 3 or len(scalars) > 4:
         raise ValueError("ABI v2 supports at most 3 bindings and 4 scalars")
     if io_base + len(io_payload) > DTCM_IO_BASE + DTCM_IO_SIZE:
         raise ValueError("DTCM I/O payload overlaps reserved 4 KiB stack [0x17000, 0x18000)")
 
+    # 按 2.5 task_abi.h 顺序打包 68 字节 NcKernelArgs，并在 0x10080 清零 done 完成字。
     b = [v & 0xFFFFFFFF for v in bindings] + [0] * (3 - len(bindings))
     s = [v & 0xFFFFFFFF for v in scalars] + [0] * (4 - len(scalars))
     frame_seg = bytearray(0x100)
@@ -201,7 +225,7 @@ def run_abi_v2_elf(
 
 
 class Core0RtlTransport:
-    """Runs 2.5/4.x bare-metal Coral ELF directly on coral-rvv-sim (single-core Verilator RTL)."""
+    """第 4 章起的正式单核 RTL 传输层，直接对接 CoralDriver 与 @triton.autotune。"""
 
     def __init__(
         self,
@@ -212,6 +236,7 @@ class Core0RtlTransport:
         self.sim = Path(sim_path).resolve() if sim_path else _default_rtl_sim()
         self.cycles = cycles
         self.save_elf = save_elf
+        # 向 Core0Session 声明可分配的 20 KiB DTCM 窗口与 done 地址。
         self.free_windows = [(DTCM_IO_BASE, DTCM_IO_BASE + DTCM_IO_SIZE)]
         self.done_addr = DONE
         self.memory = bytearray(DTCM_IO_SIZE)
@@ -223,6 +248,7 @@ class Core0RtlTransport:
         return self.sim.is_file()
 
     def last_cycles(self) -> int:
+        """返回最近一次 launch 的真实硬件 core_cycles，供 CoralDriver.get_benchmarker() 使用。"""
         return self._last_cycles
 
     @staticmethod
@@ -245,6 +271,7 @@ class Core0RtlTransport:
         raise ValueError("Core0RtlTransport expects load_elf(elf) with the bare-metal Coral ELF")
 
     def run_core0(self, entry: int, frame: bytes) -> None:
+        # 延迟导入 abi.py，保证第 2.6 / 3.2 节尚未编写 abi.py 时也能直接导入本模块。
         try:
             from .abi import unpack_frame
         except ImportError:
@@ -270,6 +297,7 @@ class Core0RtlTransport:
         )
         if _read_from_blocks(blocks, DONE, 4) != b"\x01\x00\x00\x00":
             raise RuntimeError("Coral RTL kernel did not set done=1")
+        # 把 RTL 执行后的整个 20 KiB DTCM 缓冲同步回宿主镜像，保证跨 program 状态连续。
         self.memory[:] = _read_from_blocks(blocks, DTCM_IO_BASE, DTCM_IO_SIZE)
         self._last_cycles = int(rec["core_cycles"])
         self.launches.append(args)

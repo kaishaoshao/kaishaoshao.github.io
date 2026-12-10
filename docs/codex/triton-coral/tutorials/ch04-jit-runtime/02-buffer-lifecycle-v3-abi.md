@@ -268,7 +268,7 @@ static unsigned checked_frame_bytes(const uint32_t *words, unsigned word_count,
 
 ## 4. 核对位模式与顺序
 
-完整宿主和设备源码见 [runtime_abi.py](../../examples/ch04/runtime_abi.py)、[entry_codegen.py](../../examples/ch04/entry_codegen.py) 和 [task_abi.h](../../examples/ch04/device/task_abi.h)。[4.4 的端到端参考测试](04-jit-acceptance.md#2-先跑可执行的参考测试) 会同时执行 AOT/JIT，核对 6 个运行时标量的帧以及两种顺序对应的输出。
+完整宿主和设备源码见 [runtime_abi.py](../../examples/ch04/runtime_abi.py)、[entry_codegen.py](../../examples/ch04/entry_codegen.py) 和 [task_abi.h](../../examples/ch04/device/task_abi.h)。[4.4 的端到端参考测试](04-jit-acceptance.md#2-本节验收覆盖矩阵) 会同时执行 AOT/JIT，核对 6 个运行时标量的帧以及两种顺序对应的输出。
 
 ```bash
 "$CORAL_PYTHON" -m unittest discover -s "$CORAL_TUTORIAL" -p test_suite.py -k v3 -v

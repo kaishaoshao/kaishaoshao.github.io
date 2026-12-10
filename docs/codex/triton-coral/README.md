@@ -68,7 +68,7 @@
 - [2.3 节：标量算术：constexpr 常量与 i32 整数加法](tutorials/ch02-scalar-single-core/03-scalar-arithmetic.md) `[已验证]`
 - [2.4 节：多类型标量访存、掩码与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[已验证]`
 - [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[当前实施]`
-- [2.6 节：单核标量执行验证闭环（RTL 仿真器 / QEMU）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[待工程落地]`
+- [2.6 节：验收 2.5 的 ABI v2 ELF（Coral RTL 仿真）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[待工程落地]`
 
 ### [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](tutorials/ch03-block-mask/README.md)（阶段 S2）
 - [3.0 节：在 core0 接通运行时参数与逻辑坐标](tutorials/ch03-block-mask/00-abi-v2-program-context.md) `[待工程落地]`
@@ -173,9 +173,9 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 章 | 实现源码 | 最短入口和可以确认的结果 |
 | --- | --- | --- |
 | 1 | [后端发现与 C++ 插件](tutorials/ch01-skeleton/01-toolchain-discovery.md)、[ABI 结构](tutorials/ch01-skeleton/02-abi-contract.md)、[CoralOptions](tutorials/ch01-skeleton/03-frontend-options.md) | 1.1 检查加载与重建，1.3 从 Triton 生成 TTIR。 |
-| 2 | [原生 pass](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)、[标量访存与控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md)、[入口与 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[仿真闭环](tutorials/ch02-scalar-single-core/06-single-core-execution.md) | 2.1–2.4 打通代表性标量用例的 LLVM IR，2.5 出静态 RV32 ELF，2.6 用 `coral-rtl-sim` / QEMU 闭环验证。 |
+| 2 | [原生 pass](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)、[标量访存与控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md)、[入口与 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[仿真闭环](tutorials/ch02-scalar-single-core/06-single-core-execution.md) | 2.1–2.4 打通代表性标量用例的 LLVM IR，2.5 出静态 RV32 ELF，2.6 用 `coral-rtl-sim` 闭环验证。 |
 | 3 | [ABI 坐标与 entry_codegen](tutorials/ch03-block-mask/00-abi-v2-program-context.md)、[完整 C++ BlockLowering](examples/ch03/BlockLowering.cpp)、[mask 语义](tutorials/ch03-block-mask/02-mask-guard.md) | 3.1–3.2 直接用 C++ Pass 编译 `vector_add`/`masked_other` 出 ELF，3.3 用 RV32 仿真验证 1D 尾块和 3D Grid。 |
-| 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-先跑可执行的参考测试) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
+| 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-本节验收覆盖矩阵) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
 | 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
 | 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/03-rvv-instructions.md#2-编译运行并检查指令) 核对两个 VLEN 与反汇编。 |
 | 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF 并核对两组矩阵。 |

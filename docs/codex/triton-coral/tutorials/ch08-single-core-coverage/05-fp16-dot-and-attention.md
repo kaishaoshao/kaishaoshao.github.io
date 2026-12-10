@@ -84,7 +84,7 @@ python3 -B docs/codex/triton-coral/examples/ch08/check_coral_libm.py \
 PASS ch08 libcoral_math.a + ABI v4: ITCM --gc-sections (softmax=512B, gelu=768B, rope=768B, layernorm=256B <= 8192B); QEMU-RV32 LIVE 27 checks PASS (max_abs_err=4.63e-05)
 ```
 
-> **提示**：由于 `linux_link.ld` 使用了 `KEEP(*(.text.start))`，给 `qemu=True` 伴生 ELF 同时开启 `--gc-sections` 也不会误回收入口 `_start`。
+> **提示**：2.5 节的裸机 `link.ld` 已包含 `KEEP(*(.text.start))`，在 `make_elf()` 中对唯一裸机 ELF 开启 `--gc-sections` 即可自动裁剪未调用的数学函数，保证 8 KiB ITCM 充裕，无需任何额外链接脚本。
 
 ## 完整的 FP16 矩阵调用包装
 

@@ -15,7 +15,7 @@
 
 ## 2. 用现有主线后端直接编译官方 `01-vector-add.py`
 
-确认你的 `third_party/coral/` 已包含 2.4–3.1 的代码后，下方 AOT 冒烟以同一计算与访存逻辑生成 LLVM IR 和 ELF。要直接加载上游文件并执行原始 kernel，使用第 3 节的 QEMU 测试。
+确认你的 `third_party/coral/` 已包含 2.4–3.1 的代码后，下方 AOT 冒烟以同一计算与访存逻辑生成 LLVM IR 和 ELF。要直接加载上游文件并执行原始 kernel，可直接复用第 4 章的 `Core0RtlTransport`（真实单核 RTL）或第 3 节的官方用例校验脚本。
 
 ```python
 import os
@@ -85,7 +85,7 @@ report="$(mktemp -d /tmp/coral-fp32-qemu-XXXXXX)/report"
 | --- | --- |
 | **TTIR / LLIR** | FP32、`arith.addf`、共享 mask、条件跳转保护的 `load float` / `store float`（无越界读）。 |
 | **RV32F 反汇编** | `add_kernel` 可见 `fadd.s`。未证明 4 字节对齐时，LLVM 可以用 `lbu/sb` 拼拆 FP32。入口仍需启用 `mstatus.FS`，`kernel_entry` 在写完成前执行 `fence rw,rw`。 |
-| **数值与边界** | 正式后端 QEMU 测试核对 `BLOCK_SIZE=64/128` 的零 Grid、完整块、尾块和输出尾部哨兵。第 4 节再对照全假 mask、双侧哨兵、精确原地和错位重叠诊断。 |
+| **数值与边界** | 正式后端经 `Core0RtlTransport`（单核 RTL）核对 `BLOCK_SIZE=64/128` 的零 Grid、完整块、尾块和输出尾部哨兵。第 4 节再对照全假 mask、双侧哨兵、精确原地和错位重叠诊断。 |
 
 ## 4. 独立对照参考脚本（可选）
 

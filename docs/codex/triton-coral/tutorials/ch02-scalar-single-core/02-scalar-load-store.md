@@ -122,7 +122,7 @@ struct StoreLowering : OpConversionPattern<tt::StoreOp> {
 
 ## 4. 增量编译与验证
 
-本节验收在宿主完成（Triton 编译与宿主工具链检查），不启动 Coral 设备；设备执行见 [2.6 节](06-single-core-execution.md)。
+本节验收在宿主完成（Triton 编译与宿主工具链检查），不启动 Coral 设备；执行与 ABI 验收见 [2.6 节](06-single-core-execution.md)。
 
 在 `triton-coral` 根目录增量构建并编译 `scalar_copy`：
 

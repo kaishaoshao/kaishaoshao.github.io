@@ -84,7 +84,7 @@ qemu_rvv="${qemu_rvv:-qemu-riscv32}"
   --sdk "$CORAL_LLVM_ROOT" --out "$CORAL_TEST_OUT/ch06" --qemu "$qemu_rvv"
 ```
 
-预期：`PASS ch06: 22 RV32/QEMU checks, VLEN 128 and 256`。QEMU 7.2 的准备见 README 的 6–9 章测试。覆盖 `N=1/3/37/1000` 的 sum/max、两个 argmax 边界和 37 个前缀结果。`rvv.dis` 保存归约和扫描指令，`ttir/` 供核对 combine 与 axis。
+若已安装支持 RVV 1.0 的 QEMU 7.2+，预期输出 `PASS ch06: 22 RV32/QEMU checks, VLEN 128 and 256`；若仅使用本机 Coral 单核 RTL（`coral-rvv-sim`，原生支持 RVV 1.0 `VLEN=128`），优先运行 [6.3 节的 `check_rvv_codegen.py`](03-rvv-instructions.md#c-无需-rvv-qemu-的独立编码与-c-编译自检推荐) 验证 RVV 1.0 编码与 `RVVVectorizePipeline.cpp` 编译。覆盖 `N=1/3/37/1000` 的 sum/max、两个 argmax 边界和 37 个前缀结果。`rvv.dis` 保存归约和扫描指令，`ttir/` 供核对 combine 与 axis。
 
 ## 完整的单核 RVV 叶函数
 

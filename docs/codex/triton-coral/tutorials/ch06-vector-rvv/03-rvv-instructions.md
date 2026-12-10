@@ -55,9 +55,9 @@ cat "$out/summary.json"
 "$CORAL_LLVM_BUILD/bin/llc" -mtriple=riscv32-unknown-elf   -mattr=+m,+f,+zve32x,+zvl128b -O2   "$CORAL_TEST_OUT/masked-copy.ll" -o - | grep -E "vset|vle|vse|vmv"
 ```
 
-### C. 无需 RVV QEMU 的独立编码与 C++ 编译自检（Ubuntu/WSL QEMU 6.2 推荐）
+### C. 无需 RVV QEMU 的独立编码与 C++ 编译自检（推荐）
 
-如果宿主机默认安装的 `qemu-riscv32` 低于 7.2（不支持 `-cpu rv32,v=true`），可以直接运行本节配套的零依赖验证脚本 [examples/ch06/check_rvv_codegen.py](../../examples/ch06/check_rvv_codegen.py)，它会一次完成三项实测：
+无需安装 QEMU 7.2，直接运行本节配套的零依赖验证脚本 [examples/ch06/check_rvv_codegen.py](../../examples/ch06/check_rvv_codegen.py)，它会一次完成三项实测：
 1. 用锁定 LLVM 24 SDK 把 [collectives.c](../../examples/ch06/collectives.c) 交叉编译成 `rv32imf_zve32x_zvl128b` 目标文件，并用 `llvm-objdump` 逐条核对 7 种 RVV 1.0 必查指令计数；
 2. 把 [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp) 针对锁定 LLVM 24 MLIR 头文件编译成真实 `.o` 目标文件，保证 C++ API 零退化；
 3. 将一段 16 元素 `vector<4xf32>` 加法经 `mlir-opt --convert-scf-to-cf --expand-strided-metadata --convert-to-llvm` + `mlir-translate` + `llc -mattr=+m,+f,+zve32f,+zvl128b` 降成真实 RV32V 汇编并断言生成 `vsetivli` / `vle32.v` / `vfadd.vv` / `vse32.v`。

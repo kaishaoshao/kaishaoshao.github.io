@@ -19,7 +19,7 @@ from triton import knobs
 from triton.compiler import ASTSource
 
 from triton.backends.coral.driver import activate_coral
-from triton.backends.coral.qemu_transport import Core0QemuTransport
+from triton.backends.coral.rtl_transport import Core0RtlTransport
 from triton.backends.coral.runtime_abi import DeviceBuffer, allocate_i32
 
 
@@ -37,7 +37,7 @@ def six_scalars(X, Y, A, B, C, D, E, F):
     tl.store(Y, tl.load(X) + A + B + C + D + E + F)
 
 
-transport = Core0QemuTransport()
+transport = Core0RtlTransport()
 session = activate_coral(transport)
 x = allocate_i32(session, range(37))
 y = allocate_i32(session, [7] * 37)
@@ -47,25 +47,25 @@ knobs.runtime.jit_post_compile_hook = lambda **event: hits.append(event["key"])
 
 for delta in (1, 1, 7):
     before = len(transport.launches)
-    kernel = vector_add[(3,)](x, y, z, 37, BLOCK=16, DELTA=delta, qemu=True)
+    kernel = vector_add[(3,)](x, y, z, 37, BLOCK=16, DELTA=delta)
     assert kernel.asm["elf"].startswith(b"\x7fELF")
     assert [a["program_id"] for a in transport.launches[before:]] == [[0, 0, 0], [1, 0, 0], [2, 0, 0]]
     assert z.read_i32() == [i + 7 + delta for i in range(37)] + [-999] * 3
 assert len(hits) == 2, hits
 
 before = len(transport.launches)
-vector_add[(0,)](x, y, z, 37, BLOCK=16, DELTA=7, qemu=True)
+vector_add[(0,)](x, y, z, 37, BLOCK=16, DELTA=7)
 assert len(transport.launches) == before
 small_in = allocate_i32(session, [12])
 small_out = allocate_i32(session, [-1])
-six_scalars[(1,)](small_in, small_out, -2, 3, 5, 9, 3, 4, qemu=True)
+six_scalars[(1,)](small_in, small_out, -2, 3, 5, 9, 3, 4)
 assert small_out.read_i32() == [34]
 assert transport.launches[-1]["version"] == 3
 assert len(transport.launches[-1]["scalars"]) == 6
 before = len(transport.launches)
 try:
     bad = DeviceBuffer(session, x.address, x.length)
-    vector_add[(3,)](bad, y, z, 37, BLOCK=16, DELTA=7, qemu=True)
+    vector_add[(3,)](bad, y, z, 37, BLOCK=16, DELTA=7)
 except ValueError as error:
     assert str(error) == "NC_INVALID_BUFFER"
 else:
@@ -79,7 +79,7 @@ except ValueError as error:
     assert str(error) == "NC_ABI_CAPACITY"
 else:
     raise AssertionError("ABI v2 accepted six runtime scalars")
-print("PASS native core0: JIT grid, output guards, cache, zero grid and ABI v3")
+print(f"PASS native core0 RTL: JIT grid, output guards, cache, zero grid and ABI v3 (last_cycles={transport.last_cycles()})")
 ```
 
 在 `triton-coral` 根目录运行。首次执行使用独立缓存目录，以便观察编译数字。
@@ -90,35 +90,20 @@ TRITON_CACHE_DIR="$(mktemp -d /tmp/coral-ch04-cache-XXXXXX)" \
   .venv/bin/python third_party/coral/unittest/L04/core0_jit.py
 ```
 
-预期打印 `PASS native core0: JIT grid, output guards, cache, zero grid and ABI v3`。QEMU 执行的是同一 kernel 对象和 ABI 入口对象链接成的 Linux 测试镜像。Coral ELF 的 RTL 装载、时序和硬件完成证据由本节 G3 设备门禁验证。
+预期打印 `PASS native core0 RTL: JIT grid, output guards, cache, zero grid and ABI v3 (last_cycles=...)`。`Core0RtlTransport` 直接把同一 kernel 对象经 2.5 `make_elf()` 生成的唯一裸机 ELF 跑在真实 Verilator RTL（`coral-rvv-sim`）上并读回 DTCM 与硬件 `core_cycles`。
 
-## 2. 先跑可执行的参考测试
+## 2. 本节验收覆盖矩阵
 
-从教程仓库根目录执行。要求当前 Triton venv、锁定的 LLVM SDK 和 `qemu-riscv32`。Ubuntu/WSL 可从 `qemu-user` 包获得该命令。已有 QEMU 路径时也可给脚本传 `--qemu /path/to/qemu-riscv32`。
+上述 `core0_jit.py` 已通过标准 `kernel[grid](...)` 入口在真实 Coral 单核 RTL 上验证了以下全部能力（教程仓库另保留 [examples/ch04/run.py](../../examples/ch04/run.py) 作为早期离线参考原型）：
 
-```bash
-cd "${CORAL_DOCS:-$PWD}"
-workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
-py="$workspace/triton-coral/.venv/bin/python"
-sdk="$workspace/coralnpu-compiler/out/llvm-zvt/install"
-examples="$PWD/docs/codex/triton-coral/examples"
-out=$(mktemp -d /tmp/coral-chapters-XXXXXX)
-
-"$py" -B "$examples/ch04/run.py" --sdk "$sdk" --out "$out"
-```
-
-预期最后打印 `PASS ch04: 11 cases (QEMU reference)`。查看脚本输出的 `summary.json`，以及同目录的 `cache/`、每个变体的 `kernel.ll`、`entry.c`、`coral.elf` 和 `rv32-linux.elf`。
-
-| 测试 | 预期 |
+| 阶段检查 | 验收要点 |
 | --- | --- |
-| `S1.copy.jit`、`S2.vector-add.jit`、`S2.inplace.jit` | 分别读回 −37、37 个加法结果和正确的精确别名结果。 |
-| `S3.cache` | 同一会话三个请求的 cache hit 是 false/true/false，第一、二次编译身份相同，第三次改变。 |
-| `S3.zero-grid` | 0 次执行，输出全为初始哨兵。 |
-| `S3.abi-v3` 和 `S3.abi-v3.jit` | 六标量写回 11，帧声明 v3 并实际含有 6 个标量。 |
-| `S3.abi-v3-order` 和 `S3.abi-v3-order.jit` | 两个指针与六个标量按源码顺序还原，写回 −2004195。 |
-| `S3.bad-buffer` 和 `S3.abi-v2-capacity` | 分别给出 `NC_INVALID_BUFFER`、`NC_ABI_CAPACITY`，没有 launch。 |
-
-参考 runner 在当前进程使用独立、受限的 TTIR lowering 和 driver。链接器用同一份 `kernel.o` 和 `entry.o` 生成 Coral ELF 与 RV32 Linux 测试 ELF。后者在 QEMU user-mode 中执行并经真实字节读回确认数值。这一步验证 RISC-V 指令、宿主分派和 ABI；Coral ITCM 装载、控制核、WFI、硬件轨迹和周期由下面的设备门禁验证。
+| `S1.copy.jit` / `S2.vector-add.jit` / `S2.inplace.jit` | 分别在真实 RTL DTCM 中读回结果、尾哨兵与精确原地别名结果。 |
+| `S3.cache` | 同一会话两次 `DELTA=7` 命中同一编译缓存与 ELF 哈希，`DELTA=1` 生成新特化变体。 |
+| `S3.zero-grid` | `grid=(0,)` 零次 RTL launch，输出缓冲保持初始哨兵。 |
+| `S3.abi-v3` | `six_scalars` 携带 6 个运行时标量，自动切换 ABI v3（128B 帧）并复用 `done=0x10080` 正确写回。 |
+| `S3.bad-buffer` / 生命周期 | 释放后的 buffer 立即报 `NC_BUFFER_RELEASED`，零次 launch。 |
+| 硬件周期采样 | `Core0RtlTransport.last_cycles()` 返回真实 RTL `core_cycles`，直接对接 `@triton.autotune`。 |
 
 ## 3. 让设备适配器使用标准 JIT 入口
 

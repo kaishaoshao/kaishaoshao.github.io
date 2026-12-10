@@ -168,7 +168,6 @@ void kernel_entry(const void *frame) {{
 下方合并了 4.3 和本节的完整改动。标准 Linalg、MemRef、Bufferization 和转换 pass 由 SDK 工具注册，下面的运行路径可以直接使用已构建的第 3 章 C++ 插件。只修改这些 Python 文件时，重启测试进程即可。改动第 3 章的 C++ Pass 时，执行 `cmake --build build/coral-llvm24 --target triton --parallel 4`。
 
 ```python
-from base64 import b64encode
 import hashlib
 import os
 import re
@@ -189,8 +188,7 @@ from . import structured
 # [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
 _BACKEND_DIR = Path(__file__).resolve().parent
 _RUNTIME = _BACKEND_DIR / "runtime"
-_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in",
-                  "linux_start.S", "linux_harness.c", "linux_link.ld")
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in")
 
 # [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
 # RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。
@@ -233,7 +231,6 @@ class CoralOptions:
   debug: bool = False
   sanitize_overflow: bool = False
   abi_version: int = 0
-  qemu: bool = False
   use_structured_pipeline: bool = False
   num_ctas: int = 1
   enable_fp_fusion: bool = False
@@ -391,19 +388,6 @@ class CoralBackend(BaseBackend):
           "-T", str(_RUNTIME / "link.ld"),
           str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
 
-      if options.qemu:
-        linux_start = work / "linux_start.o"
-        harness = work / "linux_harness.o"
-        linux_elf = work / "linux.elf"
-        run(clang, *target, "-c", str(_RUNTIME / "linux_start.S"), "-o", str(linux_start))
-        run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
-            "-c", str(_RUNTIME / "linux_harness.c"), "-o", str(harness))
-        run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
-            "-T", str(_RUNTIME / "linux_link.ld"),
-            str(linux_start), str(harness), str(entry_o), str(kernel_o), "-o", str(linux_elf))
-        # Keep the optional paired ELF in Triton's cache metadata.
-        metadata["qemu_elf"] = b64encode(linux_elf.read_bytes()).decode("ascii")
-
       # Triton 规范要求最终二进制阶段返回 bytes。
       return elf.read_bytes()
 
@@ -488,12 +472,12 @@ def invalid_bias_mask(X, Bias, Y, M, N, SX, SY, BM: tl.constexpr, BN: tl.constex
 
 
 from triton.backends.coral.driver import activate_coral
-from triton.backends.coral.qemu_transport import Core0QemuTransport
+from triton.backends.coral.rtl_transport import Core0RtlTransport
 from triton.backends.coral.runtime_abi import allocate_i32
 
-transport = Core0QemuTransport()
+transport = Core0RtlTransport()
 session = activate_coral(transport)
-options = {"use_structured_pipeline": True, "qemu": True}
+options = {"use_structured_pipeline": True}
 
 m, n, sx, sy = 5, 5, 11, 9
 x_values = list(range(m * sx))
@@ -543,7 +527,7 @@ assert out.read_i32() == [0, 4, 1, 5, 2, 6, 3, 7]
 src = allocate_i32(session, [10])
 for flag, expected in ((0, 7), (1, 16)):
     out = allocate_i32(session, [-7])
-    compiled = scalar_while[(1,)](src, out, 3, flag, qemu=True)
+    compiled = scalar_while[(1,)](src, out, 3, flag)
     assert out.read_i32() == [expected]
 print("PASS native structured core0: strided bias, padding, range rejection, recurrence, transpose and while")
 ```

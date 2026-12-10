@@ -4,87 +4,14 @@
 
 `S3-03` 沿用 Triton 自带的进程内 kernel cache 和编译产物 cache。把 Coral ABI 与 wrapper 身份接进现有键，随后用 `S3.cache` 的三次标准 JIT 调用验证 miss、hit、miss。
 
-## 2. 补齐编译器输入文件
+## 2. 复用 2.5 的唯一裸机运行库（零额外启动脚本）
 
-先通过 3.1 的 `vector_add` AOT 测试。第 4 章继续使用同一 C++ lowering。保留 2.5 已确认的 `runtime/start.S`、`runtime/link.ld`，使用 4.2 的 `task_abi.h`、`entry.c.in`、`entry_codegen.py` 和参数编解码文件。
+由于 [4.1 节](01-driver-dispatch.md#5-写入-coral-rtl-单核传输backendrtl_transportpy) 的 `Core0RtlTransport` 直接把 ABI 帧和 DTCM 缓冲加载进真实 Coral 单核 RTL（`coral-rvv-sim`），`third_party/coral/backend/runtime/` **不需要新增任何 Linux/QEMU 启动代码或第二套链接脚本**，继续只维护 2.5 + 4.2 的 4 个文件即可：
 
-在 `third_party/coral/backend/runtime/` 新建以下三个文件。仅在 `qemu=True` 时链接配套 ELF，Coral ELF 本身仍使用 2.5 的入口与布局。
-
-### `linux_start.S`
-
-```asm
-.section .text.start,"ax",@progbits
-.globl _start
-_start:
-  # Linux already set sp. Run the exact ABI wrapper, then exit using Linux ecall.
-  call run_fixture
-  li a7, 93
-  ecall
-```
-
-### `linux_harness.c`
-
-```c
-#include <stddef.h>
-#include <stdint.h>
-
-__attribute__((section(".shared"), aligned(16)))
-static unsigned char shared[0x4000];
-
-extern void kernel_entry(const void *frame);
-
-static long io(long syscall_id, long fd, void *buffer, size_t size) {
-  register long a0 __asm__("a0") = fd;
-  register void *a1 __asm__("a1") = buffer;
-  register long a2 __asm__("a2") = size;
-  register long a7 __asm__("a7") = syscall_id;
-  __asm__ volatile("ecall" : "+r"(a0) : "r"(a1), "r"(a2), "r"(a7) : "memory");
-  return a0;
-}
-
-static int transfer(long syscall_id, long fd, void *buffer, size_t size) {
-  unsigned char *current = buffer;
-  while (size) {
-    long bytes = io(syscall_id, fd, current, size);
-    if (bytes <= 0)
-      return 1;
-    current += bytes;
-    size -= (size_t)bytes;
-  }
-  return 0;
-}
-
-int run_fixture(void) {
-  uint32_t frame[32];
-  if (transfer(63, 0, frame, sizeof(frame)) || transfer(63, 0, shared, sizeof(shared)))
-    return 2;
-  // The fixed-address buffer above makes frame addresses usable by RV32 code.
-  kernel_entry(frame);
-  return transfer(64, 1, shared, sizeof(shared)) ? 3 : 0;
-}
-```
-
-### `linux_link.ld`
-
-```ld
-OUTPUT_ARCH(riscv)
-ENTRY(_start)
-PHDRS {
-  text PT_LOAD FLAGS(5);
-  local PT_LOAD FLAGS(6);
-  shared PT_LOAD FLAGS(6);
-}
-SECTIONS {
-  . = 0x10000;
-  .text : { *(.text.start) *(.text .text.*) *(.rodata .rodata.*) } :text
-  . = ALIGN(4096);
-  .data : { *(.data .data.* .sdata .sdata.*) } :local
-  .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.*) } :local
-  . = 0x20000000;
-  .shared (NOLOAD) : { KEEP(*(.shared)) } :shared
-  /DISCARD/ : { *(.comment .note.* .eh_frame) }
-}
-```
+- `start.S`（2.5 节，含 `mpause` `.word 0x08000073` 停核指令）
+- `task_abi.h`（4.2 节，同时定义 ABI v2 `NcKernelArgs` 与 ABI v3 `NcKernelArgsV3`）
+- `link.ld`（2.5 节，8 KiB ITCM + DTCM DATA 布局）
+- `entry.c.in`（4.2 节，支持 ABI v2/v3 与隐藏 context 参数）
 
 ## 3. 完整替换 `backend/compiler.py`
 
@@ -93,7 +20,6 @@ SECTIONS {
 缓存身份涵盖目标、SDK 工具、启动代码、ABI 生成器和测试启动文件。`qemu` 与 `abi_version` 都属于编译选项。改变这些选项会生成不同缓存条目。
 
 ```python
-from base64 import b64encode
 import hashlib
 import os
 import re
@@ -113,8 +39,7 @@ from .runtime_abi import select_abi
 # [2.5 新增] runtime/ 目录与本文件同级，存放 start.S / task_abi.h / link.ld。
 _BACKEND_DIR = Path(__file__).resolve().parent
 _RUNTIME = _BACKEND_DIR / "runtime"
-_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in",
-                  "linux_start.S", "linux_harness.c", "linux_link.ld")
+_RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in")
 
 # [2.5 新增] 与 2.1 的 DataLayout/Triple 保持一致：
 # RV32IMF + Zicsr（start.S 用到 csrs/csrw）+ ILP32 软浮点 ABI。
@@ -157,7 +82,6 @@ class CoralOptions:
   debug: bool = False
   sanitize_overflow: bool = False
   abi_version: int = 0
-  qemu: bool = False
   num_ctas: int = 1
   enable_fp_fusion: bool = False
   extern_libs: tuple = ()
@@ -308,19 +232,6 @@ class CoralBackend(BaseBackend):
       run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
           "-T", str(_RUNTIME / "link.ld"),
           str(start_o), str(entry_o), str(kernel_o), "-o", str(elf))
-
-      if options.qemu:
-        linux_start = work / "linux_start.o"
-        harness = work / "linux_harness.o"
-        linux_elf = work / "linux.elf"
-        run(clang, *target, "-c", str(_RUNTIME / "linux_start.S"), "-o", str(linux_start))
-        run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector",
-            "-c", str(_RUNTIME / "linux_harness.c"), "-o", str(harness))
-        run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
-            "-T", str(_RUNTIME / "linux_link.ld"),
-            str(linux_start), str(harness), str(entry_o), str(kernel_o), "-o", str(linux_elf))
-        # Keep the optional paired ELF in Triton's cache metadata.
-        metadata["qemu_elf"] = b64encode(linux_elf.read_bytes()).decode("ascii")
 
       # Triton 规范要求最终二进制阶段返回 bytes。
       return elf.read_bytes()

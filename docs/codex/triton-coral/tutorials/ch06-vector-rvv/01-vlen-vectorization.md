@@ -89,10 +89,6 @@ func.func @masked_copy(%x: memref<?xi32>, %y: memref<?xi32>,
    objects = (str(entry_o), str(kernel_o), *extra_objs)
    run(linker, *link_flags, "-T", str(_RUNTIME / "link.ld"),
        str(start_o), *objects, "-o", str(elf))
-   # 在 options.qemu 的配套链接中也使用同一个 objects。
-   # 先按 4.3 生成 linux_start 和 harness，再调用下方链接命令。
-   run(linker, *link_flags, "-T", str(_RUNTIME / "linux_link.ld"),
-       str(linux_start), str(harness), *objects, "-o", str(linux_elf))
    ```
 
 两个链接命令分别保留在各自的分支。将叶函数用到的项目头文件名登记进 `_RUNTIME_EXTRA_HEADERS`，预编译对象登记进 `_RUNTIME_EXTRA_OBJECTS`，让对应输入变化时缓存能失效。

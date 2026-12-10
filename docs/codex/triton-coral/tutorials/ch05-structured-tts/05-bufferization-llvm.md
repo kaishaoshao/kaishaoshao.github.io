@@ -7,6 +7,19 @@
 - **所属章节**：第 5 章（CLI 门禁参数：`--stage S4`）
 - **实现注意**：临时 buffer 必须在 DTCM 容量内，并能证明释放或复用。降低后的 LLVM IR 要通过目标 verifier。
 
+## 1.5 Bufferization 前置：`StructuredToMemrefPass` 消除全部 6 个 `tts` 操作
+
+在进入 One-Shot Bufferization 之前，[examples/ch05/StructuredToMemref.cpp](../../examples/ch05/StructuredToMemref.cpp)（`createStructuredToMemrefPass()`）负责将 5.1–5.3 产出的全部 6 个 `tts` 操作一次性降级为标准 MLIR 方言：
+
+| 源 `tts` Op | 降级目标（标准 MLIR） | 边界与安全保障 |
+| --- | --- | --- |
+| `tts.make_tptr` | `memref.reinterpret_cast` | 线性化多维起点偏移 `sum(offsets[d] * strides[d])`，显式保留动态 `sizes`/`strides` |
+| `tts.load`（无 mask） | `bufferization.to_tensor` (`restrict=true`) | 零拷贝视图，直接喂给 `linalg.generic` |
+| `tts.load`（带 `mask_dims` + `other`） | `tensor.empty` + `linalg.fill(other)` + `memref.subview` + `to_tensor` + `tensor.insert_slice` | 只对 `[0, mask_dims)` 有效矩形发内存读，尾块零越界 |
+| `tts.store`（带 `mask_dims`） | `memref.subview` + `tensor.extract_slice` + `bufferization.materialize_in_destination` | 只写有效矩形，保护尾块外哨兵 |
+| `tts.gather` / `tts.scatter` | `scf.for` + `scf.if(mask)` + `memref.load` / `memref.store` | 非规则间接索引安全兜底，屏蔽位零访存 |
+| `tts.get_structured_state` | 已在 5.3 由 `resolveLoopStructuredState()` 消解 | 若仍残留则在 `applyPartialConversion` 报非法方言错误 |
+
 ## 2. 从 Linalg tensor 跑到 MemRef
 
 本节只用锁定 SDK，就能观察 5.4 的输出怎样进入 5.5。先把下方完整输入保存为 `/tmp/coral-ch05/column-bias.mlir`。保存前执行 `mkdir -p /tmp/coral-ch05`。

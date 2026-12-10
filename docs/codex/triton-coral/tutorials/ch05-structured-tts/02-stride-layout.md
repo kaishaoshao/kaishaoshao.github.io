@@ -105,6 +105,13 @@ Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
 
 运行 [5.6 参考测试](06-converge-structured.md#4-运行完整参考测试) 后，打开 `strided-from-ttir.mlir` 查动态 stride 和 X/Y 的 `memref.subview`。将第一个 `arith.cmpi slt` 换成 `sge` 的合法 TTIR 会被矩形匹配拒绝。带 `--qemu` 运行时，从 RV32 执行结果核对所有 45 个物理输出位置。正式 pass 用同一输入与断言检查自己的产物。保留 `S4.stride-broadcast` 的 AOT/JIT 读回及 padding 断言。 [独立参考](../../examples/stage_cases/s4_structured.py)
 
+## 4.5 完整 C++ 指针与掩码分析（`PtrAnalysis.cpp`）
+
+为了不局限于手工模式匹配，教程在 [examples/ch05/PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h) 与 [examples/ch05/PtrAnalysis.cpp](../../examples/ch05/PtrAnalysis.cpp) 提供了完整的 `triton-shared` 风格逆向分析实现（已用 LLVM 24 `-Wall -Wextra -Werror` 编过）：
+
+- **`PtrState`（仿射指针状态）**：记录 `(source, sizes, strides, offsets, shape, order)`，通过 `addState()`（对应 `tt.addptr`/`arith.addi`）、`mulScalar()`（对应 `offs_m * stride_m`）、`expandDim()`（对应 `tt.expand_dims`）与 `broadcastTo()`（对应 `tt.broadcast`，广播维步长自动置 `0`）逐层回溯任意维度指针表达式，最终调用 `createMakeTensorPtrOp()` 发射 `tts.make_tptr`；若发现两个独立基指针相加或非仿射间接查表（如 `X[idx[i]]`），则置 `structured = false`，优雅回退到 `tts.gather` / `tts.scatter`。
+- **`MaskState`（前缀掩码状态）**：`analyzePrefixBound()` 将 `start + arange(0, BLOCK) < bound` 归约为每维有效长度 `clamp(bound - start, 0, tileSize)`，`analyzeAnd()` 将二维 `(row < M) & (col < N)` 合并成逐维 `mask_dims = [valid_m, valid_n]`，直接喂给 `tts.load` / `tts.store`。
+
 ## 完整的 MemRef 视图构造代码
 
 下面的构造器放在公开 ABI 到内部计算的桥接之后使用。转换 pass 先从 TTIR 证明父缓冲区、行起点和有效矩形，再把这些值交给构造器。5.3 用同一个编译单元中的循环构造器保留动态迭代。

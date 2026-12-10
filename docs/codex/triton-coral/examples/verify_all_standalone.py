@@ -72,6 +72,8 @@ def main() -> None:
             env["LLVM_SYSPATH"] = str(sdk)
 
             steps.extend([
+                ("ch05-tts-dialect", [py, "-B", str(EXAMPLES / "ch05/check_tts_dialect.py"),
+                              "--sdk", str(sdk), "--out", str(out / "ch05")], EXAMPLES / "ch05"),
                 ("ch06-rvv", [py, "-B", str(EXAMPLES / "ch06/check_rvv_codegen.py"),
                               "--sdk", str(sdk), "--out", str(out / "ch06")], EXAMPLES / "ch06"),
                 ("ch07-dialect", [py, "-B", str(EXAMPLES / "ch07/check_coral_dialect.py"),

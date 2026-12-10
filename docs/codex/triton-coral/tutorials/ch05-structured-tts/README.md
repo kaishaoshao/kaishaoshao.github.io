@@ -1,6 +1,6 @@
 # 第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）（阶段 S4）
 
-移植 Triton Ascend 最小 `tts` 方言子集，建立二维步长指针分析、动态循环/分支与 Tensor/Linalg → Bufferization → LLVM 结构化降级主线。
+实现完整 6-Op `tts`（`TritonStructured` / 对标 `triton-shared`）结构化方言、`PtrAnalysis`/`MaskAnalysis` 指针与掩码分析、`StructuredToMemref` 降级与 Tensor/Linalg → Bufferization → LLVM 结构化编译主线。
 
 > **可运行性**：`examples/ch05/` 的 7 项宿主用例与 RV32 回读可直接运行；G4 的正式验收需要适配器与 Coral 设备/RTL。
 >
@@ -23,7 +23,7 @@
 
 ## 本章小节目录
 
-- [5.1 节：移植 Triton Ascend 的最小 tts 子集](01-tts-subset.md) `[待工程落地]`：固定上游提交并移植最小 `tts` 方言声明与加载接口。
+- [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](01-tts-subset.md) `[待工程落地]`：完整定义并校验 `tts.make_tptr` / `load` / `store` / `get_structured_state` / `gather` / `scatter` 六大操作与注册接口。
 - [5.2 节：分析二维指针的基址、偏移、步长和有效范围](02-stride-layout.md) `[待工程落地]`：从 TTIR 提取二维矩阵的基址、动态偏移、步长与有效视图。
 - [5.3 节：让循环状态与运行时分支保持源语义](03-loop-dynamic-branch.md) `[待工程落地]`：用 SCF `iter_args` 与动态分支保持跨迭代累加与地址步进语义。
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md) `[待工程落地]`：用 `linalg.generic` 的索引映射表达列广播与静态转置。

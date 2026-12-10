@@ -1,4 +1,4 @@
-"""Run portable upstream kernels through the installed Coral backend and RV32 QEMU."""
+"""Run portable upstream kernels through the installed Coral backend and Coral single-core RTL."""
 import argparse
 import hashlib
 import json
@@ -26,7 +26,7 @@ def main():
     os.environ["TRITON_CACHE_DIR"] = str(args.out.resolve() / "cache")
 
     from triton.backends.coral.driver import activate_coral
-    from triton.backends.coral.qemu_transport import Core0QemuTransport
+    from triton.backends.coral.rtl_transport import Core0RtlTransport
     from triton.backends.coral.runtime_abi import allocate_f32, allocate_i1, allocate_i32
 
     gallery = args.repo / "python/tutorials"
@@ -37,7 +37,7 @@ def main():
         block = probe.constants["BLOCK_SIZE"]
         rows = []
         for n in (0, 1, block - 1, block, block + 1, 2 * block + 1):
-            transport = Core0QemuTransport()
+            transport = Core0RtlTransport()
             session = activate_coral(transport)
             inputs = [((i % 17) - 8) / 8 for i in range(n)]
             x = allocate_f32(session, inputs)
@@ -46,7 +46,7 @@ def main():
             if key == "dropout.mask":
                 keep = [i % 3 != 0 for i in range(n)]
                 mask = allocate_i1(session, keep)
-                compiled = fn[grid](x, mask, out, n, 0.5, **probe.constants, qemu=True)
+                compiled = fn[grid](x, mask, out, n, 0.5, **probe.constants)
                 expected = [value * 2 if enabled else 0.0 for value, enabled in zip(inputs, keep, strict=True)]
                 before = len(transport.launches)
                 try:
@@ -60,7 +60,7 @@ def main():
             else:
                 values = [((i % 13) - 6) / 4 for i in range(n)]
                 y = allocate_f32(session, values)
-                compiled = fn[grid](x, y, out, n, **probe.constants, qemu=True)
+                compiled = fn[grid](x, y, out, n, **probe.constants)
                 expected = [a + b for a, b in zip(inputs, values, strict=True)]
             assert out.read_f32() == expected + [-99.0] * 3, (key, n, out.read_f32())
             assert [frame["program_id"] for frame in transport.launches] == [[i, 0, 0] for i in range(grid[0])]
@@ -71,9 +71,9 @@ def main():
             (args.out / artifact).write_bytes(elf)
             rows.append({"length": n, "launches": grid[0], "elf": artifact.as_posix(), "elf_sha256": digest})
         results[key] = rows
-        print(f"PASS {key}: {len(rows)} native core0 RV32/QEMU lengths")
+        print(f"PASS {key}: {len(rows)} native core0 Coral RTL lengths")
     (args.out / "summary.json").write_text(
-        json.dumps({"execution": "qemu-user", "coral_device_evidence": False, "cases": results}, indent=2) + "\n",
+        json.dumps({"execution": "coral-rtl-sim", "coral_device_evidence": False, "cases": results}, indent=2) + "\n",
         encoding="utf-8",
     )
 

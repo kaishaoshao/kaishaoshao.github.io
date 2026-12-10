@@ -18,11 +18,9 @@ def masked_other(X, Y, N, BLOCK: tl.constexpr):
 
 | 位置 | 要写的代码 |
 | --- | --- |
-| `third_party/coral/unittest/L03/compile_masked_other.py` | 第 3 节的完整 Triton kernel 和编译测试。 |
-| `/tmp/coral-ch03/mask_driver.c` | 第 4 节的结果断言，分别运行部分有效掩码和全假掩码。 |
-| `/tmp/coral-ch03/qemu_start.S` | 第 4 节的 RV32 测试入口，3.3 也会用到。 |
+| `third_party/coral/unittest/L03/test_masked_other.py` | 第 3 节的完整 Triton kernel 编译与 Coral RTL 实跑断言（直接复用 2.5 的 `start.S`/`link.ld` 与 [2.6 的 `run_rtl_elf.py`](../../examples/ch02/run_rtl_elf.py)，不重写任何汇编或 C 驱动）。 |
 
-编译器实现已在前两节完成。[3.1 的 `BlockLowering.cpp`](01-vector-add-loop.md#312-新建-blockloweringcpp) 通过 `mapValue` 传递每个 lane 的 mask 与 other，[2.4 的 `LoadLowering`](../ch02-scalar-single-core/04-full-scalar-and-scf.md) 在 mask 为真时读内存，为假时产出 other。本节新增的是一个把这两层串起来的语义测试。对 `masked_other`，load 有 mask，store 写满整个 BLOCK，因此尾部必须写入 7。
+编译器实现已在前两节完成：[3.1 的 `BlockLowering.cpp`](01-vector-add-loop.md#312-新建-blockloweringcpp) 通过 `mapValue` 传递每个 lane 的 `mask` 与 `other`，[2.4 的 `LoadLowering`](../ch02-scalar-single-core/04-full-scalar-and-scf.md) 在 `mask` 为真时读内存、为假时产出 `other`。本节直接把 `triton.compile()` 生成的静态 RV32 ELF 放到 Coral 单核 RTL 仿真器上实跑，验证部分有效掩码与全假掩码语义。
 
 ## 2. 追踪 3.1 + 2.4 如何自动保护被屏蔽的 Lane
 
@@ -56,22 +54,36 @@ scf.for %lane = %c0 to %c16 step %c1 : i32 {
 llvm.store %val, %dst_llvm {alignment = 1 : i64} : i32, !llvm.ptr
 ```
 
-> **核心安全铁律**：如果错误地把 masked load 降成“先无条件 `llvm.load` 再 `llvm.select %ok, %loaded, 7`”，即使最终结果里 lane `3..15` 看起来也是 `7`，硬件在 lane `3..15` 仍然触发了越界物理读（在受保护内存区或只读窗口边界会直接引发总线故障或段错误）！
+> **核心安全铁律**：如果错误地把 masked load 降成“先无条件 `llvm.load` 再 `llvm.select %ok, %loaded, 7`”，即使最终结果里 lane `3..15` 看起来也是 `7`，硬件在 lane `3..15` 仍然触发了越界物理读（在受保护内存区或非法地址会直接引发硬件总线异常）！
 
-## 3. 编译 `masked_other` 并保存 LLVM IR
+## 3. 直接用 2.5 ELF 在 Coral RTL 上验收尾块与全假掩码
 
-先通过 3.1 的 `compile_vector_add.py`。将下方代码保存为 `third_party/coral/unittest/L03/compile_masked_other.py`，然后在 `triton-coral` 根目录运行。
+先通过 3.1 的 `compile_vector_add.py`。将下方完整测试保存为 `third_party/coral/unittest/L03/test_masked_other.py`：它直接取 `compiled.asm["elf"]`（复用 2.5 的 `start.S`、`entry_codegen.py` 与 `link.ld`），通过 [2.6 的 `run_rtl_elf.py`](../../examples/ch02/run_rtl_elf.py) 跑在真实 `coral-rvv-sim` 上：
+
+- **用例 1（部分有效掩码，`N=3, BLOCK=16`）**：输入 `X = [11, -2, 35]`，输出 `Y` 长度 17（第 17 项 `Y[16]` 预填哨兵 `-999`），验证 `Y[0..2] == [11, -2, 35]`、`Y[3..15] == [7] * 13` 且 `Y[16] == -999`；
+- **用例 2（全假掩码，`N=0, BLOCK=16`）**：输入指针故意传非法地址 `0xFFFF0000`（不在 Coral 内存图内），若编译器没有把 `llvm.load` 保护在 `scf.if` 内，RTL 会立即触发硬件 `fault=true`；合法实现则安全写出 `Y[0..15] == [7] * 16` 且 `Y[16] == -999`。
 
 ```python
 import os
+import struct
+import sys
 from pathlib import Path
 
 os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+os.environ.setdefault("TRITON_DEFAULT_BACKEND", "coral")
+
+# 复用 2.6 的 run_rtl_elf.py（支持 CORAL_TUTORIAL_CH02 或同目录拷贝）
+tutorial_ch02 = os.environ.get("CORAL_TUTORIAL_CH02")
+if tutorial_ch02:
+    sys.path.insert(0, tutorial_ch02)
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "L02"))
 
 import triton
 import triton.language as tl
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
+from run_rtl_elf import IO_BASE_ADDR, run_abi_v2_elf
 
 
 @triton.jit(do_not_specialize=("N",))
@@ -87,79 +99,37 @@ source = ASTSource(
     constexprs={"BLOCK": 16},
 )
 compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
-out_dir = Path("/tmp/coral-ch03")
-out_dir.mkdir(parents=True, exist_ok=True)
-(out_dir / "masked_other.ll").write_text(compiled.asm["llir"], encoding="utf-8")
-print("PASS: masked_other LLVM IR generated")
+elf = compiled.asm["elf"]
+assert elf.startswith(b"\x7fELF")
+
+# 1. 部分有效掩码：N=3，X=[11, -2, 35]，Y[0..16] 预填 -999（Y[16] 为尾部哨兵）
+x_addr = IO_BASE_ADDR
+y_addr = IO_BASE_ADDR + 3 * 4
+payload1 = struct.pack("<3i17i", 11, -2, 35, *([-999] * 17))
+res1 = run_abi_v2_elf(elf, bindings=[x_addr, y_addr], scalars=[3], io_payload=payload1)
+y1 = list(res1.read_struct(y_addr, "<17i"))
+assert res1.done == 1
+assert y1[:16] == [11, -2, 35] + [7] * 13, y1[:16]
+assert y1[16] == -999, f"sentinel corrupted: {y1[16]}"
+print(f"PASS masked_other(N=3): done=1, insns={res1.retired_instructions}, cycles={res1.core_cycles}")
+
+# 2. 全假掩码：N=0，X 故意传非法高地址 0xFFFF0000（若误读会立刻触发 RTL fault）
+payload2 = struct.pack("<17i", *([-999] * 17))
+res2 = run_abi_v2_elf(elf, bindings=[0xFFFF0000, IO_BASE_ADDR], scalars=[0], io_payload=payload2)
+y2 = list(res2.read_struct(IO_BASE_ADDR, "<17i"))
+assert res2.done == 1
+assert y2[:16] == [7] * 16, y2[:16]
+assert y2[16] == -999, f"sentinel corrupted: {y2[16]}"
+print(f"PASS masked_other(N=0, unmapped X safe): done=1, insns={res2.retired_instructions}, cycles={res2.core_cycles}")
 ```
+
+在 `triton-coral` 根目录运行：
 
 ```bash
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_masked_other.py
+export CORAL_TUTORIAL_CH02="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}/ch02"
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/test_masked_other.py
 ```
 
-## 4. 在 QEMU 上检查尾块和全假掩码
+预期终端打印两条 `PASS` 以及真实 RTL 指令数与周期数。
 
-将下面的驱动保存为 `/tmp/coral-ch03/mask_driver.c`。第一个用例读三个元素，核对后面 13 个元素都填入 7。第二个用例传入空指针和 `N=0`，核对 16 个输出都填入 7。每次运行都检查输出尾部的哨兵。
-
-```c
-#include <stddef.h>
-#include <stdint.h>
-#include "task_abi.h"
-
-extern void masked_other(const int32_t *x, int32_t *y, int32_t n,
-                         const NcKernelArgs *ctx);
-
-int main(void) {
-  static const NcKernelArgs ctx = {
-      .abi = NC_KERNEL_ABI, .size = sizeof(NcKernelArgs), .grid = {1, 1, 1},
-  };
-  const int32_t x[3] = {11, -2, 35};
-  int32_t y[17];
-
-  for (int i = 0; i < 17; ++i)
-    y[i] = -999;
-  masked_other(x, y, 3, &ctx);
-  for (int i = 0; i < 16; ++i)
-    if (y[i] != (i < 3 ? x[i] : 7))
-      return 1;
-  if (y[16] != -999)
-    return 2;
-
-  for (int i = 0; i < 17; ++i)
-    y[i] = -999;
-  masked_other(NULL, y, 0, &ctx);
-  for (int i = 0; i < 16; ++i)
-    if (y[i] != 7)
-      return 3;
-  if (y[16] != -999)
-    return 4;
-
-  return 0;
-}
-```
-
-将退出桩保存为 `/tmp/coral-ch03/qemu_start.S`，3.3 也会复用它。
-
-```asm
-.section .text.start,"ax",@progbits
-.globl _start
-_start:
-  call main
-  li a7, 94
-  ecall
-```
-
-在 `triton-coral` 根目录执行。QEMU 的退出码为 0 时才会打印 PASS。
-
-```bash
-sdk=../coralnpu-compiler/out/llvm-zvt/install
-"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
-  -mno-relax -O0 -ffreestanding -nostdlib --ld-path="$sdk/bin/ld.lld" \
-  -Wl,-static,-e,_start -I third_party/coral/backend/runtime \
-  /tmp/coral-ch03/qemu_start.S /tmp/coral-ch03/mask_driver.c \
-  /tmp/coral-ch03/masked_other.ll -o /tmp/coral-ch03/mask-qemu.elf &&
-qemu-riscv32 /tmp/coral-ch03/mask-qemu.elf &&
-echo "PASS: masked_other tail, null input and output guard"
-```
-
-接下来在同一个 core0 上顺序执行多个逻辑 program。[3.3 节：顺序执行逻辑 Grid](03-sequential-multi-program.md)
+接下来在同一个 core0 上顺序执行多个逻辑 program：[3.3 节：顺序执行逻辑 Grid](03-sequential-multi-program.md)。

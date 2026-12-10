@@ -144,6 +144,8 @@ def run_abi_v2_elf(
     scalars: list[int] = (),
     io_payload: bytes = b"",
     io_base: int = IO_BASE_ADDR,
+    program_id: tuple[int, int, int] = (0, 0, 0),
+    num_programs: tuple[int, int, int] = (1, 1, 1),
     cycles: int = 200_000,
     sim: Path | None = None,
 ) -> RtlRunResult:
@@ -152,7 +154,10 @@ def run_abi_v2_elf(
         raise ValueError(f"DTCM I/O payload overlaps stack [0x{IO_LIMIT_ADDR:x}, 0x18000)")
 
     frame_seg = bytearray(0x100)
-    frame_seg[0:68] = pack_abi_v2_frame(list(bindings), list(scalars))
+    frame_seg[0:68] = pack_abi_v2_frame(
+        list(bindings), list(scalars),
+        program_id=program_id, num_programs=num_programs,
+    )
     struct.pack_into("<I", frame_seg, DONE_WORD_ADDR - ABI_FRAME_ADDR, 0)
 
     segments = [(ABI_FRAME_ADDR, bytes(frame_seg))]

@@ -94,7 +94,7 @@ print("PASS: core0 BLOCK, tail, buffer bounds and alias checks")
 .venv/bin/python third_party/coral/unittest/L03/check_block_launch.py
 ```
 
-再运行 [3.3 的 RV32 测试驱动](03-sequential-multi-program.md)。它会用同一个 `vector_add.ll` 回读尾块、精确原地别名和全假掩码。设备路径上的精确别名只分配和初始化一份缓冲，帧里的输入、输出 binding 指向同一地址。
+再运行 [3.3 的 Coral RTL 网格测试脚本](03-sequential-multi-program.md)（`test_grid_rtl.py`）。它会用同一份 `vector_add` ELF 在真实单核 RTL 上回读尾块、精确原地别名和全假掩码。设备路径上的精确别名只分配和初始化一份缓冲，帧里的输入、输出 binding 指向同一地址。
 
 ## 4. 分层跑完 G2
 

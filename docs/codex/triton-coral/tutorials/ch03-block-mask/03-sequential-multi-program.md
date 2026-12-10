@@ -2,14 +2,14 @@
 
 ## 1. 这节课做什么
 
-Triton 的 Grid 描述一次启动要执行多少个逻辑 program。每个 program 处理一个逻辑坐标，`tl.program_id(axis)` 读出当前坐标，`tl.num_programs(axis)` 读出该轴的 Grid 长度。本节固定 `core_id = 0`，由驱动更新 ABI 帧、调用 kernel、等上一次结束，再执行下一组坐标。
+Triton 的 Grid 描述一次启动要执行多少个逻辑 program。每个 program 处理一个逻辑坐标，`tl.program_id(axis)` 读出当前坐标，`tl.num_programs(axis)` 读出该轴的 Grid 长度。本节固定 `core_id = 0`，由宿主依次更新 ABI 帧里的 `program_id[0..2]` / `num_programs[0..2]`、启动 core0、等上一次 `done == 1` 后再执行下一组坐标。
 
 | 输入 | 逻辑 program | 物理 Coral 计算核 |
 | --- | --- | --- |
 | `N=37, BLOCK=16, grid=(3,)` | 依次执行 pid 0、1、2，最后一个 program 处理 5 项。 | core0 |
 | `grid=(3, 5, 5)` | 按 z、y、x 的嵌套顺序遍历 75 个坐标，x 变化最快。 | core0 |
 
-本节用下面的 C 驱动在 QEMU 上检查数值。接入设备时，宿主运行时按同一顺序更新 ABI 帧并调用 Coral core0。物理核分派与核间同步从第 10 章开始。
+本节直接复用 2.5 生成的静态 RV32 ELF 与 [2.6 的 `run_rtl_elf.py`](../../examples/ch02/run_rtl_elf.py)，在真实 Coral 单核 RTL 上顺序执行 1D 尾块 `vector_add` 与 3D `grid_ids_3d`，不再手写任何 C 驱动或额外启动汇编。物理核分派与核间同步从第 10 章开始。
 
 ## 2. 实现宿主侧的 Grid 遍历
 
@@ -44,20 +44,46 @@ print("PASS: core0 Grid order and zero Grid")
 PY
 ```
 
-## 3. 轻量仿真驱动：直接验证 1D/3D Grid 数值闭环
+## 3. 直接在 Coral RTL 上顺序验证 1D/3D Grid 数值闭环
 
-先把下面的完整测试保存为 `third_party/coral/unittest/L03/compile_grid3d.py`，在 `triton-coral` 根目录编译。3.1 已生成 `/tmp/coral-ch03/vector_add.ll`，3.2 已保存 `/tmp/coral-ch03/qemu_start.S`。
+将下面的完整脚本保存为 `third_party/coral/unittest/L03/test_grid_rtl.py`。它会：
+1. 直接调用 `triton.compile()` 生成 `vector_add` 与 `grid_ids_3d` 的真实 2.5/3.1 RV32 ELF；
+2. 用 `grid.py::iter_program_ids(grid)` 逐个推进 `program_id=(px, py, pz)` 与 `num_programs=(nx, ny, nz)`，把上一次执行结束后的 DTCM I/O 镜像传给下一次 core0 启动（完全等价于真实控制核在两次 launch 间保留设备内存）；
+3. 核对长度 37 的 1D 尾块向量加法、尾部哨兵 `[37..39]`、精确原地写回（`Z == X`）、`N=0` 全假掩码，以及 `3 × 5 × 5 = 75` 个三维逻辑 program 的全部写回结果。
 
 ```python
 import os
+import struct
+import sys
 from pathlib import Path
+from runpy import run_path
 
 os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+os.environ.setdefault("TRITON_DEFAULT_BACKEND", "coral")
+
+tutorial_ch02 = os.environ.get("CORAL_TUTORIAL_CH02")
+if tutorial_ch02:
+    sys.path.insert(0, tutorial_ch02)
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "L02"))
 
 import triton
 import triton.language as tl
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
+from run_rtl_elf import IO_BASE_ADDR, run_abi_v2_elf
+
+iter_program_ids = run_path("third_party/coral/backend/grid.py")["iter_program_ids"]
+target = GPUTarget("coral", "coral-rv32", 1)
+
+
+@triton.jit(do_not_specialize=("N",))
+def vector_add(X, Y, Z, N, BLOCK: tl.constexpr):
+    offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    valid = offsets < N
+    x = tl.load(X + offsets, mask=valid, other=0)
+    y = tl.load(Y + offsets, mask=valid, other=0)
+    tl.store(Z + offsets, x + y, mask=valid)
 
 
 @triton.jit
@@ -68,114 +94,84 @@ def grid_ids_3d(Y):
     tl.store(Y + index, x + 10 * y + 100 * z + 1000 * nz)
 
 
-compiled = triton.compile(
-    ASTSource(grid_ids_3d, {"Y": "*i32"}),
-    target=GPUTarget("coral", "coral-rv32", 1),
-)
-out_dir = Path("/tmp/coral-ch03")
-out_dir.mkdir(parents=True, exist_ok=True)
-(out_dir / "grid_ids_3d.ll").write_text(compiled.asm["llir"], encoding="utf-8")
-print("PASS: grid_ids_3d LLVM IR generated")
+def run_grid(elf: bytes, grid: tuple[int, int, int], bindings: list[int],
+             scalars: list[int], io_buf: bytes) -> bytes:
+    """在 core0 RTL 上按 iter_program_ids 顺序执行整个 Grid，跨 program 保持 DTCM 状态。"""
+    state = io_buf
+    for pid in iter_program_ids(grid):
+        res = run_abi_v2_elf(
+            elf,
+            bindings=bindings,
+            scalars=scalars,
+            io_payload=state,
+            program_id=pid,
+            num_programs=grid,
+        )
+        assert res.done == 1, f"program {pid} did not set done=1"
+        state = res.read_bytes(IO_BASE_ADDR, len(state))
+    return state
+
+
+elf_vadd = triton.compile(
+    ASTSource(vector_add, {"X": "*i32", "Y": "*i32", "Z": "*i32", "N": "i32"}, constexprs={"BLOCK": 16}),
+    target=target,
+).asm["elf"]
+
+# 1. 1D 尾块 Grid：N=37, BLOCK=16 -> grid=(3, 1, 1)
+x_in = [i * 3 - 20 for i in range(37)]
+y_in = [100 - i for i in range(37)]
+z_init = [-7777] * 40  # [37..39] 为尾部保护哨兵
+x_addr = IO_BASE_ADDR
+y_addr = x_addr + 37 * 4
+z_addr = y_addr + 37 * 4
+io_vadd = struct.pack("<37i37i40i", *x_in, *y_in, *z_init)
+
+after = run_grid(elf_vadd, (3, 1, 1), [x_addr, y_addr, z_addr], [37], io_vadd)
+z_out = list(struct.unpack_from("<40i", after, z_addr - IO_BASE_ADDR))
+assert z_out[:37] == [a + b for a, b in zip(x_in, y_in)]
+assert z_out[37:] == [-7777, -7777, -7777]
+print("PASS 1D tail vector_add (N=37, BLOCK=16, grid=(3,1,1)) + guard on Coral RTL")
+
+# 2. 精确原地写回：Z 与 X 指向同一地址
+after_inplace = run_grid(elf_vadd, (3, 1, 1), [x_addr, y_addr, x_addr], [37], io_vadd)
+x_inplace = list(struct.unpack_from("<37i", after_inplace, 0))
+assert x_inplace == [a + b for a, b in zip(x_in, y_in)]
+print("PASS exact in-place vector_add (Z == X) on Coral RTL")
+
+# 3. N=0 全假掩码：非法输入地址不 fault，输出哨兵保持不变
+guard_buf = struct.pack("<i", -7777)
+after_zero = run_grid(elf_vadd, (1, 1, 1), [0xFFFF0000, 0xFFFF0000, IO_BASE_ADDR], [0], guard_buf)
+assert struct.unpack("<i", after_zero)[0] == -7777
+print("PASS N=0 all-false mask vector_add on Coral RTL")
+
+# 4. 3D Grid：3 x 5 x 5 = 75 个逻辑 program
+elf_3d = triton.compile(ASTSource(grid_ids_3d, {"Y": "*i32"}), target=target).asm["elf"]
+out3d_buf = struct.pack("<75i", *([-1] * 75))
+after_3d = run_grid(elf_3d, (3, 5, 5), [IO_BASE_ADDR], [], out3d_buf)
+out3d = list(struct.unpack("<75i", after_3d))
+assert out3d[74] == 5442
+for pz in range(5):
+    for py in range(5):
+        for px in range(3):
+            idx = px + 3 * (py + 5 * pz)
+            assert out3d[idx] == px + 10 * py + 100 * pz + 5000
+print("PASS 3D Grid (3x5x5 = 75 logical programs) on Coral RTL")
 ```
+
+在 `triton-coral` 根目录执行：
 
 ```bash
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_grid3d.py
-```
-
-将下面的 RV32 测试驱动存为 `/tmp/coral-ch03/grid_driver.c`。它在 QEMU 内按同一顺序调用实际生成的 `vector_add.ll` 和 `grid_ids_3d.ll`，核对每个坐标对应的写回。
-
-```c
-#include <stdint.h>
-#include "task_abi.h"
-
-/* 两个函数都由第 3 章的 C++ Pass 生成，最后一个参数都是隐藏的 NcKernelArgs* context。 */
-extern void vector_add(int32_t *x, int32_t *y, int32_t *z, uint32_t n,
-                       const NcKernelArgs *ctx);
-extern void grid_ids_3d(int32_t *y, const NcKernelArgs *ctx);
-
-int main(void) {
-  /* 1. 验证 1D 尾块 Grid：N=37, BLOCK=16 -> grid=(3, 1, 1) */
-  int32_t x[37], y[37], z[40];
-  for (int i = 0; i < 37; ++i) { x[i] = i * 3 - 20; y[i] = 100 - i; }
-  for (int i = 0; i < 40; ++i) z[i] = -7777; /* 尾部 [37..39] 放保护哨兵 */
-
-  static NcKernelArgs ctx = {
-      .abi = NC_KERNEL_ABI, .size = sizeof(NcKernelArgs),
-      .program_id = {0, 0, 0}, .grid = {3, 1, 1}, .core_id = 0,
-  };
-  for (uint32_t px = 0; px < 3; ++px) {
-    ctx.program_id[0] = px;
-    vector_add(x, y, z, 37, &ctx);
-  }
-  for (int i = 0; i < 37; ++i)
-    if (z[i] != x[i] + y[i]) return 1;
-  /* 确认尾块 padding 哨兵完全未被改写。 */
-  for (int i = 37; i < 40; ++i)
-    if (z[i] != -7777) return 2;
-
-  /* 3.4 回归：精确原地写回 X，按旧输入逐项计算。 */
-  for (uint32_t px = 0; px < 3; ++px) {
-    ctx.program_id[0] = px;
-    vector_add(x, y, x, 37, &ctx);
-  }
-  for (int i = 0; i < 37; ++i)
-    if (x[i] != (i * 3 - 20) + (100 - i)) return 5;
-
-  /* 3.4 回归：N=0 仍执行一次，全假掩码使输入、输出都无访存。 */
-  ctx.grid[0] = 1;
-  ctx.program_id[0] = 0;
-  int32_t guard = -7777;
-  vector_add((void *)0, (void *)0, &guard, 0, &ctx);
-  if (guard != -7777) return 6;
-
-  /* 2. 验证 3D Grid：3x5x5 = 75 个逻辑 program */
-  int32_t out3d[75];
-  for (int i = 0; i < 75; ++i) out3d[i] = -1;
-  static NcKernelArgs ctx3 = {
-      .abi = NC_KERNEL_ABI, .size = sizeof(NcKernelArgs),
-      .program_id = {0, 0, 0}, .grid = {3, 5, 5}, .core_id = 0,
-  };
-  for (uint32_t pz = 0; pz < 5; ++pz) {
-    for (uint32_t py = 0; py < 5; ++py) {
-      for (uint32_t px = 0; px < 3; ++px) {
-        ctx3.program_id[0] = px;
-        ctx3.program_id[1] = py;
-        ctx3.program_id[2] = pz;
-        grid_ids_3d(out3d, &ctx3);
-      }
-    }
-  }
-  if (out3d[74] != 5442) return 3;
-  for (uint32_t pz = 0; pz < 5; ++pz)
-    for (uint32_t py = 0; py < 5; ++py)
-      for (uint32_t px = 0; px < 3; ++px) {
-        uint32_t idx = px + 3u * (py + 5u * pz);
-        int32_t expect = (int32_t)(px + 10u * py + 100u * pz + 5000u);
-        if (out3d[idx] != expect) return 4;
-      }
-  return 0;
-}
-```
-
-从 `triton-coral` 根目录编译并在 QEMU 上运行。C 驱动核对长度 37 的向量加法、尾部哨兵、精确原地写回、全假掩码，以及 `3 × 5 × 5` 个逻辑 program 的全部结果。
-
-```bash
-sdk=../coralnpu-compiler/out/llvm-zvt/install
-"$sdk/bin/clang" --target=riscv32-unknown-elf -march=rv32imf -mabi=ilp32 \
-  -mno-relax -O0 -ffreestanding -nostdlib --ld-path="$sdk/bin/ld.lld" \
-  -Wl,-static,-e,_start -I third_party/coral/backend/runtime \
-  /tmp/coral-ch03/qemu_start.S /tmp/coral-ch03/grid_driver.c \
-  /tmp/coral-ch03/vector_add.ll /tmp/coral-ch03/grid_ids_3d.ll \
-  -o /tmp/coral-ch03/grid-qemu.elf &&
-qemu-riscv32 /tmp/coral-ch03/grid-qemu.elf &&
-echo "PASS: 1D tail, in-place, zero length and 3D Grid verified on RV32"
+export CORAL_TUTORIAL_CH02="${CORAL_TUTORIAL:?set CORAL_TUTORIAL to .../docs/codex/triton-coral/examples}/ch02"
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/test_grid_rtl.py
 ```
 
 ## 4. 验证 TTIR 与进入边界回归
 
 ```bash
-"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py"   --stage S2 --case S2.grid.2d --case S2.grid.3d --output "$CORAL_TEST_OUT/ch03/grid-ir"
-"$CORAL_FILECHECK" "$CORAL_TUTORIAL/ir_checks.txt" --check-prefix=GRID3D   --input-file="$CORAL_TEST_OUT/ch03/grid-ir/S2.grid.3d.0.ttir"
+"$CORAL_PYTHON" "$CORAL_TUTORIAL/dump_ttir.py" \
+  --stage S2 --case S2.grid.2d --case S2.grid.3d --output "$CORAL_TEST_OUT/ch03/grid-ir"
+"$CORAL_FILECHECK" "$CORAL_TUTORIAL/ir_checks.txt" --check-prefix=GRID3D \
+  --input-file="$CORAL_TEST_OUT/ch03/grid-ir/S2.grid.3d.0.ttir"
 ```
 
 接下来进入 [3.4 覆盖长度、布局别名和 BLOCK 的正负边界](04-block-boundary.md)。

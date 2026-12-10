@@ -63,7 +63,7 @@ c[row * sc + col] = acc;
 | FP16 Attention | 先关闭 warp specialization 与 FP8。普通指针构造 descriptor，保留 shape/stride/padding。测 causal、非 causal、多 head、K/V 尾部、在线归一化，再验收完整反向。 |
 | 厂商专用和低精度分支 | FP8、`dot_scaled`、Gluon layout、TMA、GDC 单独登记能力与诊断。 |
 
-复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 9 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
+复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 10 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
 
 ### 实战拼装：FP16 Dot + `libcoral_math.a` 在线 Softmax 与 8 KiB ITCM 实测
 

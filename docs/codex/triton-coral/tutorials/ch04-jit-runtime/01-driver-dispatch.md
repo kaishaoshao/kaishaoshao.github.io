@@ -275,7 +275,7 @@ class CoralDriver(DriverBase):
 
     def get_benchmarker(self):
         # 对接 triton.autotune：返回 (fn, quantiles=...) -> list[float] | float。
-        # 第 4 章用宿主 wall-clock 先跑通 autotune 流程；第 11.2 节接入硬件 mcycle 后，
+        # 第 4 章用宿主 wall-clock 先跑通 autotune 流程；第 12.2 节接入硬件 mcycle 后，
         # 若 transport 提供 last_cycles() 则优先按设备周期排序，避免仿真耗时干扰选型。
         session = self.session
 

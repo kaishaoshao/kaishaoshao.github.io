@@ -25,7 +25,7 @@
 
 ### A. 跑通参考 RVV 套件（同一 ELF 覆盖 VLEN=128 与 VLEN=256）
 
-按 [统一命令](../../README.md#第-6-到-9-章参考测试) 设置环境，然后执行：
+按 [统一命令](../../README.md#第-6-到-10-章参考测试) 设置环境，然后执行：
 
 ```bash
 "$py" -B "$examples/ch06/run.py" --sdk "$sdk" --out "$out" --qemu "$qemu_rvv"

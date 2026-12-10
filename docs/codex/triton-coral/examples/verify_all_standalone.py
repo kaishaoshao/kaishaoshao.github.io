@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""One-command standalone verifier for the entire Triton-Coral tutorial (Ch01-Ch11).
+"""One-command standalone verifier for the entire Triton-Coral tutorial (Ch01-Ch12).
 
 Does NOT modify or depend on the user's hands-on `triton-coral` repository!
 - `--host-only`: CI-safe host checks (docs links, 44 host unit tests, ABI v2 pack,
-  FlagGems adapter, PyTorch 1-core/4-core backend, Ch09 DMA model, Ch11 overlap).
+  FlagGems adapter, PyTorch 1-core/4-core backend, Ch10 DMA model, Ch12 overlap).
 - Full mode (with `--sdk`, optional `--coralnpu` and `--qemu`): additionally runs
   Ch06 RVV codegen + RVVVectorizePipeline C++, Ch07 Coral dialect TableGen/C++,
   Ch08 libcoral_math.a ITCM + LIVE QEMU-RISCV32 Softmax/GELU/LayerNorm/RoPE,
   Ch08 26 portable leaves, Ch08 all 8 MLIR C++ optimization passes + FileCheck,
-  Ch10 CoralMem/CoralRT TableGen/C++, and Ch11 firmware/queue verification.
+  Ch11 CoralMem/CoralRT TableGen/C++, and Ch12 firmware/queue verification.
 """
 from __future__ import annotations
 
@@ -59,8 +59,8 @@ def main() -> None:
         ("ch08-flaggems", [py, "-B", str(EXAMPLES / "ch08/flaggems_adapter.py")], EXAMPLES / "ch08"),
         ("ch08-costmodel", [py, "-B", str(EXAMPLES / "ch08/coral_costmodel.py")], EXAMPLES / "ch08"),
         ("ch08-torch", [py, "-B", str(EXAMPLES / "ch08/torch_coral_backend.py")], EXAMPLES / "ch08"),
-        ("ch09-dma-model", [py, "-B", str(EXAMPLES / "ch09/check_dma_model.py")], EXAMPLES / "ch09"),
-        ("ch11-overlap", [py, "-B", str(EXAMPLES / "ch11/analyze_overlap.py")], EXAMPLES / "ch11"),
+        ("ch10-dma-model", [py, "-B", str(EXAMPLES / "ch10/check_dma_model.py")], EXAMPLES / "ch10"),
+        ("ch12-overlap", [py, "-B", str(EXAMPLES / "ch12/analyze_overlap.py")], EXAMPLES / "ch12"),
     ]
 
     with TemporaryDirectory(prefix="coral-tutorial-verify-") as tmp:
@@ -84,17 +84,17 @@ def main() -> None:
                 ("ch08-leaves", [py, "-B", str(EXAMPLES / "ch08/check_workload_leaves.py"),
                                  "--sdk", str(sdk), "--out", str(out / "ch08_leaves")], EXAMPLES / "ch08"),
                 ("ch08-8opts-lit", [py, "-B", str(EXAMPLES / "ch08/check_optimizations.py")], EXAMPLES / "ch08"),
-                ("ch12-rvv-opt", [py, "-B", str(EXAMPLES / "ch12/check_ch12_rvv.py"),
-                                   "--sdk", str(sdk)], EXAMPLES / "ch12"),
-                ("ch10-dialects", [py, "-B", str(EXAMPLES / "ch10/check_dialects.py"),
-                                   "--sdk", str(sdk), "--out", str(out / "ch10")], EXAMPLES / "ch10"),
+                ("ch09-rvv-opt", [py, "-B", str(EXAMPLES / "ch09/check_ch09_rvv.py"),
+                                   "--sdk", str(sdk)], EXAMPLES / "ch09"),
+                ("ch11-dialects", [py, "-B", str(EXAMPLES / "ch11/check_dialects.py"),
+                                   "--sdk", str(sdk), "--out", str(out / "ch11")], EXAMPLES / "ch11"),
             ])
             coralnpu = Path(args.coralnpu).resolve()
             if (coralnpu / "experiments/multicore/die/firmware/queue.c").is_file():
                 steps.append(
-                    ("ch11-firmware", [py, "-B", str(EXAMPLES / "ch11/check_firmware.py"),
+                    ("ch12-firmware", [py, "-B", str(EXAMPLES / "ch12/check_firmware.py"),
                                        "--sdk", str(sdk), "--coralnpu", str(coralnpu),
-                                       "--out", str(out / "ch11")], EXAMPLES / "ch11")
+                                       "--out", str(out / "ch12")], EXAMPLES / "ch12")
                 )
 
         passed = 0

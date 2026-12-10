@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 整数、浮点与转换 | `S1.wrap`、`S9.fp32`、`S9.bf16` | 符号、位宽、窄化、舍入、特殊值和数学函数误差。BF16 入门用例覆盖读取后扩宽。 |
 | 间接访问和排序 | `S9.gather`、`S9.scatter`、`S9.sort` | 越界、有效 lane、重复索引、并列规则及 scratch。 |
-| 原子与目标接口 | `S9.atomic-add` | 读旧值和更新、支持的操作与作用域、越界和不支持接口诊断。跨核竞争留到 ch10。 |
+| 原子与目标接口 | `S9.atomic-add` | 读旧值和更新、支持的操作与作用域、越界和不支持接口诊断。跨核竞争留到 ch11。 |
 
 原生路径保留实际指令证据；软件 lowering 在设备执行，检查运行库符号、资源和结果。额外精度格式或 descriptor 逐组合登记。对已知不支持的目标专用组合写诊断负例。
 
@@ -26,7 +26,7 @@
 
 1. 先补类型转换、形状变换和嵌套 JIT helper。用合法形状、动态 N、零迭代和非法形状做回归。
 2. 再补数学、带 combine 的归约和扫描、排序、选择与随机数。分别验证浮点误差、并列规则、固定种子和跨 VLEN 边界。
-3. 补间接访存、块指针和可移植 descriptor。先用普通访存检查 mask、stride、padding 和尾部，再进第 9 章验证 DMA。
+3. 补间接访存、块指针和可移植 descriptor。先用普通访存检查 mask、stride、padding 和尾部，再进第 10 章验证 DMA。
 4. 补齐可移植矩阵签名、单 program 原子及核内同步。矩阵核对累加类型、尾块与精度，原子核对旧值、更新和作用域。
 
 每批通过标准源码、小 kernel 与适用的上游回归。完成后继续 [8.2](02-single-core-acceptance.md) 核销覆盖表。
@@ -71,7 +71,7 @@ TRITON_BACKENDS_IN_TREE=1 "$(dirname "$CORAL_PYTHON")/lit" -v \
 
 ## 运行扩展算子的参考源码
 
-源码在 [extended.c](../../examples/ch08/extended.c)，测试在 [run.py](../../examples/ch08/run.py)。按 [统一命令](../../README.md#第-6-到-9-章参考测试) 设置环境：
+源码在 [extended.c](../../examples/ch08/extended.c)，测试在 [run.py](../../examples/ch08/run.py)。按 [统一命令](../../README.md#第-6-到-10-章参考测试) 设置环境：
 
 ```bash
 "$py" -B "$examples/ch08/run.py" --sdk "$sdk" --out "$out"

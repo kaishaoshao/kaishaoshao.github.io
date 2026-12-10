@@ -2,7 +2,7 @@
 
 ## 1. 入口与出口
 
-`S9-04` 依赖已完成的单核矩阵 `S8-04` 和类型/算子扩展 `S9-03`。本章使用 core0、共享 SRAM 和核内暂存。先签核 G9，再做第 9 章的单核 DMA，随后进入物理多核。
+`S9-04` 依赖已完成的单核矩阵 `S8-04` 和类型/算子扩展 `S9-03`。本章使用 core0、共享 SRAM 和核内暂存。先签核 G9，再做第 10 章的单核 DMA，随后进入物理多核。
 
 ## 2. 列出固定版本的单核覆盖项
 
@@ -80,7 +80,7 @@ raise SystemExit(report["status"] != "pass")
 python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 ```
 
-`report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch09 core0 多级存储](../ch09-single-core-memory/01-region-resource-model.md)。
+`report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch10 core0 多级存储](../ch10-single-core-memory/01-region-resource-model.md)。
 
 实现练习见 [8.3 FP32 Vector Add](03-official-fp32-vector-add.md)、[8.4 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md) 和 [8.5 FP16 点积与 Attention](05-fp16-dot-and-attention.md)。完成各自的构建、数值和设备断言后回到本节验收。
 
@@ -130,7 +130,7 @@ examples="$PWD/docs/codex/triton-coral/examples"
   --output /tmp/coral-gallery/numerical.json
 ```
 
-这些报告用于构建后续正式验收用例。推进时按 `FP32 add → softmax/dropout → LayerNorm fwd → FP16 dot → attention/grouped/persistent` 的依赖顺序补实现，对同一源 kernel 保存真实设备的 LLVM IR、ELF、AOT/JIT 读回和地址范围。对 backward 原子和厂商专用分支单独添加诊断及设备检验。第 9 章还要验证同一已验收 kernel 在不同位置的搬运和回写。
+这些报告用于构建后续正式验收用例。推进时按 `FP32 add → softmax/dropout → LayerNorm fwd → FP16 dot → attention/grouped/persistent` 的依赖顺序补实现，对同一源 kernel 保存真实设备的 LLVM IR、ELF、AOT/JIT 读回和地址范围。对 backward 原子和厂商专用分支单独添加诊断及设备检验。第 10 章还要验证同一已验收 kernel 在不同位置的搬运和回写。
 
 ## 6. 对接 FlagTree / FlagGems 算子库
 
@@ -156,8 +156,8 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 
 | 固定硬件边界 | 编译器与运行时侧纯软件应对方式 |
 | --- | --- |
-| **ITCM 8 KiB** | `make_elf()` 对 `libcoral_math.a` 开启 `-ffunction-sections` + `ld.lld --gc-sections`，仅链接本次 kernel 实际调用的函数，并控制循环展开；若仍吃紧，可按 [8.6 节](06-single-core-optimizations.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp) 启用 IR 级 `CoralKernelEntryPass`（或按 [11.2 节](../ch11-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 开启 ThinLTO）。 |
-| **DTCM 32 KiB** | 用 `clamp_block_size()` 缩小单块尺寸，大张量交由 [第 9 章 `coral_mem`](../ch09-single-core-memory/03-dma-ordering-visibility.md) 显式 DMA 切块进出 DTCM。 |
+| **ITCM 8 KiB** | `make_elf()` 对 `libcoral_math.a` 开启 `-ffunction-sections` + `ld.lld --gc-sections`，仅链接本次 kernel 实际调用的函数，并控制循环展开；若仍吃紧，可按 [8.6 节](06-single-core-optimizations.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp) 启用 IR 级 `CoralKernelEntryPass`（或按 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 开启 ThinLTO）。 |
+| **DTCM 32 KiB** | 用 `clamp_block_size()` 缩小单块尺寸，大张量交由 [第 10 章 `coral_mem`](../ch10-single-core-memory/03-dma-ordering-visibility.md) 显式 DMA 切块进出 DTCM。 |
 | **无原生 FP16/超越指令** | 超越函数经 `ConvertMathToLibmPass` + `libdevice.py` 收口到 [8.1 节 `libcoral_math.a`](01-type-op-extension.md)；FP16 点积经 [7.2 节 `coral.tile_mma`](../ch07-matrix-zvt/02-tile-representation.md) 路由到 `HalfMatmul.c` 软件基线。 |
 | **9+ 指针形参算子** | `select_abi_version()` 自动切入 `NcKernelArgsV4` 变长参数表；锁式反向若目标不支持跨核原子则拆分为两阶段无锁规约。 |
 
@@ -176,7 +176,7 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 
 > **关键结论**：
 > 1. **必须开启 `-ffunction-sections` + 静态库归档 + `ld.lld --gc-sections`**：如果不裁剪，整包链接 `coral_libm.o` + `PortableWorkloadLeaves.o` 就会直接吃掉 **5.1–5.4 KiB（>65% ITCM）**，稍加循环展开就会报 `section '.text' will not fit in region 'ITCM'`。
-> 2. **开启裁剪后空间极其充裕**：单个融合算子（含 `expf`/`erff`/`sqrtf` 或 FP16 点积叶函数）仅占 **512–768 B（<10% ITCM）**；若超复杂算子仍逼近 8 KiB，可依次启用 `-Os`、`-fno-unroll-loops`，以及 [11.2 节](../ch11-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 的 ThinLTO / `CoralKernelEntryPass`。
+> 2. **开启裁剪后空间极其充裕**：单个融合算子（含 `expf`/`erff`/`sqrtf` 或 FP16 点积叶函数）仅占 **512–768 B（<10% ITCM）**；若超复杂算子仍逼近 8 KiB，可依次启用 `-Os`、`-fno-unroll-loops`，以及 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 的 ThinLTO / `CoralKernelEntryPass`。
 
 下一节直接用主线后端运行 Triton 官方 FP32 Vector Add：[8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md)。
 

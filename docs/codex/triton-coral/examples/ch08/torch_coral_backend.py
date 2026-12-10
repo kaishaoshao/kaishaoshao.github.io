@@ -23,7 +23,7 @@ class CoralExecutionPolicy:
     num_cores: int = 1
     core_mask: int = 1            # 单核=0b0001 (1)，四核=0b1111 (15)
     dtcm_budget_bytes: int = 24 * 1024
-    tiered_dma: bool = False      # 单核 Ch01-08=False；片外多级存储 Ch09-11=True
+    tiered_dma: bool = False      # 单核 Ch01-08=False；片外多级存储 Ch10-12=True
 
     @property
     def default_tensor_region(self) -> str:

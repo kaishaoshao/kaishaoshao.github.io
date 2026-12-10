@@ -1,6 +1,6 @@
 // Coral Ch08.6 优化 Pass 7：零 entry.c 的 IR 级裸机入口包装与内联（CoralKernelEntryPass）
 // 挂接位置：第 2.5 / 5.6 节 LLVM Dialect 降级完成之后、导出文本 LLVM IR 之前。
-// 兑现 2.5 节与 11.2 节提出的“成熟裸机 NPU 编译器终极标准”：
+// 兑现 2.5 节与 12.2 节提出的“成熟裸机 NPU 编译器终极标准”：
 //   1) 将原始 Triton kernel（如 @vector_add）的 linkage 改为 Internal 并标注 alwaysinline，
 //      供 LLVM opt -O2/-Os 将其完整内联进 @kernel_entry，彻底消掉一层 call/ret 栈帧（省 8 KiB ITCM）；
 //   2) 直接在 LLVM Dialect 中生成 extern "C" 的 @kernel_entry(!llvm.ptr %args)：

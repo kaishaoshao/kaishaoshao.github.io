@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class CoralHardwareConfig:
-    """CoralNPU fixed microarchitecture parameters (matches Ch01-Ch11 specs)."""
+    """CoralNPU fixed microarchitecture parameters (matches Ch01-Ch12 specs)."""
     itcm_bytes: int = 8 * 1024
     dtcm_bytes: int = 32 * 1024
     stack_and_abi_reserve: int = 8 * 1024     # 4 KiB stack + 256B ABI + .data/.bss safety margin

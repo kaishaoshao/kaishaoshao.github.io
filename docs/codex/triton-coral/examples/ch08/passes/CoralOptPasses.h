@@ -13,7 +13,7 @@ namespace mlir::coral {
 // 全部 12 个 CoralNPU MLIR 编译优化 Pass 构造接口：
 //   - Ch05–Ch08 主线单核优化（8 个）：QDQ / Fusion / DTCM Tiling / Zvt Packing /
 //     Loop Interchange / Static Memory Planner / Software Pipelining / KernelEntry
-//   - Ch12 工业 NPU 实战模式扩展（4 个）：FlagTree Canonicalize / SinkI1Producers /
+//   - Ch09 工业 NPU 实战模式扩展（4 个）：FlagTree Canonicalize / SinkI1Producers /
 //     AutoBlockify / AllocMultiCache
 std::unique_ptr<Pass> createCoralQdqFusionPass();
 std::unique_ptr<Pass> createCoralLoopPtrCarryPass();

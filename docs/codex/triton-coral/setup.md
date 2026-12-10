@@ -19,7 +19,7 @@ sudo apt install -y build-essential clang lld cmake ninja-build ccache git curl 
   zlib1g-dev liblz4-dev python3.10 python3.10-venv qemu-user
 ```
 
-`qemu-user` 在 Ubuntu 22.04 上是 QEMU 6.2，不包含 RVV 1.0。第 6 章需要 7.2 静态版，命令见 [README 的第 6–9 章参考测试](README.md#第-6-到-9-章参考测试)。
+`qemu-user` 在 Ubuntu 22.04 上是 QEMU 6.2，不包含 RVV 1.0。第 6 章需要 7.2 静态版，命令见 [README 的第 6–9 章参考测试](README.md#第-6-到-10-章参考测试)。
 
 ## 2. 目录布局
 
@@ -47,8 +47,8 @@ git clone https://github.com/Learn-Compiler/coralnpu-compiler.git
 
 | 仓库 | 检出 | 用途 |
 | --- | --- | --- |
-| `triton-coral` | `dev/triton-coral`；逐字复现 1.1 时用 `4f045a9d77` | 后端主线，第 1–11 章 |
-| `coralnpu` | 第 1、7、9–11 章引用 `f9ab975c`（在 `origin/dev/ncoral-hbf-3dpim` 上）；2.6 的仿真器用 `feat/coralnpu-sim` 分支 | RTL、固件、`coral-rtl-sim` |
+| `triton-coral` | `dev/triton-coral`；逐字复现 1.1 时用 `4f045a9d77` | 后端主线，第 1–9 章（官方单核）+ 第 10–12 章（实验多核） |
+| `coralnpu` | 第 1、7、10–12 章引用 `f9ab975c`（在 `origin/dev/ncoral-hbf-3dpim` 上）；2.6 的仿真器用 `feat/coralnpu-sim` 分支 | RTL、固件、`coral-rtl-sim` |
 | `coralnpu-compiler` | `5c68026` | LLVM 24 源码与 `llvm-project-0001-add-zvt-support.patch` |
 
 ```bash
@@ -173,14 +173,14 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 | Triton | 3.9.0 | `-DTRITON_VERSION=3.9.0` |
 | nanobind | 2.10.2 | 由 `python/requirements.txt` 锁定 |
 | triton-coral | `dev/triton-coral`；1.1 基线 `4f045a9d77` | |
-| coralnpu | 第 1、7、9–11 章引用 `f9ab975c` | |
+| coralnpu | 第 1、7、10–12 章引用 `f9ab975c` | |
 | coralnpu-compiler | `5c68026` | Zvt LLVM 补丁 |
 | QEMU | 7.2.0（静态） | 仅 RVV 测试需要 |
 
 ## 8. 常见故障
 
 - **`KeyError: 'coral'`**：没有设置 `TRITON_BACKENDS_IN_TREE=1`，Triton 只发现默认后端。确认环境变量在启动 Python 前已导出。
-- **`qemu-riscv32` 报非法指令（第 6 章）**：系统 QEMU 6.2 不支持 RVV 1.0。按 [README 的 6–9 章测试](README.md#第-6-到-9-章参考测试) 下载 7.2 静态版并用 `--qemu` 指定。
+- **`qemu-riscv32` 报非法指令（第 6 章）**：系统 QEMU 6.2 不支持 RVV 1.0。按 [README 的 6–9 章测试](README.md#第-6-到-10-章参考测试) 下载 7.2 静态版并用 `--qemu` 指定。
 - **clang 版本不是 24**：Triton 构建必须使用 `$CORAL_LLVM_ROOT/bin/clang`。不要依赖系统 PATH 里的 clang，也不要把 `-mattr=...` 传给 clang（该选项属于 `llc` 与 `llvm-objdump`）。
 - **`NameError: name 'true' is not defined`**：`CoralOptions` 的默认值要用 Python 的 `True`/`False`，见 README 的常见问题。
 - **LLVM 链接被 OOM 杀死**：降低 `--parallel`，或把链接并行度单独压到 1–2。

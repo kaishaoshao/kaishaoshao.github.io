@@ -6,7 +6,7 @@ Coral 计算核执行 RV32 标量指令。本章实现 Triton 标量语法到这
 >
 > **本章边界说明**：
 > - 正式后端主线实现：所有改动直接落入 `triton-coral/third_party/coral/`。
-> - ELF32 `PT_LOAD` 段解析器放在 [第 4 章 4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 随运行时装载器一起实现；单核多级存储与后续多核队列放在 [第 9 章](../ch09-single-core-memory/README.md) 与 [第 10 章](../ch10-multicore-rt/README.md)。
+> - ELF32 `PT_LOAD` 段解析器放在 [第 4 章 4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 随运行时装载器一起实现；单核多级存储与后续多核队列放在 [第 10 章](../ch10-single-core-memory/README.md) 与 [第 11 章](../ch11-multicore-rt/README.md)。
 
 ## 本章小节目录
 

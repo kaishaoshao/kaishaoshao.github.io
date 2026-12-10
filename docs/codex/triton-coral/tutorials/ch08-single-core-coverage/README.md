@@ -18,6 +18,5 @@
 ## 导航
 
 - 上一章：[第 7 章：单核矩阵语义与 Zvt](../ch07-matrix-zvt/README.md)
-- 下一章：[第 9 章：单核多级存储与显式 DMA（coral_mem）](../ch09-single-core-memory/README.md)
-- 进阶拓展（可学完 8.6 后跳读）：[第 12 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch12-industrial-opt-patterns/README.md)
+- 下一章（官方单核收官）：[第 9 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch09-industrial-opt-patterns/README.md)
 - 返回：[全书总目录](../../README.md)

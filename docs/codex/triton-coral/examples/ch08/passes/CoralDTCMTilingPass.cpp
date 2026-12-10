@@ -2,7 +2,7 @@
 // 挂接位置：Tensor 级 Linalg（第 5.5 节 Bufferization 之前 / 第 7.2 节矩阵降级之前）。
 // 硬件预算公式：
 //   单核可用 DTCM = 32 KiB - 256 B (ABI 帧) - 4 KiB (栈区) = 28,416 B (~27.7 KiB)
-//   双缓冲（Ch11.3）下每 lane 可用预算折半至 ~13.8 KiB。
+//   双缓冲（Ch12.3）下每 lane 可用预算折半至 ~13.8 KiB。
 //   对 Matmul(M,N,K)：T_M*T_K*sizeof(A) + T_K*T_N*sizeof(B) + T_M*T_N*sizeof(C) <= dtcmBudgetBytes。
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"

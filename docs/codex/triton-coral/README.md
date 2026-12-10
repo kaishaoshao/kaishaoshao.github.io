@@ -107,7 +107,7 @@
 - [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md) `[待工程落地]`
 - [8.5 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md) `[待工程落地]`
 - [8.6 节：单核编译器进阶优化总览与 IR 级入口内联](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) `[本地已验证]`
-- [8.7 节：从 FlagTree / SpacemiT 借鉴 RISC-V NPU 编译器实战模式与 RVV/Zvt 深度优化](tutorials/ch08-single-core-coverage/07-flagtree-spacemit-patterns.md) `[本地已验证]`
+- [8.7 节：从 FlagTree（SpacemiT）与 Triton-Ascend 借鉴 NPU 编译器实战模式与 RVV/Zvt 深度优化](tutorials/ch08-single-core-coverage/07-flagtree-spacemit-patterns.md) `[本地已验证]`
 
 ---
 

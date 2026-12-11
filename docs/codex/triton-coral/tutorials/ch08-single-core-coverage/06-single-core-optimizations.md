@@ -35,7 +35,7 @@ OneShotBufferize (第 5.5 节)
 | **7. IR 级入口内联** | [CoralKernelEntryPass.cpp](../../examples/ch08/passes/CoralKernelEntryPass.cpp) | `vec_add` 裸机入口（`entry.o + kernel.o` vs 单模块） | `144 B` `.text`、37 条指令、1 次 `call`、多 1 次 `clang` 进程 | **`100 B` `.text`**、**26 条指令**、**0 次 `call`**、零 `entry.c` | **原始 `.text` −30.6%**，**指令数 −29.7%**，零外部 `entry.c` |
 | **8. INT8 QDQ 量化融合** | [CoralQdqFusionPass.cpp](../../examples/ch08/passes/CoralQdqFusionPass.cpp) | 量化 Linear（`dequant(i8)→FP32 matmul`） | 输入膨胀为 FP32（4,096 B/tile），无法命中 Zvt 硬件 | 重写为原生 INT8→INT32 `matmul`（1,024 B/tile）+ 合并缩放 Epilogue | **输入 DTCM −75.0%**，直接解锁 Zvt INT8 硬件加速 |
 
-> **如何一键复现上表全部数据**：见本节 [第 11 节验证脚本](#11-一键编译验证与前后数据复现)。
+> **如何一键复现上表全部数据**：见本节 [第 11 节验证脚本](#12-一键编译验证与前后数据复现)。
 
 ---
 
@@ -294,7 +294,7 @@ PyTorch / ONNX 量化模型常以“反量化（`i8 → f32`）+ FP32 `matmul`�
 1. 硬件原生 INT8 × INT8 → INT32 `linalg.matmul`（`A/B` 仅占 `1,024 B`，**输入 DTCM −75.0%**，直接命中第 7.2 节 `coral.tile_mma`）；
 2. 将两个输入缩放因子合并为 `combined_scale = scale_a * scale_b`，在输出 Epilogue `linalg.generic` 中一次性完成 `sitofp(acc_i32) * combined_scale + init_c`，还可继续与下游 `bias`/`relu`/`requant` 融合。
 
-统一 Pass 注册头文件见 [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h)，可直接接入 `triton-opt` 暴露 `--coral-*` 全部 8 个命令行开关。
+统一 Pass 注册头文件见 [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h)，可直接接入 `triton-opt` 暴露 `--coral-*` 全部 12 个命令行开关（本章 8 个单核主线 Pass + 第 9 章 4 个工业 NPU 扩展 Pass）。
 
 ---
 
@@ -315,20 +315,20 @@ python3 -B docs/codex/triton-coral/examples/ch08/torch_coral_backend.py
 
 ---
 
-## 10.5 在你的 `triton-coral` 仓库中挂接全部 8 个优化 Pass
+## 11. 在你的 `triton-coral` 仓库中挂接全部优化 Pass
 
 当你在 `triton-coral` 中完成了第 5–7 章结构化/RVV/Zvt 主线后，可以按以下步骤把 `examples/ch08/passes/` 里的 8 个优化 Pass 与 `libdevice.py` 一次性并入工程：
 
 1. **拷贝源码**：将 `examples/ch08/passes/*.{h,cpp}` 复制到 `third_party/coral/lib/TritonCoralToLLVM/`，把 `examples/ch08/libdevice.py`、`flaggems_adapter.py`、`torch_coral_backend.py` 复制到 `third_party/coral/backend/`，把 `examples/ch08/coral_libm.c` 与 `abi_v4_table.h` 复制到 `third_party/coral/backend/runtime/`。
-2. **CMake 注册**：在 `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt` 加入 8 个 `.cpp` 文件，并确认链接 `MLIRTensorTilingInterfaceImpl`、`MLIRBufferizationAllExtensions`、`MLIRMathToLibm`、`MLIRAffineToStandard`。
+2. **CMake 注册**：在 `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt` 加入本章的 8 个 `.cpp` 文件（若同步接入第 9 章 4 个工业 Pass，则共 10 个 `.cpp` 文件），并确认链接 `MLIRTensorTilingInterfaceImpl`、`MLIRBufferizationAllExtensions`、`MLIRMathToLibm`、`MLIRAffineToStandard`。
 3. **`triton_coral.cc` 暴露 Pass 开关**：依次注册 `add_qdq_fusion`、`add_elementwise_fusion`、`add_dtcm_tiling`、`add_zvt_packing`、`add_loop_interchange`、`add_static_memory_planner`、`add_software_pipelining`、`add_kernel_entry`，并在 `CoralBackend.get_module_map()` 返回 `{"triton.language.extra.libdevice": libdevice}`。
 4. **链接 `libcoral_math.a`**：在 `compiler.py::make_elf()` 中用 `-ffunction-sections -fdata-sections -fno-builtin` 编译 `coral_libm.c`，并通过 `ld.lld --gc-sections` 静态裁剪未调用的数学函数，保证 ITCM 始终低于 8 KiB。
 
-## 11. 一键编译验证与前后数据复现
+## 12. 一键编译验证与前后数据复现
 
 在教程仓库根目录运行 [examples/ch08/check_optimizations.py](../../examples/ch08/check_optimizations.py)，它会一次性完成：
-1. 用锁定 LLVM 24 `clang++ -std=c++20 -Wall -Wextra -Werror` 编译校验 `examples/ch08/passes/` 下全部 **8 个 C++ Pass**；
-2. 用 `mlir-opt` + `mlir-translate` + `opt` + `llc` + `llvm-size`（`riscv32`）逐一跑通上述 **7 组优化前/后实验**并断言全部收益成立：
+1. 用锁定 LLVM 24 `clang++ -std=c++20 -Wall -Wextra -Werror` 编译校验 `examples/ch08/passes/` 下全部 **10 个 C++ Pass 源文件（共 12 个 Pass，含本章 8 个 + 第 9 章 4 个）**；
+2. 用 `mlir-opt` + `mlir-translate` + `opt` + `llc` + `llvm-size`（`riscv32`）逐一跑通上述 **8 组优化前/后实验与 `FileCheck` 回归**并断言全部收益成立：
 
 ```bash
 workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
@@ -338,7 +338,7 @@ python3 -B docs/codex/triton-coral/examples/ch08/check_optimizations.py   --sdk 
 预期输出：
 
 ```text
-PASS C++ passes (-Wall -Wextra -Werror): CoralDTCMTilingPass.cpp, CoralElementwiseFusion.cpp, CoralKernelEntryPass.cpp, CoralLoopInterchangePass.cpp, CoralQdqFusionPass.cpp, CoralSoftwarePipeliningPass.cpp, CoralStaticMemoryPlanner.cpp, CoralZvtPackingPass.cpp
+PASS C++ passes (-Wall -Wextra -Werror): CoralAscendOptPasses.cpp, CoralDTCMTilingPass.cpp, CoralElementwiseFusion.cpp, CoralKernelEntryPass.cpp, CoralLoopInterchangePass.cpp, CoralLoopPtrCarryPass.cpp, CoralQdqFusionPass.cpp, CoralSoftwarePipeliningPass.cpp, CoralStaticMemoryPlanner.cpp, CoralZvtPackingPass.cpp
 PASS Opt1 Fusion: allocs 3->1, DTCM 3072B->1024B, generics 3->1, RV32 insns 87->66
 PASS Opt2 DTCM Tiling: working set 81920B->2048B (-97.5%), loops=3
 PASS Opt3 Static Memory Reuse: DTCM 16384B->8192B (-50.0%), malloc calls 4->0, RV32 insns 90->63
@@ -349,6 +349,6 @@ PASS Opt7 IR KernelEntry Inlining: .text 144B->100B, insns 37->26, calls 1->0
 PASS Opt8 QDQ Fusion + FileCheck lit: input DTCM 4096B->1024B (-75.0%), FileCheck(FUSE + LICM)=PASS
 ```
 
-> **挂接建议**：等你的主线后端跑通第 5 章（[5.6 节](../ch05-structured-tts/06-converge-structured.md)）与第 7 章（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md)）后，即可按需把 `examples/ch08/passes/` 中的 8 个 C++ Pass（含 `CoralOptPasses.h`） 直接并入 `third_party/coral/lib/TritonCoralToLLVM/`，后续进入片外分层存储与物理多核阶段时，可结合 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md) 的设备 `mcycle`/`minstret` 计数器做硬件周期级对照。
+> **挂接建议**：等你的主线后端跑通第 5 章（[5.6 节](../ch05-structured-tts/06-converge-structured.md)）与第 7 章（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md)）后，即可按需把 `examples/ch08/passes/` 中的全部 10 个 C++ Pass 源文件（共 12 个 Pass，含 `CoralOptPasses.h`）直接并入 `third_party/coral/lib/TritonCoralToLLVM/`，后续进入片外分层存储与物理多核阶段时，可结合 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md) 的设备 `mcycle`/`minstret` 计数器做硬件周期级对照。
 
 下一章作为**官方单核 CoralNPU 的生产级优化收官章**，横向对标 FlagTree（SpacemiT）与 Triton-Ascend，以全量无删减代码补齐中端避坑、RVV 向量累加/LMUL（−80.8%）、Zvt `mmt4d`、DTCM 压峰与静态 Roofline 代价模型：**[第 9 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch09-industrial-opt-patterns/README.md)**。

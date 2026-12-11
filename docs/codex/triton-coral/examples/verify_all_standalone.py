@@ -2,13 +2,16 @@
 """One-command standalone verifier for the entire Triton-Coral tutorial (Ch01-Ch12).
 
 Does NOT modify or depend on the user's hands-on `triton-coral` repository!
-- `--host-only`: CI-safe host checks (docs links, 44 host unit tests, ABI v2 pack,
-  FlagGems adapter, PyTorch 1-core/4-core backend, Ch10 DMA model, Ch12 overlap).
-- Full mode (with `--sdk`, optional `--coralnpu` and `--qemu`): additionally runs
-  Ch06 RVV codegen + RVVVectorizePipeline C++, Ch07 Coral dialect TableGen/C++,
-  Ch08 libcoral_math.a ITCM + LIVE QEMU-RISCV32 Softmax/GELU/LayerNorm/RoPE,
-  Ch08 26 portable leaves, Ch08 all 8 MLIR C++ optimization passes + FileCheck,
-  Ch11 CoralMem/CoralRT TableGen/C++, and Ch12 firmware/queue verification.
+- `--host-only`: zero-toolchain host checks (74 docs links/anchors, 44 host unit tests,
+  ABI v2 pack, Ch04 runtime host check, FlagGems adapter, Roofline costmodel,
+  PyTorch 1-core/4-core backend, Ch10 DMA model, Ch12 overlap).
+- Full mode (with `--sdk`, optional `--coralnpu`, `--qemu`, `--rtl-sim`): additionally runs
+  Ch05 6-Op tts dialect + extra Ch05/06/08 standalone C++ passes (-Wall -Wextra -Werror),
+  Ch06 RVV codegen, Ch07 Coral dialect TableGen/C++, Ch08 libcoral_math.a ITCM + QEMU,
+  Ch08 26 portable leaves, Ch08/09 all 10 MLIR C++ pass files + FileCheck,
+  Ch09 RVV vector-accumulator & LMUL assembly gate, Ch11 CoralMem/CoralRT TableGen/C++,
+  Ch12 firmware/queue verification, and (when `--rtl-sim` is passed) a live bare-metal
+  ABI v2 ELF smoke test on Verilator RTL (`coral-rvv-sim`).
 """
 from __future__ import annotations
 
@@ -46,6 +49,11 @@ def main() -> None:
         default=os.environ.get("CORALNPU_ROOT") or str(Path.home() / "work/coral/coralnpu"),
     )
     parser.add_argument("--qemu", default="/usr/bin/qemu-riscv32")
+    parser.add_argument(
+        "--rtl-sim",
+        default=None,
+        help="Optional path to coral-rvv-sim (pass 'auto' to resolve $CORAL_RTL_SIM or $coralnpu/out/coral-sim/bin/coral-rvv-sim)",
+    )
     args = parser.parse_args()
 
     py = sys.executable
@@ -56,6 +64,7 @@ def main() -> None:
         ("docs-check", [py, "-B", str(EXAMPLES / "check_docs.py")], EXAMPLES.parent),
         ("host-unittest", [py, "-B", "-m", "unittest", "discover", "-s", str(EXAMPLES), "-p", "test_suite.py"], EXAMPLES),
         ("ch02-pack", [py, "-B", str(EXAMPLES / "ch02/check_pack.py")], EXAMPLES / "ch02"),
+        ("ch04-runtime", [py, "-B", str(EXAMPLES / "ch04/check_runtime_host.py")], EXAMPLES / "ch04"),
         ("ch08-flaggems", [py, "-B", str(EXAMPLES / "ch08/flaggems_adapter.py")], EXAMPLES / "ch08"),
         ("ch08-costmodel", [py, "-B", str(EXAMPLES / "ch08/coral_costmodel.py")], EXAMPLES / "ch08"),
         ("ch08-torch", [py, "-B", str(EXAMPLES / "ch08/torch_coral_backend.py")], EXAMPLES / "ch08"),
@@ -74,7 +83,9 @@ def main() -> None:
 
             steps.extend([
                 ("ch05-tts-dialect", [py, "-B", str(EXAMPLES / "ch05/check_tts_dialect.py"),
-                              "--sdk", str(sdk), "--out", str(out / "ch05")], EXAMPLES / "ch05"),
+                                      "--sdk", str(sdk), "--out", str(out / "ch05")], EXAMPLES / "ch05"),
+                ("ch05-08-cpps", [py, "-B", str(EXAMPLES / "check_extra_cpps.py"),
+                                  "--sdk", str(sdk)], EXAMPLES),
                 ("ch06-rvv", [py, "-B", str(EXAMPLES / "ch06/check_rvv_codegen.py"),
                               "--sdk", str(sdk), "--out", str(out / "ch06")], EXAMPLES / "ch06"),
                 ("ch07-dialect", [py, "-B", str(EXAMPLES / "ch07/check_coral_dialect.py"),
@@ -83,9 +94,9 @@ def main() -> None:
                                     "--sdk", str(sdk), "--qemu", args.qemu, "--out", str(out / "ch08_libm")], EXAMPLES / "ch08"),
                 ("ch08-leaves", [py, "-B", str(EXAMPLES / "ch08/check_workload_leaves.py"),
                                  "--sdk", str(sdk), "--out", str(out / "ch08_leaves")], EXAMPLES / "ch08"),
-                ("ch08-8opts-lit", [py, "-B", str(EXAMPLES / "ch08/check_optimizations.py")], EXAMPLES / "ch08"),
+                ("ch08-12opts-lit", [py, "-B", str(EXAMPLES / "ch08/check_optimizations.py")], EXAMPLES / "ch08"),
                 ("ch09-rvv-opt", [py, "-B", str(EXAMPLES / "ch09/check_ch09_rvv.py"),
-                                   "--sdk", str(sdk)], EXAMPLES / "ch09"),
+                                  "--sdk", str(sdk)], EXAMPLES / "ch09"),
                 ("ch11-dialects", [py, "-B", str(EXAMPLES / "ch11/check_dialects.py"),
                                    "--sdk", str(sdk), "--out", str(out / "ch11")], EXAMPLES / "ch11"),
             ])
@@ -95,6 +106,16 @@ def main() -> None:
                     ("ch12-firmware", [py, "-B", str(EXAMPLES / "ch12/check_firmware.py"),
                                        "--sdk", str(sdk), "--coralnpu", str(coralnpu),
                                        "--out", str(out / "ch12")], EXAMPLES / "ch12")
+                )
+            if args.rtl_sim:
+                rtl_path = (
+                    Path(os.environ.get("CORAL_RTL_SIM") or (coralnpu / "out/coral-sim/bin/coral-rvv-sim"))
+                    if args.rtl_sim == "auto"
+                    else Path(args.rtl_sim)
+                ).resolve()
+                steps.append(
+                    ("ch04-rtl-smoke", [py, "-B", str(EXAMPLES / "ch04/check_rtl_smoke.py"),
+                                        "--sdk", str(sdk), "--rtl-sim", str(rtl_path)], EXAMPLES / "ch04")
                 )
 
         passed = 0

@@ -66,6 +66,29 @@ def Coral_TileMmaOp : Op<Coral_Dialect, "tile_mma"> {
 #endif // CORAL_DIALECT_TD
 ```
 
+### Step 1.5 方言声明头文件：`include/Dialect/Coral/Coral.h`
+
+```cpp
+#ifndef CORAL_DIALECT_H
+#define CORAL_DIALECT_H
+
+#include "mlir/Bytecode/BytecodeOpInterface.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Dialect.h"
+#include "mlir/IR/ImplicitLocOpBuilder.h"
+#include "mlir/IR/OpDefinition.h"
+#include "mlir/IR/OpImplementation.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+
+// 引入 TableGen 生成的方言类与 Op 类声明。
+#include "CoralDialect.h.inc"
+#define GET_OP_CLASSES
+#include "CoralOps.h.inc"
+
+#endif // CORAL_DIALECT_H
+```
+
 ### Step 2 方言注册与 Verifier：`lib/Dialect/Coral/Coral.cpp`
 
 ```cpp
@@ -178,9 +201,27 @@ void addCoralStandardLLVM(mlir::PassManager &pm) {
   //            阶段 2: coral.tile_mma -> func.call @coral_zvt_accumulate_i8 / @coral_accumulate_f16
   pm.addPass(mlir::coral::createLowerCoralTilePass());
 
-  // [沿用 5.6 + 6.1] 其余 Linalg/Vector/MemRef/SCF/Arith 照常降到 RV32 LLVM 方言
+  // [完整沿用 5.6 + 6.1] 其余 Linalg/Math/SCF/MemRef/Affine/Arith 全部降到 RV32 LLVM 方言
   pm.addNestedPass<mlir::func::FuncOp>(mlir::createConvertLinalgToLoopsPass());
-  ...
+  pm.addPass(mlir::createConvertMathToLibmPass());
+  pm.addPass(mlir::createSCFToControlFlowPass());
+  pm.addPass(mlir::memref::createExpandStridedMetadataPass());
+  pm.addPass(mlir::createLowerAffinePass());
+
+  // 统一强制 indexBitwidth = 32，防止 RV32 指针与 MemRef 描述符退化成 64 位
+  mlir::FinalizeMemRefToLLVMConversionPassOptions memrefOptions;
+  mlir::ArithToLLVMConversionPassOptions arithOptions;
+  mlir::ConvertFuncToLLVMPassOptions funcOptions;
+  mlir::ConvertControlFlowToLLVMPassOptions cfOptions;
+  memrefOptions.indexBitwidth = arithOptions.indexBitwidth = 32;
+  funcOptions.indexBitwidth = cfOptions.indexBitwidth = 32;
+  pm.addPass(mlir::createFinalizeMemRefToLLVMConversionPass(memrefOptions));
+  pm.addPass(mlir::createArithToLLVMConversionPass(arithOptions));
+  pm.addPass(mlir::createConvertMathToLLVMPass());
+  pm.addPass(mlir::createConvertFuncToLLVMPass(funcOptions));
+  pm.addPass(mlir::createConvertControlFlowToLLVMPass(cfOptions));
+  pm.addPass(mlir::createUBToLLVMConversionPass());
+  pm.addPass(mlir::createReconcileUnrealizedCastsPass());
 }
 ```
 
@@ -291,6 +332,28 @@ struct DeviceMatmul : mlir::OpRewritePattern<mlir::linalg::MatmulOp> {
 void addCoralDeviceMatmulPattern(mlir::RewritePatternSet &patterns) {
   patterns.add<DeviceMatmul>(patterns.getContext());
 }
+```
+
+### `MatrixDescriptor.h`
+
+```cpp
+#ifndef CORAL_TUTORIAL_MATRIX_DESCRIPTOR_H
+#define CORAL_TUTORIAL_MATRIX_DESCRIPTOR_H
+#include <stdint.h>
+
+// Unpacked rank-2 descriptor for the standard index32 Func-to-LLVM C wrapper.
+typedef struct {
+  void *allocated;
+  void *aligned;
+  int32_t offset;
+  int32_t sizes[2];
+  int32_t strides[2];
+} MatrixDescriptor;
+
+#if defined(__riscv) && __riscv_xlen == 32
+_Static_assert(sizeof(MatrixDescriptor) == 28, "RV32 ranked memref ABI");
+#endif
+#endif
 ```
 
 ### `LowerCoralTile.h`

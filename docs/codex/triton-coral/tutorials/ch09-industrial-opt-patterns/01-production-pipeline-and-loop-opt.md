@@ -248,7 +248,14 @@ std::unique_ptr<Pass> createCoralLoopPtrCarryPass() {
 add_triton_library(TritonCoralOptPasses
   CoralLoopPtrCarryPass.cpp
   CoralAscendOptPasses.cpp
-  # ... 其余 Ch05–Ch08 优化 Pass
+  CoralQdqFusionPass.cpp
+  CoralElementwiseFusion.cpp
+  CoralDTCMTilingPass.cpp
+  CoralZvtPackingPass.cpp
+  CoralLoopInterchangePass.cpp
+  CoralStaticMemoryPlanner.cpp
+  CoralSoftwarePipeliningPass.cpp
+  CoralKernelEntryPass.cpp
   LINK_LIBS PUBLIC
     MLIRArithDialect
     MLIRFuncDialect

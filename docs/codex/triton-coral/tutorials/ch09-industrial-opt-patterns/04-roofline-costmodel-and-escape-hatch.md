@@ -316,11 +316,16 @@ struct TileMmaBufferizableInterface
 @triton.jit
 def flash_attn_coral_kernel(Q_ptr, K_ptr, V_ptr, O_ptr, stride_m, BLOCK_M: tl.constexpr):
     pid = tl.program_id(0)
-    # 1. 外层地址计算与 DMA 加载由 Triton-Coral 自动完成（Ch05 + Ch10）
-    q_tile = tl.load(Q_ptr + pid * stride_m + tl.arange(0, BLOCK_M))
-    # 2. 热点内循环通过微核符号调用预先验证好的 RVV/Zvt 汇编微核（如 9.2 节风格）
-    #    编译后经 LLVM Linker 直接与 libcoral_microkernels.a 静态链接（零运行时开销！）
-    ...
+    offs = pid * stride_m + tl.arange(0, BLOCK_M)
+    # 1. 外层地址计算与 DTCM 加载由 Triton-Coral 自动完成（Ch05 + Ch10）
+    q_tile = tl.load(Q_ptr + offs)
+    k_tile = tl.load(K_ptr + offs)
+    v_tile = tl.load(V_ptr + offs)
+    # 2. 热点内循环通过 extern_elementwise / 内联微核符号调用预先验证好的 RVV/Zvt 汇编微核
+    #    （如 9.2 节风格，编译后经 lld 直接与 libcoral_microkernels.a 静态链接，零运行时开销！）
+    scores = tl.extra.coral.zvt_qk_16x16x32(q_tile, k_tile)
+    out_tile = tl.extra.coral.rvv_online_softmax_pv(scores, v_tile)
+    tl.store(O_ptr + offs, out_tile)
 ```
 
 ---

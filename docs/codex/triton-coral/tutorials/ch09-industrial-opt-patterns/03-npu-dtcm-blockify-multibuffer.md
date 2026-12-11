@@ -21,13 +21,13 @@
 %m1 = arith.cmpi slt, %offs, %n : tensor<256xi32>
 %m2 = arith.cmpi sge, %offs, %zero : tensor<256xi32>
 %mask = arith.andi %m1, %m2 : tensor<256xi1>
-%tmp1 = linalg.generic ... // 重计算（Softmax / Matmul）
-%tmp2 = linalg.generic ... // 活跃内存峰值叠加了 %mask！
+%tmp1 = math.exp %x : tensor<256xf32>
+%tmp2 = arith.mulf %tmp1, %inv_sum : tensor<256xf32>
 %out = arith.select %mask, %tmp2, %zero_f : tensor<256xi1>, tensor<256xf32>
 
 // 【优化后】：逆后序下沉，%m1 → %m2 → %mask 整链紧贴 %out，生存期缩至 3 条指令！
-%tmp1 = linalg.generic ...
-%tmp2 = linalg.generic ...
+%tmp1 = math.exp %x : tensor<256xf32>
+%tmp2 = arith.mulf %tmp1, %inv_sum : tensor<256xf32>
 %m1 = arith.cmpi slt, %offs, %n : tensor<256xi32>
 %m2 = arith.cmpi sge, %offs, %zero : tensor<256xi32>
 %mask = arith.andi %m1, %m2 : tensor<256xi1>
@@ -56,19 +56,37 @@
 
 ```mlir
 // 【优化前】：每个 Program 单独启动 1 次（grid = 1024 时提交 1024 个任务）
-func.func @vec_add(%pid: index, %total: index, %a: memref<?xf32>, %b: memref<?xf32>) {
+func.func @vec_add(%pid: index, %total: index, %a: memref<?xf32>, %b: memref<?xf32>, %out: memref<?xf32>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c256 = arith.constant 256 : index
   %off = arith.muli %pid, %c256 : index
-  // ... 计算第 %pid 个块 ...
+  scf.for %i = %c0 to %c256 step %c1 {
+    %idx = arith.addi %off, %i : index
+    %va = memref.load %a[%idx] : memref<?xf32>
+    %vb = memref.load %b[%idx] : memref<?xf32>
+    %vs = arith.addf %va, %vb : f32
+    memref.store %vs, %out[%idx] : memref<?xf32>
+  }
   return
 }
 
 // 【优化后】：Persistent Kernel（永远只向 4 个物理核提交 4 个任务！）
-func.func @vec_add(%core_id: index, %total: index, %a: memref<?xf32>, %b: memref<?xf32>)
+func.func @vec_add(%core_id: index, %total: index, %a: memref<?xf32>, %b: memref<?xf32>, %out: memref<?xf32>)
     attributes {coral.blockified = 4 : i64} {
   %c4 = arith.constant 4 : index
   scf.for %pid = %core_id to %total step %c4 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
     %off = arith.muli %pid, %c256 : index
-    // ... 连续处理 %core_id, %core_id + 4, %core_id + 8, ...
+    scf.for %i = %c0 to %c256 step %c1 {
+      %idx = arith.addi %off, %i : index
+      %va = memref.load %a[%idx] : memref<?xf32>
+      %vb = memref.load %b[%idx] : memref<?xf32>
+      %vs = arith.addf %va, %vb : f32
+      memref.store %vs, %out[%idx] : memref<?xf32>
+    }
   }
   return
 }

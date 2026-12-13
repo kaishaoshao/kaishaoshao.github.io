@@ -71,6 +71,122 @@ def CoralMem_CopyOp : Op<CoralMem_Dialect, "copy"> {
 3. 源/目标涉及 `"dtcm"` 时必须提供合法 `owner`（本章限定 `owner == 0`）；
 4. 仅允许合法区域名（`hbf`、`dram`、`sram`、`dtcm`），提前拦截拼写或越权搬运。
 
+### 完整源码：`CoralMem.td`、`CoralMem.h`、`CoralMem.cpp` 与 `boot_checks.h`
+
+```tablegen
+// examples/ch10/CoralMem.td
+#ifndef CORAL_MEM_TD
+#define CORAL_MEM_TD
+include "CoralRT.td"
+
+def CoralMem_Dialect : Dialect {
+  let name = "coral_mem";
+  let cppNamespace = "::mlir::coral::mem";
+  let dependentDialects = ["::mlir::coral::rt::CoralRTDialect"];
+}
+
+def CoralMem_CopyOp : Op<CoralMem_Dialect, "copy"> {
+  let arguments = (ins I32:$source, I32:$target, I32Attr:$bytes,
+                       StrAttr:$from_region, StrAttr:$to_region,
+                       OptionalAttr<I32Attr>:$owner, Variadic<CoralRT_Event>:$dependencies);
+  let results = (outs CoralRT_Event:$done);
+  let hasVerifier = 1;
+}
+#endif
+```
+
+```cpp
+// examples/ch10/CoralMem.h
+#ifndef CORAL_MEM_H
+#define CORAL_MEM_H
+#include "CoralRT.h"
+#include "CoralMemDialect.h.inc"
+#define GET_OP_CLASSES
+#include "CoralMemOps.h.inc"
+#endif
+```
+
+```cpp
+// examples/ch10/CoralMem.cpp
+#include "CoralMem.h"
+#include "mlir/IR/Matchers.h"
+
+#include "CoralMemDialect.cpp.inc"
+#define GET_OP_CLASSES
+#include "CoralMemOps.cpp.inc"
+
+using namespace mlir;
+using namespace mlir::coral::mem;
+
+void CoralMemDialect::initialize() {
+  addOperations<
+#define GET_OP_LIST
+#include "CoralMemOps.cpp.inc"
+      >();
+}
+
+LogicalResult CopyOp::verify() {
+  StringRef from = getFromRegion(), to = getToRegion();
+  if (!((from == "hbf" && to == "dram") ||
+        (from == "dram" && to == "dtcm") ||
+        (from == "dtcm" && to == "dram")))
+    return emitOpError("requires an HBF-to-DRAM or DRAM/DTCM route");
+  int64_t bytes = getBytesAttr().getInt();
+  if (bytes <= 0 || bytes % 4)
+    return emitOpError("requires a nonzero four-byte-aligned span");
+  bool privateSide = from == "dtcm" || to == "dtcm";
+  auto owner = getOwner();
+  if (privateSide != owner.has_value() || (owner && *owner > 3))
+    return emitOpError("requires a valid owner exactly when using DTCM");
+  auto deps = getDependencies();
+  if (deps.size() > 2 || (deps.size() == 2 && deps[0] == deps[1]))
+    return emitOpError("requires at most two distinct predecessor events");
+  for (Value address : {getSource(), getTarget()}) {
+    IntegerAttr constant;
+    if (matchPattern(address, m_Constant(&constant)) && constant.getInt() % 4)
+      return emitOpError("requires four-byte-aligned addresses");
+  }
+  return success();
+}
+```
+
+```c
+// examples/ch10/boot_checks.h
+/* Included after the plan, kernel image and independent expected output. */
+void control_main(void) {
+  const uint32_t csr = coral_address(0, CLUSTER_CSR_ADDRESS);
+  const uint32_t output = 0x60020000u;
+  const uint32_t guard = 0x5aa55aa5u;
+  if (read32(SYSTEM_BASE + SYS_ID) != 0x434f5241u)
+    die_finish(DIE_BAD_CONFIG);
+  write32(csr, 3);
+  for (unsigned i = 0; i < sizeof(kernel_segments) / sizeof(kernel_segments[0]); ++i) {
+    const Segment *segment = &kernel_segments[i];
+    for (unsigned j = 0; j < segment->words; ++j) {
+      uint32_t addr = coral_address(0, segment->addr + 4u*j);
+      write32(addr, segment->data[j]);
+      if (read32(addr) != segment->data[j])
+        die_finish(DIE_BAD_RESULT);
+    }
+  }
+  write32(output - 4u, guard);
+  write32(output + 4u * COUNT, guard);
+  for (unsigned i = 0; i < COUNT; ++i)
+    write32(output + 4u*i, 0xdeadbeefu);
+  uint32_t before = read32(SYSTEM_BASE + SYS_LAUNCHES);
+  uint32_t error = run_generated_plan(ENTRY);
+  if (error)
+    die_finish(error);
+  if (read32(SYSTEM_BASE + SYS_LAUNCHES) - before != GRID ||
+      read32(output - 4u) != guard || read32(output + 4u * COUNT) != guard)
+    die_finish(DIE_BAD_RESULT);
+  for (unsigned i = 0; i < COUNT; ++i)
+    if (read32(output + 4u*i) != expected_output[i])
+      die_finish(DIE_BAD_RESULT);
+  die_finish(DIE_PASS);
+}
+```
+
 ## 4. 测试与验证代码
 使用固定 SDK 构建并运行现有模型。下列命令复跑该仓库的功能验证。
 

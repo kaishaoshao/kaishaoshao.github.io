@@ -44,24 +44,84 @@ need(not any(a["core"] == b["core"] and overlap(a, b) for b in launches[i + 1:])
 多核语义不漂移的关键，在于控制核固件 [mmio_backend.c](../../examples/ch11/mmio_backend.c) 严格区分**逻辑三维坐标**与**目标物理核寄存器窗口**：
 
 ```c
-/* 节选自 examples/ch11/mmio_backend.c::start_task() */
-unsigned core = (unsigned)__builtin_ctz(task->core_mask); // 每次提交严格单比特选中 1 颗核
-CoralGrid coord;
-if (coral_grid_coord(context->grid, task->program_id, &coord)) return NC_INVALID;
+// 完整源码：examples/ch11/mmio_backend.c
+// Build in the PicoRV32 control firmware against the pinned platform header.
+#include "dispatch.h"
+#include "platform.h"
+#include "../../device/task_abi.h"
 
-uint32_t done = SHARED_BASE + 0xc00u + 4u * core;         // 每核独立完成槽：0x20000C00 + 4*core
-write32(done, 0);
-const uint32_t frame[] = {
-    2, sizeof(NcKernelArgs),
-    coord.x, coord.y, coord.z,                            // 写入逻辑 program_id[0..2]
-    context->grid.x, context->grid.y, context->grid.z,    // 写入逻辑 num_programs[0..2]
-    core, task->args[0], task->args[1], 0,
-    task->args[2], task->args[3], 0, 0, done,
-};
-/* 将 ABI v2 参数帧逐字写入核 core 的独立 DTCM 总线窗口，再拉高核启动掩码 */
-for (unsigned i = 0; i < 17; ++i)
-  write32(coral_address(core, NC_ARGS_ADDRESS + 4u * i), frame[i]);
-coral_start_mask(task->core_mask);
+enum { DMA_BASE = 0x50000100u };
+enum { CTRL = 0, STATUS = 4, SRC = 8, DST = 12, BYTES = 16,
+       TAG = 20, DONE_TAG = 24, PROGRESS = 32 };
+enum { DMA_BUSY = 1, DMA_DONE = 2, DMA_FAILED = 4 };
+enum { CORAL_DMA_ERROR = -20, CORAL_CORE_ERROR = -21 };
+
+// The context lives in the dispatcher for its entire submission. Grid and
+// kernel ID describe the one device image already loaded on each chosen core.
+static int start_task(void *opaque, const NcTask *task) {
+  const CoralLaunchContext *context = opaque;
+  if (task->kind == NC_COPY) {
+    if (read32(DMA_BASE + STATUS) & DMA_BUSY)
+      return 1;
+    write32(DMA_BASE + SRC, task->src);
+    write32(DMA_BASE + DST, task->dst);
+    write32(DMA_BASE + BYTES, task->bytes);
+    write32(DMA_BASE + TAG, task->signal);
+    memory_fence();
+    write32(DMA_BASE + CTRL, 1);
+    return 0;
+  }
+
+  if (!task->core_mask || (task->core_mask & (task->core_mask - 1)) ||
+      task->kernel_id != context->kernel)
+    return NC_INVALID;
+  unsigned core = (unsigned)__builtin_ctz(task->core_mask);
+  CoralGrid coord;
+  if (coral_grid_coord(context->grid, task->program_id, &coord))
+    return NC_INVALID;
+  uint32_t done = SHARED_BASE + 0xc00u + 4u * core;
+  write32(coral_address(core, CLUSTER_CSR_ADDRESS), 3);
+  write32(done, 0);
+  // This lesson's frame maps args[0:2] to pointers, args[2:4] to i32 scalars.
+  const uint32_t frame[] = {
+      2, sizeof(NcKernelArgs),
+      coord.x, coord.y, coord.z, context->grid.x, context->grid.y, context->grid.z,
+      core, task->args[0], task->args[1], 0,
+      task->args[2], task->args[3], 0, 0, done,
+  };
+  _Static_assert(sizeof(frame) == sizeof(NcKernelArgs), "unexpected v2 frame layout");
+  for (unsigned i = 0; i < sizeof(frame) / sizeof(frame[0]); ++i)
+    write32(coral_address(core, NC_ARGS_ADDRESS + 4u * i), frame[i]);
+  coral_start_mask(task->core_mask);
+  return 0;
+}
+
+static int poll_task(void *opaque, const NcTask *task) {
+  (void)opaque;
+  if (task->kind == NC_COPY) {
+    unsigned status = read32(DMA_BASE + STATUS);
+    if (status & DMA_BUSY)
+      return 0;
+    if (!(status & DMA_DONE) || (status & DMA_FAILED) ||
+        read32(DMA_BASE + DONE_TAG) != task->signal ||
+        read32(DMA_BASE + PROGRESS) != task->bytes)
+      return CORAL_DMA_ERROR;
+  } else {
+    unsigned core = (unsigned)__builtin_ctz(task->core_mask);
+    if ((read32(SYSTEM_BASE + SYS_FAULT) & task->core_mask) ||
+        read32(coral_address(core, CLUSTER_CSR_ADDRESS + 0x10c)))
+      return CORAL_CORE_ERROR;
+    if (read32(SHARED_BASE + 0xc00u + 4u * core) != 1 ||
+        !(read32(SYSTEM_BASE + SYS_WFI) & task->core_mask))
+      return 0;
+  }
+  memory_fence();
+  return 1; // nc_pump publishes the event after this return.
+}
+
+NcBackend coral_mmio_backend(CoralLaunchContext *context) {
+  return (NcBackend){.context = context, .start = start_task, .poll = poll_task};
+}
 ```
 
 `poll_task()` 则同时轮询目标核完成字 `done == 1`、硬件 `WFI` 状态以及全局 `SYS_FAULT` / 核内异常 CSR，确保任一物理核异常都能被立即隔离上报。
@@ -114,6 +174,194 @@ coral_rt.wait %done : !coral_rt.event
 python3 -B docs/codex/triton-coral/examples/ch11/check_dialects.py \
   --sdk "${CORAL_LLVM_ROOT:-$HOME/work/coral/coralnpu-compiler/out/llvm-zvt/install}" \
   --out /tmp/coral-ch11-dialects
+```
+
+### 完整 C++ 源码：`examples/ch11/LowerMulticorePlan.cpp`
+
+```cpp
+// Coral Ch11：多核 DAG 控制面降级（支持 coral_rt.join 双事件合流与 1..15 多核掩码）
+// 相比基础串行版 LowerControlPlan.cpp，本 Pass 完整支持：
+//   1) 多条独立 lane 并行派发（每个 CopyOp / LaunchOp 绑定独立事件槽号 token）；
+//   2) coral_rt.join(%e1, %e2) 双前驱事件合流 -> 直接映射到硬件 NcTask.wait[0..1]；
+//   3) 降级为非阻塞入队接口 coral_rt_submit_copy / coral_rt_submit_launch 与同步点 coral_rt_wait_event，
+//      直接对接 examples/ch11/dispatch.c 与 coralnpu/experiments/multicore/die/firmware/queue.c！
+
+#include "CoralMem.h"
+#include "CoralRT.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSwitch.h"
+
+#include <cstdint>
+
+namespace mlir::coral {
+namespace {
+
+static unsigned encodeRegion(StringRef name) {
+  return llvm::StringSwitch<unsigned>(name)
+      .Case("hbf", 1).Case("dram", 2).Case("dtcm", 3).Default(0);
+}
+
+// 声明或复核多核控制固件外部 ABI 函数（全部使用 i32 参数，匹配 RV32 PicoRV32 控制核）。
+static LogicalResult ensureRuntimeDecl(ModuleOp module,
+                                       OpBuilder &builder,
+                                       Location loc,
+                                       StringRef symName,
+                                       unsigned numI32Args,
+                                       bool returnsToken) {
+  auto i32Ty = builder.getI32Type();
+  SmallVector<Type> argTys(numI32Args, i32Ty);
+  SmallVector<Type> resTys;
+  if (returnsToken)
+    resTys.push_back(i32Ty);
+  auto expectedTy = builder.getFunctionType(argTys, resTys);
+
+  if (auto existing = module.lookupSymbol<func::FuncOp>(symName)) {
+    if (existing.getFunctionType() != expectedTy)
+      return existing.emitError("multicore control ABI signature mismatch for ") << symName;
+    return success();
+  }
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPointToStart(module.getBody());
+  auto decl = func::FuncOp::create(builder, loc, symName, expectedTy);
+  decl.setPrivate();
+  return success();
+}
+
+// 将一个依赖列表（最多 2 个前驱事件，可穿透 coral_rt.join）解析为 (wait0, wait1) 两个 i32 token。
+static LogicalResult resolveWaitPair(
+    Operation *op,
+    ValueRange deps,
+    const DenseMap<Value, Value> &eventToToken,
+    const DenseMap<Value, std::pair<Value, Value>> &joinPairs,
+    Value zeroToken,
+    Value &wait0,
+    Value &wait1) {
+  SmallVector<Value, 2> flatTokens;
+  for (Value dep : deps) {
+    if (auto joinIt = joinPairs.find(dep); joinIt != joinPairs.end()) {
+      flatTokens.push_back(joinIt->second.first);
+      flatTokens.push_back(joinIt->second.second);
+    } else if (auto tokIt = eventToToken.find(dep); tokIt != eventToToken.end()) {
+      flatTokens.push_back(tokIt->second);
+    } else {
+      return op->emitError("unresolved predecessor coral_rt.event in DAG plan");
+    }
+  }
+  if (flatTokens.size() > 2)
+    return op->emitError("Coral NcTask hardware queue supports at most 2 wait dependencies");
+  wait0 = flatTokens.size() >= 1 ? flatTokens[0] : zeroToken;
+  wait1 = flatTokens.size() >= 2 ? flatTokens[1] : zeroToken;
+  return success();
+}
+
+} // namespace
+
+// 将含多核并发与 join 合流的 coral_mem/coral_rt 计划降级为有界队列提交调用：
+//   %tok = func.call @coral_rt_submit_copy(queue, src, dst, bytes, from, to, owner, wait0, wait1)
+//   %tok = func.call @coral_rt_submit_launch(queue, kid, gx, gy, gz, mask, a0, a1, a2, a3, wait0, wait1)
+//          func.call @coral_rt_wait_event(queue, tok)
+LogicalResult lowerMulticoreControlPlan(func::FuncOp function,
+                                        const llvm::StringMap<unsigned> &kernelIds) {
+  if (function.isExternal() || !llvm::hasSingleElement(function.getBody()) ||
+      function.getNumArguments() == 0 || !function.getArgument(0).getType().isInteger(32))
+    return function.emitError("multicore plan expects single-block function with i32 queue handle");
+
+  ModuleOp module = function->getParentOfType<ModuleOp>();
+  if (!module)
+    return function.emitError("expected enclosing ModuleOp");
+
+  OpBuilder builder(function.getContext());
+  Location loc = function.getLoc();
+
+  constexpr StringRef kSubmitCopy = "coral_rt_submit_copy";
+  constexpr StringRef kSubmitLaunch = "coral_rt_submit_launch";
+  constexpr StringRef kWaitEvent = "coral_rt_wait_event";
+
+  if (failed(ensureRuntimeDecl(module, builder, loc, kSubmitCopy, 9, /*returnsToken=*/true)) ||
+      failed(ensureRuntimeDecl(module, builder, loc, kSubmitLaunch, 12, /*returnsToken=*/true)) ||
+      failed(ensureRuntimeDecl(module, builder, loc, kWaitEvent, 2, /*returnsToken=*/false)))
+    return failure();
+
+  Block &block = function.getBody().front();
+  Value queueHandle = block.getArgument(0);
+  auto i32Ty = builder.getI32Type();
+
+  builder.setInsertionPointToStart(&block);
+  Value zero = arith::ConstantIntOp::create(builder, loc, i32Ty, 0);
+
+  DenseMap<Value, Value> eventToToken;
+  DenseMap<Value, std::pair<Value, Value>> joinPairs;
+  SmallVector<Operation *> toErase;
+
+  for (Operation &op : llvm::make_early_inc_range(block.without_terminator())) {
+    builder.setInsertionPoint(&op);
+    auto c32 = [&](int64_t v) -> Value {
+      return arith::ConstantIntOp::create(builder, op.getLoc(), i32Ty, v);
+    };
+
+    if (auto join = dyn_cast<rt::JoinOp>(op)) {
+      auto lIt = eventToToken.find(join.getLeft());
+      auto rIt = eventToToken.find(join.getRight());
+      if (lIt == eventToToken.end() || rIt == eventToToken.end())
+        return join.emitError("coral_rt.join operands must be defined prior events");
+      // 将双输入 join 零开销记录为 (tokL, tokR)，直接映射到下游 NcTask.wait[0..1]！
+      joinPairs[join.getDone()] = {lIt->second, rIt->second};
+      toErase.push_back(&op);
+    } else if (auto copy = dyn_cast<mem::CopyOp>(op)) {
+      Value w0, w1;
+      if (failed(resolveWaitPair(&op, copy.getDependencies(), eventToToken, joinPairs, zero, w0, w1)))
+        return failure();
+      int64_t owner = copy.getOwner().value_or(0);
+      SmallVector<Value> args = {
+          queueHandle, copy.getSource(), copy.getTarget(),
+          c32(copy.getBytes()), c32(encodeRegion(copy.getFromRegion())),
+          c32(encodeRegion(copy.getToRegion())), c32(owner), w0, w1,
+      };
+      auto call = func::CallOp::create(builder, op.getLoc(), kSubmitCopy, TypeRange{i32Ty}, args);
+      eventToToken[copy.getDone()] = call.getResult(0);
+      toErase.push_back(&op);
+    } else if (auto launch = dyn_cast<rt::LaunchOp>(op)) {
+      auto kidIt = kernelIds.find(launch.getKernel());
+      if (kidIt == kernelIds.end())
+        return launch.emitError("unknown kernel symbol in multicore launch: ") << launch.getKernel();
+      Value w0, w1;
+      if (failed(resolveWaitPair(&op, launch.getDependencies(), eventToToken, joinPairs, zero, w0, w1)))
+        return failure();
+      auto grid = launch.getGrid();
+      SmallVector<Value> args = {
+          queueHandle, c32(kidIt->second),
+          c32(grid[0]), c32(grid[1]), c32(grid[2]),
+          c32(launch.getCoreMask()),
+      };
+      for (unsigned i = 0; i < 4; ++i)
+        args.push_back(i < launch.getArgs().size() ? launch.getArgs()[i] : zero);
+      args.push_back(w0);
+      args.push_back(w1);
+      auto call = func::CallOp::create(builder, op.getLoc(), kSubmitLaunch, TypeRange{i32Ty}, args);
+      eventToToken[launch.getDone()] = call.getResult(0);
+      toErase.push_back(&op);
+    } else if (auto wait = dyn_cast<rt::WaitOp>(op)) {
+      Value w0, w1;
+      if (failed(resolveWaitPair(&op, ValueRange{wait.getEvent()}, eventToToken, joinPairs, zero, w0, w1)))
+        return failure();
+      if (w0 != zero)
+        func::CallOp::create(builder, op.getLoc(), kWaitEvent, TypeRange{}, ValueRange{queueHandle, w0});
+      if (w1 != zero)
+        func::CallOp::create(builder, op.getLoc(), kWaitEvent, TypeRange{}, ValueRange{queueHandle, w1});
+      toErase.push_back(&op);
+    }
+  }
+
+  for (Operation *dead : llvm::reverse(toErase))
+    dead->erase();
+  return success();
+}
+
+} // namespace mlir::coral
 ```
 
 ## 5. 区分控制队列通过和 kernel 运行通过

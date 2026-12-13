@@ -102,6 +102,194 @@ registry.insert<mlir::coral::rt::CoralRTDialect,
 
 这份计划有 65 个逻辑 program。[grid_ids.c](../../examples/ch11/grid_ids.c) 是标准 Triton 用例的 C 参照，读取首个绑定 `%out`，另外三个字作为本次控制 ABI 的占位。mask 为 1 表示仅 core0，改成 3 可分派到 core0 和 core1。verifier 检查维度、积是否溢出、掩码和依赖数量。`lowerSerialControlPlan(function, kernelIds)` 从第一参数取控制上下文句柄。加载器给预装 ELF 分配数值 ID，并通过 `kernelIds` 传给转换。调用控制程序前初始化 `CoralControl` 及队列。串行版的每个 C 调用会等写入对消费者可见才返回，编译器在这条路径移除局部 `wait/join`。需要退出串行或支持事件逃逸时再引入异步的控制任务表示。
 
+### 3) 完整方言与串行降级源码：`CoralRT.h`、`CoralRT.cpp`、`LowerControlPlan.{h,cpp}`
+
+```cpp
+// examples/ch11/CoralRT.h
+#ifndef CORAL_RT_H
+#define CORAL_RT_H
+#include "mlir/Bytecode/BytecodeOpInterface.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Dialect.h"
+#include "mlir/IR/OpDefinition.h"
+
+#include "CoralRTDialect.h.inc"
+#define GET_TYPEDEF_CLASSES
+#include "CoralRTTypes.h.inc"
+#define GET_OP_CLASSES
+#include "CoralRTOps.h.inc"
+#endif
+```
+
+```cpp
+// examples/ch11/CoralRT.cpp
+#include "CoralRT.h"
+#include "mlir/IR/DialectImplementation.h"
+#include "llvm/ADT/TypeSwitch.h"
+#include <cstdint>
+
+#include "CoralRTDialect.cpp.inc"
+#define GET_TYPEDEF_CLASSES
+#include "CoralRTTypes.cpp.inc"
+#define GET_OP_CLASSES
+#include "CoralRTOps.cpp.inc"
+
+using namespace mlir;
+using namespace mlir::coral::rt;
+
+void CoralRTDialect::initialize() {
+  addTypes<EventType>();
+  addOperations<
+#define GET_OP_LIST
+#include "CoralRTOps.cpp.inc"
+      >();
+}
+
+LogicalResult LaunchOp::verify() {
+  auto dimensions = getGrid();
+  if (dimensions.size() != 3)
+    return emitOpError("requires a three-dimensional grid");
+  uint32_t total = 1;
+  for (int32_t dimension : dimensions) {
+    if (dimension <= 0 || total > UINT32_MAX / uint32_t(dimension))
+      return emitOpError("requires a nonempty grid with a 32-bit program count");
+    total *= uint32_t(dimension);
+  }
+  if (getCoreMask() == 0 || getCoreMask() > 15)
+    return emitOpError("requires a nonzero four-bit core mask");
+  if (getArgs().size() != 4)
+    return emitOpError("requires four v2 argument words for the queue lesson");
+  auto deps = getDependencies();
+  if (deps.size() > 2 || (deps.size() == 2 && deps[0] == deps[1]))
+    return emitOpError("requires at most two distinct predecessor events");
+  return success();
+}
+
+LogicalResult JoinOp::verify() {
+  if (getLeft() == getRight())
+    return emitOpError("requires two distinct events");
+  return success();
+}
+```
+
+```cpp
+// examples/ch11/LowerControlPlan.h
+#ifndef CORAL_TUTORIAL_LOWER_CONTROL_PLAN_H
+#define CORAL_TUTORIAL_LOWER_CONTROL_PLAN_H
+#include "llvm/ADT/StringMap.h"
+#include "mlir/Support/LLVM.h"
+
+namespace mlir::func { class FuncOp; }
+namespace mlir::coral {
+LogicalResult lowerSerialControlPlan(func::FuncOp function,
+                                     const llvm::StringMap<unsigned> &kernelIds);
+}
+#endif
+```
+
+```cpp
+// examples/ch11/LowerControlPlan.cpp
+#include "CoralMem.h"
+#include "LowerControlPlan.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringSwitch.h"
+
+namespace mlir::coral {
+namespace {
+bool isPlanOp(Operation *op) {
+  return isa<mem::CopyOp, rt::LaunchOp, rt::WaitOp, rt::JoinOp>(op);
+}
+
+unsigned memoryRegion(StringRef name) {
+  // Match the firmware ABI constants in control_abi.h.
+  return llvm::StringSwitch<unsigned>(name)
+      .Case("hbf", 1).Case("dram", 2).Case("dtcm", 3).Default(0);
+}
+} // namespace
+
+LogicalResult lowerSerialControlPlan(func::FuncOp function,
+                                     const llvm::StringMap<unsigned> &kernelIds) {
+  if (function.isExternal() || !llvm::hasSingleElement(function.getBody()) ||
+      function.getNumArguments() == 0 || !function.getArgument(0).getType().isInteger(32))
+    return function.emitError("control plan requires one block and an i32 control handle");
+
+  Block &block = function.getBody().front();
+  SmallVector<Operation *> plan;
+  for (Operation &op : block) {
+    if (!isPlanOp(&op))
+      continue;
+    for (Value operand : op.getOperands())
+      if (isa<rt::EventType>(operand.getType()) &&
+          (!operand.getDefiningOp() || operand.getDefiningOp()->getBlock() != &block ||
+           !isPlanOp(operand.getDefiningOp())))
+        return op.emitError("event must be local to the serial plan");
+    for (Operation *user : op.getUsers())
+      if (user->getBlock() != &block || !isPlanOp(user))
+        return op.emitError("event escapes the serial plan");
+    if (auto launch = dyn_cast<rt::LaunchOp>(&op)) {
+      auto id = kernelIds.find(launch.getKernel());
+      if (id == kernelIds.end() || id->second == 0)
+        return op.emitError("no preloaded image ID for kernel ") << launch.getKernel();
+    }
+    plan.push_back(&op);
+  }
+  if (plan.empty())
+    return success();
+
+  auto module = function->getParentOfType<ModuleOp>();
+  if (!module)
+    return function.emitError("control plan requires a module symbol table");
+  OpBuilder builder(function.getContext());
+  constexpr StringLiteral copySymbol = "coral_plan_copy";
+  constexpr StringLiteral launchSymbol = "coral_plan_launch";
+  for (auto [name, count] : {std::pair<StringRef, unsigned>{copySymbol, 7}, {launchSymbol, 10}}) {
+    auto type = builder.getFunctionType(SmallVector<Type>(count, builder.getI32Type()), {});
+    if (auto existing = module.lookupSymbol(name)) {
+      auto declaration = dyn_cast<func::FuncOp>(existing);
+      if (!declaration || declaration.getFunctionType() != type)
+        return function.emitError("control ABI symbol conflicts: ") << name;
+    }
+  }
+  for (auto [name, count] : {std::pair<StringRef, unsigned>{copySymbol, 7}, {launchSymbol, 10}})
+    if (!module.lookupSymbol(name)) {
+      builder.setInsertionPointToStart(module.getBody());
+      auto type = builder.getFunctionType(SmallVector<Type>(count, builder.getI32Type()), {});
+      func::FuncOp::create(builder, function.getLoc(), name, type).setPrivate();
+    }
+
+  auto handle = function.getArgument(0);
+  for (Operation *op : plan) {
+    builder.setInsertionPoint(op);
+    auto word = [&](unsigned value) -> Value {
+      return arith::ConstantIntOp::create(builder, op->getLoc(), value, 32);
+    };
+    if (auto copy = dyn_cast<mem::CopyOp>(op)) {
+      Value args[] = {handle, copy.getSource(), copy.getTarget(), word(copy.getBytes()),
+                      word(memoryRegion(copy.getFromRegion())), word(memoryRegion(copy.getToRegion())),
+                      word(copy.getOwner().value_or(0))};
+      func::CallOp::create(builder, op->getLoc(), copySymbol, TypeRange{}, args);
+    } else if (auto launch = dyn_cast<rt::LaunchOp>(op)) {
+      auto grid = launch.getGrid();
+      SmallVector<Value> args = {handle, word(kernelIds.lookup(launch.getKernel())),
+                                 word(grid[0]), word(grid[1]), word(grid[2]), word(launch.getCoreMask())};
+      llvm::append_range(args, launch.getArgs());
+      func::CallOp::create(builder, op->getLoc(), launchSymbol, TypeRange{}, args);
+    }
+  }
+  // Both calls wait for device-visible completion and trap on failure.
+  // Therefore wait/join and their local token operands can be erased here.
+  for (Operation *op : llvm::reverse(plan))
+    op->erase();
+  return success();
+}
+} // namespace mlir::coral
+```
+
 ## 3. 测试与验证
 
 先从教程仓库根目录编译方言与 lowering：

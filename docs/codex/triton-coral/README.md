@@ -1,6 +1,6 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-12-10（Asia/Shanghai）。
+更新日期：2026-12-13（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
@@ -21,7 +21,7 @@
 
 | 你的目标 | 建议怎么做 | 第一步打开哪里 |
 | --- | --- | --- |
-| **只想先体验、5 分钟跑通宿主与参考验证**（零编译等待） | 直接运行下方 `verify_all_standalone.py --host-only`，验证全书 71 篇文档、44 项单测与 Roofline 剪枝 | 见下方 [一键全书参考实现验证](#全书目录导航) |
+| **只想先体验、5 分钟跑通宿主与参考验证**（零编译等待） | 直接运行下方 `verify_all_standalone.py --host-only`，验证全书 74 篇文档、44 项单测与 Roofline 剪枝 | 见下方 [一键全书参考实现验证](#全书目录导航) |
 | **面向官方单核 CoralNPU 从零动手写完整后端**（最推荐） | 先按环境清单切到干净基线 `4f045a9d77` 建练习分支，顺序完成 **第 0 章 → 第 1–9 章** 即可 100% 闭环 | [环境搭建与验收清单](setup.md) → [0.1 节](tutorials/ch00-triton-ir/01-triton-ir-basics.md) |
 | **顺便探索自定义魔改多核 / HBF 分层 DMA 实验** | 完成第 1–9 章官方单核后，再按需推进可选实验篇 **第 10–12 章** | [第 10 章导读](tutorials/ch10-single-core-memory/README.md) |
 
@@ -42,7 +42,7 @@
 > python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py --host-only
 >
 > # 完整自检（含锁定 LLVM 24 SDK、qemu-riscv32 实测 libcoral_math.a Softmax/GELU/LayerNorm/RoPE、
-> # RVV 1.0 反汇编、Coral/CoralMem/CoralRT 三大方言、8 大 MLIR 优化 Pass + FileCheck 与 Ch12 多核队列固件）：
+> # RVV 1.0 反汇编、Coral/CoralMem/CoralRT 三大方言、12 个 MLIR 优化 Pass + FileCheck、Ch09 RVV 归约与可选 --rtl-sim auto 真 RTL 烟雾测试）：
 > python3 -B docs/codex/triton-coral/examples/verify_all_standalone.py
 > ```
 

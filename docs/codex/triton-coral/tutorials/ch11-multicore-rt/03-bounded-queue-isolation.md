@@ -57,6 +57,137 @@ int coral_wait_event(NcQueue *queue, const NcBackend *backend, uint32_t token,
 3. **跨会话代际号（Generation）防误回收**：队列槽位与事件句柄带有会话代际号，故障复位后旧句柄自动失效。
 4. **故障隔离与静默排空**：任一任务返回 `NC_ERROR` 后立即停止提交新任务，等待在途 DMA 与计算核全部停止后再整体回收。
 
+### 完整源码：`dispatch.h` 与 `dispatch.c`
+
+```c
+// examples/ch11/dispatch.h
+#ifndef CORAL_TUTORIAL_DISPATCH_H
+#define CORAL_TUTORIAL_DISPATCH_H
+
+#include "queue.h"
+
+typedef struct {
+  uint32_t x, y, z;
+} CoralGrid;
+
+// Queue descriptors keep a linear program ID. The backend uses this helper
+// when it fills the three program_id fields in the device argument frame.
+typedef struct {
+  CoralGrid grid;
+  uint32_t kernel;
+} CoralLaunchContext;
+
+NcBackend coral_mmio_backend(CoralLaunchContext *context);
+
+int coral_grid_coord(CoralGrid grid, uint32_t linear, CoralGrid *coord);
+
+// Single producer owns an initially empty queue until the call returns.
+// A failure can leave live tasks. Quiesce the backend before freeing buffers
+// or resetting the queue.
+int coral_dispatch_grid(NcQueue *queue, const NcBackend *backend, CoralGrid grid,
+                        uint32_t mask, uint32_t kernel, const uint32_t args[4],
+                        uint32_t pump_budget);
+int coral_wait_event(NcQueue *queue, const NcBackend *backend, uint32_t token,
+                     uint32_t *pump_budget);
+#endif
+```
+
+```c
+// examples/ch11/dispatch.c
+#include "dispatch.h"
+#include <stddef.h>
+
+static int grid_size(CoralGrid grid, uint32_t *size) {
+  if (!grid.x || !grid.y || !grid.z) {
+    *size = 0;
+    return 0;
+  }
+  if (grid.x > UINT32_MAX / grid.y)
+    return NC_INVALID;
+  uint32_t plane = grid.x * grid.y;
+  if (plane > UINT32_MAX / grid.z)
+    return NC_INVALID;
+  *size = plane * grid.z;
+  return 0;
+}
+
+int coral_grid_coord(CoralGrid grid, uint32_t linear, CoralGrid *coord) {
+  uint32_t total;
+  if (!coord || grid_size(grid, &total) || linear >= total)
+    return NC_INVALID;
+  coord->x = linear % grid.x;
+  coord->y = (linear / grid.x) % grid.y;
+  coord->z = (linear / grid.x) / grid.y;
+  return 0;
+}
+
+int coral_wait_event(NcQueue *queue, const NcBackend *backend, uint32_t token,
+                     uint32_t *pump_budget) {
+  for (;;) {
+    int32_t error;
+    int state = nc_event_status(queue, token, &error);
+    if (state == NC_SUCCESS)
+      return nc_event_release(queue, token);
+    if (state == NC_ERROR) {
+      int released = nc_event_release(queue, token);
+      return released ? released : error;
+    }
+    if (state != NC_PENDING)
+      return state < 0 ? state : NC_INVALID;
+    if (!*pump_budget)
+      return NC_EXHAUSTED;
+    --*pump_budget;
+    int pumped = nc_pump(queue, backend);
+    if (pumped < 0)
+      return pumped;
+  }
+}
+
+int coral_dispatch_grid(NcQueue *queue, const NcBackend *backend, CoralGrid grid,
+                        uint32_t mask, uint32_t kernel, const uint32_t args[4],
+                        uint32_t pump_budget) {
+  uint32_t total;
+  if (!queue || !backend || !backend->start || !backend->poll || !args ||
+      !mask || mask > 15 || !kernel || queue->count || grid_size(grid, &total))
+    return NC_INVALID;
+  uint32_t completed[4] = {0};
+  unsigned allowed[4], num_cores = 0;
+  for (unsigned core = 0; core < 4; ++core)
+    if (mask & (1u << core))
+      allowed[num_cores++] = core;
+
+  for (uint32_t pid = 0; pid < total; ++pid) {
+    unsigned core = allowed[pid % num_cores];
+    if (completed[core]) {
+      int error = coral_wait_event(queue, backend, completed[core], &pump_budget);
+      if (error)
+        return error;
+    }
+    uint32_t token;
+    int error = nc_event_reserve(queue, &token);
+    if (error)
+      return error;
+    NcTask task = {.kind = NC_KERNEL, .core_mask = 1u << core, .signal = token,
+                   .kernel_id = kernel, .program_id = pid, .grid = total};
+    for (unsigned arg = 0; arg < 4; ++arg)
+      task.args[arg] = args[arg];
+    error = nc_submit(queue, &task);
+    if (error) {
+      nc_event_release(queue, token);
+      return error;
+    }
+    completed[core] = token;
+  }
+  for (unsigned core = 0; core < 4; ++core)
+    if (completed[core]) {
+      int error = coral_wait_event(queue, backend, completed[core], &pump_budget);
+      if (error)
+        return error;
+    }
+  return 0;
+}
+```
+
 ## 4. 测试与验证代码
 在本地 `coralnpu` 仓库独立运行宿主队列测试。
 

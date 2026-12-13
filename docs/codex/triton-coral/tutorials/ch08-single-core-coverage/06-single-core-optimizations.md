@@ -44,23 +44,137 @@ OneShotBufferize (第 5.5 节)
 ### 为什么需要做？
 即使 Triton 源码已经把 Softmax 的 `sub → exp → mul` 写在一个 `@triton.jit` 里，第 5 章降到 `Linalg` 后它们仍是三条独立的 `linalg.generic`。如果不先融合再进 `OneShotBufferize`，中间两条 `linalg.generic` 各自都会分配一块 `memref<256xf32>`，徒增 2 倍 DTCM 占用和 2 轮读写循环。
 
-### 核心 Pass 设计（节选自 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp)）
-
-1. **受控逐元素融合**：注册 `linalg::populateElementwiseOpsFusionPatterns`，通过 `shouldFuseElementwiseOnCoral()` 限制**仅融合单消费者（`hasOneUse()`）且总输入数 `< 6`** 的算子，防止在 32 个通用寄存器的 RV32 核上过度融合引发寄存器溢出或撑大 8 KiB ITCM。
-2. **Matmul + Epilogue Tile-and-Fuse**：匹配 `linalg.matmul` 的逐元素消费者（如 `bias + relu`），调用 `scf::tileConsumerAndFuseProducersUsingSCF` 按输出 `16×16` tile 融进同一个 `scf.for`：
+### 完整 C++ 源码：[CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp)
 
 ```cpp
-scf::SCFTileAndFuseOptions opts;
-opts.setTilingOptions(scf::SCFTilingOptions().setTileSizes({
-    rewriter.getIndexAttr(epilogueTileM), // 16
-    rewriter.getIndexAttr(epilogueTileN), // 16
-}));
-FailureOr<scf::SCFTileAndFuseResult> fused =
-    scf::tileConsumerAndFuseProducersUsingSCF(rewriter, tilingIface, opts);
-if (succeeded(fused)) {
-  for (auto &[oldVal, newVal] : fused->replacements)
-    rewriter.replaceAllUsesWith(oldVal, newVal);
+// Coral Ch08.6 优化 Pass 1：算子融合（Elementwise Fusion + Tile-and-Fuse Epilogue）
+// 挂接位置：第 5 章 TTIR->Linalg 之后、OneShotBufferize 之前。
+// 目标：
+//   1) 将连续 Producer-Consumer linalg.generic（如 Softmax 的 sub -> exp -> mul）融合成单个循环，
+//      消除中间张量在 32 KiB DTCM 中的临时分配与来回读写；
+//   2) 将 linalg.matmul 与下游逐元素 Epilogue（如 bias + relu）按输出 Tile (16x16) 融合到同一 scf.for。
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Passes.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/TilingInterface.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/Passes.h"
+
+#include <cstdint>
+#include <memory>
+
+namespace mlir::coral {
+namespace {
+
+// 仅在“单消费者且操作数个数受控”时允许融合，防止融合后单循环体过大导致寄存器溢出或超 8 KiB ITCM。
+static bool shouldFuseElementwiseOnCoral(OpOperand *fusedOperand) {
+  Operation *producer = fusedOperand->get().getDefiningOp();
+  Operation *consumer = fusedOperand->getOwner();
+  if (!producer || !consumer)
+    return false;
+  // 多消费者强行融合会导致重复计算（rematerialization），在低算力边缘 NPU 上通常得不偿失。
+  if (!producer->hasOneUse())
+    return false;
+  // 控制融合后单个 linalg.generic 的总输入数，避免 RV32 标量/向量寄存器压力爆炸。
+  auto consumerLinalg = dyn_cast<linalg::GenericOp>(consumer);
+  if (consumerLinalg && consumerLinalg.getNumDpsInputs() >= 6)
+    return false;
+  return true;
 }
+
+struct CoralElementwiseFusionPass
+    : public PassWrapper<CoralElementwiseFusionPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralElementwiseFusionPass)
+
+  int64_t epilogueTileM = 16;
+  int64_t epilogueTileN = 16;
+
+  CoralElementwiseFusionPass() = default;
+  CoralElementwiseFusionPass(int64_t tileM, int64_t tileN)
+      : epilogueTileM(tileM), epilogueTileN(tileN) {}
+
+  StringRef getArgument() const final { return "coral-elementwise-fusion"; }
+  StringRef getDescription() const final {
+    return "Fuse Linalg elementwise chains and tile-and-fuse matmul epilogues for Coral DTCM";
+  }
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+    MLIRContext *ctx = &getContext();
+
+    // 阶段 A：将命名逐元素算子（含 linalg.transpose 等）通用化，然后做受控逐元素融合。
+    // 效果：transpose + add/mul 会被直接折叠进下游 generic 的 indexing_maps，消除显式转置缓冲。
+    RewritePatternSet patterns(ctx);
+    linalg::populateElementwiseOpsFusionPatterns(patterns, shouldFuseElementwiseOnCoral);
+    linalg::populateFoldReshapeOpsByExpansionPatterns(
+        patterns, [](OpOperand *) { return true; });
+    if (failed(applyPatternsGreedily(func, std::move(patterns)))) {
+      signalPassFailure();
+      return;
+    }
+
+    // 阶段 B：识别 “linalg.matmul -> 逐元素 generic Epilogue” 模式，按输出 16x16 Tile-and-Fuse。
+    IRRewriter rewriter(ctx);
+    SmallVector<linalg::GenericOp> epilogues;
+    func.walk([&](linalg::GenericOp op) {
+      if (!op.hasPureTensorSemantics() || op.getNumLoops() != 2)
+        return;
+      for (Value in : op.getDpsInputs()) {
+        if (isa_and_nonnull<linalg::MatmulOp>(in.getDefiningOp())) {
+          epilogues.push_back(op);
+          break;
+        }
+      }
+    });
+
+    for (linalg::GenericOp consumer : epilogues) {
+      auto tilingIface = dyn_cast<TilingInterface>(consumer.getOperation());
+      if (!tilingIface)
+        continue;
+      scf::SCFTileAndFuseOptions opts;
+      SmallVector<OpFoldResult> sizes = {
+          rewriter.getIndexAttr(epilogueTileM),
+          rewriter.getIndexAttr(epilogueTileN),
+      };
+      opts.setTilingOptions(scf::SCFTilingOptions().setTileSizes(sizes));
+
+      rewriter.setInsertionPoint(consumer);
+      FailureOr<scf::SCFTileAndFuseResult> fused =
+          scf::tileConsumerAndFuseProducersUsingSCF(rewriter, tilingIface, opts);
+      if (succeeded(fused)) {
+        for (auto &[oldVal, newVal] : fused->replacements)
+          rewriter.replaceAllUsesWith(oldVal, newVal);
+      }
+    }
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralElementwiseFusionPass(int64_t tileM = 16,
+                                                       int64_t tileN = 16) {
+  return std::make_unique<CoralElementwiseFusionPass>(tileM, tileN);
+}
+
+// 注册到第 5 章 Bufferization 之前：先泛化命名算子、融合、再清理死代码。
+void addCoralFusionPreBufferize(PassManager &pm,
+                                int64_t tileM = 16,
+                                int64_t tileN = 16) {
+  pm.addNestedPass<func::FuncOp>(createLinalgGeneralizeNamedOpsPass());
+  pm.addNestedPass<func::FuncOp>(createCoralElementwiseFusionPass(tileM, tileN));
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createCSEPass());
+}
+
+} // namespace mlir::coral
 ```
 
 ### 优化前 / 后 IR 实测对照（`softmax_core`）
@@ -103,10 +217,210 @@ $$
 
 且 $(T_M, T_N, T_K)$ 必须对齐第 7.1 节的硬件最小粒度（INT8 Zvt 为 `16×16×32`，FP16 为 `16×16×16`）。
 
-### 核心 Pass 设计（节选自 [CoralDTCMTilingPass.cpp](../../examples/ch08/passes/CoralDTCMTilingPass.cpp)）
+### 完整 C++ 源码：[CoralDTCMTilingPass.cpp](../../examples/ch08/passes/CoralDTCMTilingPass.cpp)
 
-- `chooseMatmulTileSizes()` 从 `(min(M,64), min(N,64), min(K,64))` 出发，按 2 的幂逐维折半缩减，直到工作集落入 `effectiveBudget` 且不低于硬件最小粒度；
-- 调用 `scf::tileUsingSCF(rewriter, tilingIface, options)` 并固定 `[M, N, K]` 循环顺序（`setInterchange({0, 1, 2})`），让输出累加器 tile `C[16×16]` 在最内层 `K` 循环期间常驻本地，减少回写次数。
+```cpp
+// Coral Ch08.6 优化 Pass 2：面向 32 KiB DTCM 片上缓存约束的自动 Tiling 与循环变换
+// 挂接位置：Tensor 级 Linalg（第 5.5 节 Bufferization 之前 / 第 7.2 节矩阵降级之前）。
+// 硬件预算公式：
+//   单核可用 DTCM = 32 KiB - 256 B (ABI 帧) - 4 KiB (栈区) = 28,416 B (~27.7 KiB)
+//   双缓冲（Ch12.3）下每 lane 可用预算折半至 ~13.8 KiB。
+//   对 Matmul(M,N,K)：T_M*T_K*sizeof(A) + T_K*T_N*sizeof(B) + T_M*T_N*sizeof(C) <= dtcmBudgetBytes。
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Transforms/TileUsingInterface.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/TilingInterface.h"
+#include "mlir/Pass/Pass.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+
+namespace mlir::coral {
+namespace {
+
+static int64_t elementByteWidth(Type elemType) {
+  if (elemType.isIntOrFloat())
+    return std::max<int64_t>(1, (elemType.getIntOrFloatBitWidth() + 7) / 8);
+  return 4;
+}
+
+// 在不突破 DTCM 预算的前提下，求解对齐硬件粒度的 Matmul (T_M, T_N, T_K)：
+// - INT8 Zvt 硬件最小对齐粒度：M=16, N=16, K=32（对应第 7.1 节 min_dot_size）；
+// - FP16/FP32 通用路径对齐粒度：M=16, N=16, K=16。
+static SmallVector<int64_t, 3> chooseMatmulTileSizes(linalg::MatmulOp op,
+                                                     int64_t dtcmBudgetBytes) {
+  auto aTy = cast<ShapedType>(op.getDpsInputs()[0].getType());
+  auto bTy = cast<ShapedType>(op.getDpsInputs()[1].getType());
+  auto cTy = cast<ShapedType>(op.getDpsInits()[0].getType());
+
+  int64_t sA = elementByteWidth(aTy.getElementType());
+  int64_t sB = elementByteWidth(bTy.getElementType());
+  int64_t sC = elementByteWidth(cTy.getElementType());
+
+  bool isZvtI8 = aTy.getElementType().isSignlessInteger(8) &&
+                 bTy.getElementType().isSignlessInteger(8) &&
+                 cTy.getElementType().isSignlessInteger(32);
+
+  // 硬件对齐下界（也是 Zvt / FP16 微内核原子块大小）
+  int64_t minM = 16, minN = 16, minK = isZvtI8 ? 32 : 16;
+  int64_t M = aTy.isDynamicDim(0) ? 64 : aTy.getDimSize(0);
+  int64_t K = aTy.isDynamicDim(1) ? 64 : aTy.getDimSize(1);
+  int64_t N = bTy.isDynamicDim(1) ? 64 : bTy.getDimSize(1);
+
+  int64_t tM = std::min(M, int64_t{64});
+  int64_t tN = std::min(N, int64_t{64});
+  int64_t tK = std::min(K, int64_t{64});
+
+  auto workingSet = [&](int64_t m, int64_t n, int64_t k) {
+    return m * k * sA + k * n * sB + m * n * sC;
+  };
+
+  // 贪心缩减：优先按 2 的幂把超过预算的 tile 逐维折半，直到满足 DTCM 上限。
+  while (workingSet(tM, tN, tK) > dtcmBudgetBytes) {
+    if (tK >= minK * 2) {
+      tK /= 2;
+    } else if (tN >= minN * 2) {
+      tN /= 2;
+    } else if (tM >= minM * 2) {
+      tM /= 2;
+    } else {
+      break;
+    }
+  }
+  return {std::max(minM, tM), std::max(minN, tN), std::max(minK, tK)};
+}
+
+// 对逐元素/归约 linalg.generic，沿最外层分块，使单块工作集适配 DTCM 且最内层对齐 RVV VLMAX。
+static SmallVector<int64_t> chooseGenericTileSizes(linalg::GenericOp op,
+                                                   int64_t dtcmBudgetBytes,
+                                                   int64_t rvvVlenBits) {
+  unsigned numLoops = op.getNumLoops();
+  SmallVector<int64_t> tiles(numLoops, 0);
+  if (numLoops == 0)
+    return tiles;
+
+  int64_t totalBytesPerElem = 0;
+  for (Value v : op.getDpsInputs())
+    if (auto st = dyn_cast<ShapedType>(v.getType()))
+      totalBytesPerElem += elementByteWidth(st.getElementType());
+  for (Value v : op.getDpsInits())
+    if (auto st = dyn_cast<ShapedType>(v.getType()))
+      totalBytesPerElem += elementByteWidth(st.getElementType());
+  totalBytesPerElem = std::max<int64_t>(4, totalBytesPerElem);
+
+  // 单次 tile 允许的最大元素数（向下对齐到 RVV e32 VLMAX = VLEN/32）。
+  int64_t vlmax = std::max<int64_t>(4, rvvVlenBits / 32);
+  int64_t maxElems = std::max(vlmax, (dtcmBudgetBytes / totalBytesPerElem / vlmax) * vlmax);
+
+  if (numLoops == 1) {
+    tiles[0] = maxElems;
+  } else {
+    // 2D+ 逐元素算子：外层按行切块，内层保留整行连续访存以触发单位步长 RVV vle32.v。
+    tiles[0] = 1;
+  }
+  return tiles;
+}
+
+struct CoralDTCMTilingPass
+    : public PassWrapper<CoralDTCMTilingPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralDTCMTilingPass)
+
+  // 默认 24 KiB 安全工作集预算（在 27.7 KiB 可用 DTCM 中预留 ~3.7 KiB 给标量临时量与对齐间隙）。
+  int64_t dtcmBudgetBytes = 24 * 1024;
+  int64_t rvvVlenBits = 128;
+  bool doubleBuffered = false;
+
+  CoralDTCMTilingPass() = default;
+  CoralDTCMTilingPass(int64_t budgetBytes, int64_t vlenBits, bool doubleBuf)
+      : dtcmBudgetBytes(budgetBytes), rvvVlenBits(vlenBits), doubleBuffered(doubleBuf) {}
+
+  StringRef getArgument() const final { return "coral-dtcm-tiling"; }
+  StringRef getDescription() const final {
+    return "Tile Linalg matmul and generic ops to fit Coral 32 KiB DTCM budget";
+  }
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+    IRRewriter rewriter(&getContext());
+    int64_t effectiveBudget = doubleBuffered ? (dtcmBudgetBytes / 2) : dtcmBudgetBytes;
+
+    // 1. 收集所有尚未切块的顶层 linalg.matmul（避免重复切分已位于 scf.for 内的微核）。
+    SmallVector<linalg::MatmulOp> matmuls;
+    func.walk([&](linalg::MatmulOp op) {
+      if (op.hasPureTensorSemantics() && !op->getParentOfType<scf::ForOp>())
+        matmuls.push_back(op);
+    });
+
+    for (linalg::MatmulOp matmul : matmuls) {
+      auto tilingIface = dyn_cast<TilingInterface>(matmul.getOperation());
+      if (!tilingIface)
+        continue;
+      SmallVector<int64_t, 3> tileInts = chooseMatmulTileSizes(matmul, effectiveBudget);
+      SmallVector<OpFoldResult> tileSizes;
+      for (int64_t sz : tileInts)
+        tileSizes.push_back(rewriter.getIndexAttr(sz));
+
+      // 采用 [M, N, K] 循环顺序（外层固定输出 C tile，内层沿 K 累加），最大限度复用累加器 C！
+      scf::SCFTilingOptions options;
+      options.setTileSizes(tileSizes);
+      options.setInterchange({0, 1, 2});
+
+      rewriter.setInsertionPoint(matmul);
+      FailureOr<scf::SCFTilingResult> tiled =
+          scf::tileUsingSCF(rewriter, tilingIface, options);
+      if (succeeded(tiled)) {
+        rewriter.replaceOp(matmul, tiled->replacements);
+      }
+    }
+
+    // 2. 对超出 DTCM 容量的顶层 1D/2D linalg.generic 执行预算驱动 Tiling。
+    SmallVector<linalg::GenericOp> generics;
+    func.walk([&](linalg::GenericOp op) {
+      if (op.hasPureTensorSemantics() && !op->getParentOfType<scf::ForOp>())
+        generics.push_back(op);
+    });
+
+    for (linalg::GenericOp generic : generics) {
+      auto initTy = dyn_cast<RankedTensorType>(generic.getDpsInits()[0].getType());
+      if (!initTy || !initTy.hasStaticShape())
+        continue;
+      int64_t elemBytes = elementByteWidth(initTy.getElementType());
+      if (initTy.getNumElements() * elemBytes * 2 <= effectiveBudget)
+        continue; // 已在预算内，无需引入额外分块循环开销。
+
+      auto tilingIface = dyn_cast<TilingInterface>(generic.getOperation());
+      if (!tilingIface)
+        continue;
+      SmallVector<int64_t> tileInts =
+          chooseGenericTileSizes(generic, effectiveBudget, rvvVlenBits);
+      SmallVector<OpFoldResult> tileSizes;
+      for (int64_t sz : tileInts)
+        tileSizes.push_back(rewriter.getIndexAttr(sz));
+
+      rewriter.setInsertionPoint(generic);
+      FailureOr<scf::SCFTilingResult> tiled =
+          scf::tileUsingSCF(rewriter, tilingIface, scf::SCFTilingOptions().setTileSizes(tileSizes));
+      if (succeeded(tiled)) {
+        rewriter.replaceOp(generic, tiled->replacements);
+      }
+    }
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralDTCMTilingPass(int64_t dtcmBudgetBytes = 24 * 1024,
+                                                int64_t rvvVlenBits = 128,
+                                                bool doubleBuffered = false) {
+  return std::make_unique<CoralDTCMTilingPass>(dtcmBudgetBytes, rvvVlenBits, doubleBuffered);
+}
+
+} // namespace mlir::coral
+```
 
 ### 优化前 / 后 IR 实测对照（`matmul_i8_128`: `128×128×64`）
 
@@ -157,6 +471,221 @@ $$
 | `buf_scale` | 4,096 B | `[3, 4]` | `[12288, 16384)` | **`[4096, 8192)`**（复用 `buf_exp`） |
 | **汇总** | — | — | **16,384 B / 4 次 `malloc` / 90 条 RV32 指令** | **8,192 B（−50.0%）/ 0 次 `malloc` / 63 条 RV32 指令（−30.0%）** |
 
+### 完整 C++ 源码：[CoralStaticMemoryPlanner.cpp](../../examples/ch08/passes/CoralStaticMemoryPlanner.cpp)
+
+```cpp
+// Coral Ch08.6 优化 Pass 3：基于存活区间（Liveness Interval）的静态 DTCM 内存复用规划器
+// 挂接位置：第 5.5 节 OneShotBufferize 之后、FinalizeMemRefToLLVM 之前。
+// 解决痛点：
+//   第 5 章 scratch.py 按“全体同时存活”线性 bump 叠加，3–4 个中间缓冲很容易撑爆 27.7 KiB DTCM。
+//   本 Pass 对所有局部静态 memref.alloc 计算存活区间 [startOp, endOp]，用 First-Fit 区间图着色
+//   将互不重叠生命周期的缓冲复用到同一块静态 Arena（memref.alloc -> memref.view），彻底消除
+//   裸机动态堆分配并把 DTCM 峰值压低 40%–66%。
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+
+namespace mlir::coral {
+namespace {
+
+struct BufferLiveRange {
+  memref::AllocOp allocOp;
+  int64_t sizeBytes = 0;
+  int64_t alignBytes = 16; // 默认 16 字节对齐，同时满足 RVV 128-bit 与 DMA 4 字节对齐
+  int64_t startIdx = 0;
+  int64_t endIdx = 0;
+  int64_t assignedOffset = -1;
+};
+
+static int64_t alignUp(int64_t value, int64_t align) {
+  return (value + align - 1) & ~(align - 1);
+}
+
+static std::optional<int64_t> computeStaticBytes(MemRefType memrefTy) {
+  if (!memrefTy.hasStaticShape())
+    return std::nullopt;
+  Type elemTy = memrefTy.getElementType();
+  if (!elemTy.isIntOrFloat())
+    return std::nullopt;
+  int64_t elemBytes = std::max<int64_t>(1, (elemTy.getIntOrFloatBitWidth() + 7) / 8);
+  return memrefTy.getNumElements() * elemBytes;
+}
+
+// 向上追溯到顶层函数体 Block 中的直接父 Op，确保嵌套在 scf.for/scf.if 里的使用
+// 会把缓冲区的存活区间安全延伸到整个循环/分支结束（保守且 100% 正确）。
+static Operation *getTopLevelOpInBlock(Operation *op, Block *topBlock) {
+  while (op && op->getBlock() != topBlock)
+    op = op->getParentOp();
+  return op;
+}
+
+// 经典 First-Fit 离线区间偏移分配：按缓冲字节数降序排列（大块优先，减少碎片），
+// 对每个区间避开所有时间重叠的已分配 [offset, offset + size)，选择最低合法对齐偏移。
+static int64_t assignReusedOffsets(SmallVectorImpl<BufferLiveRange> &ranges) {
+  SmallVector<size_t> order(ranges.size());
+  for (size_t i = 0; i < ranges.size(); ++i)
+    order[i] = i;
+
+  std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    if (ranges[a].sizeBytes != ranges[b].sizeBytes)
+      return ranges[a].sizeBytes > ranges[b].sizeBytes;
+    return ranges[a].startIdx < ranges[b].startIdx;
+  });
+
+  int64_t peakBytes = 0;
+  for (size_t idx : order) {
+    BufferLiveRange &cur = ranges[idx];
+    // 收集所有与当前生命周期有交集的已分配内存段 [lo, hi)
+    SmallVector<std::pair<int64_t, int64_t>> conflicts;
+    for (const BufferLiveRange &other : ranges) {
+      if (other.assignedOffset < 0)
+        continue;
+      bool overlaps = !(other.endIdx < cur.startIdx || cur.endIdx < other.startIdx);
+      if (overlaps)
+        conflicts.emplace_back(other.assignedOffset, other.assignedOffset + other.sizeBytes);
+    }
+    std::sort(conflicts.begin(), conflicts.end());
+
+    int64_t candidate = 0;
+    for (auto [lo, hi] : conflicts) {
+      candidate = alignUp(candidate, cur.alignBytes);
+      if (candidate + cur.sizeBytes <= lo)
+        break; // 找到足够大的空闲间隙！
+      if (hi > candidate)
+        candidate = hi;
+    }
+    cur.assignedOffset = alignUp(candidate, cur.alignBytes);
+    peakBytes = std::max(peakBytes, cur.assignedOffset + cur.sizeBytes);
+  }
+  return peakBytes;
+}
+
+struct CoralStaticMemoryPlannerPass
+    : public PassWrapper<CoralStaticMemoryPlannerPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralStaticMemoryPlannerPass)
+
+  int64_t dtcmBudgetBytes = 24 * 1024;
+
+  CoralStaticMemoryPlannerPass() = default;
+  explicit CoralStaticMemoryPlannerPass(int64_t budgetBytes)
+      : dtcmBudgetBytes(budgetBytes) {}
+
+  StringRef getArgument() const final { return "coral-static-memory-planner"; }
+  StringRef getDescription() const final {
+    return "Pack non-overlapping local memref.alloc buffers into a single static DTCM arena";
+  }
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+    if (!func.getBody().hasOneBlock())
+      return;
+    Block &entry = func.getBody().front();
+
+    // 1. 给顶层 Block 中每条指令编线性序号，作为精确 Liveness 时间轴。
+    DenseMap<Operation *, int64_t> opOrder;
+    int64_t tick = 0;
+    for (Operation &op : entry)
+      opOrder[&op] = tick++;
+
+    // 2. 收集所有不逃逸（不作为 func.return 返回）的静态 memref.alloc 及其存活区间。
+    SmallVector<BufferLiveRange> ranges;
+    SmallVector<memref::DeallocOp> deadDeallocs;
+    int64_t naiveTotalBytes = 0;
+
+    for (Operation &op : entry) {
+      auto alloc = dyn_cast<memref::AllocOp>(op);
+      if (!alloc)
+        continue;
+      auto bytesOpt = computeStaticBytes(alloc.getType());
+      if (!bytesOpt)
+        continue;
+
+      bool escapes = false;
+      int64_t start = opOrder[&op];
+      int64_t end = start;
+      for (Operation *user : alloc->getUsers()) {
+        if (isa<func::ReturnOp>(user)) {
+          escapes = true;
+          break;
+        }
+        if (auto dealloc = dyn_cast<memref::DeallocOp>(user))
+          deadDeallocs.push_back(dealloc);
+        if (Operation *topUser = getTopLevelOpInBlock(user, &entry)) {
+          auto it = opOrder.find(topUser);
+          if (it != opOrder.end())
+            end = std::max(end, it->second);
+        }
+      }
+      if (escapes)
+        continue;
+
+      int64_t align = alloc.getAlignment().value_or(16);
+      align = std::max<int64_t>(16, align);
+      naiveTotalBytes += alignUp(*bytesOpt, align);
+      ranges.push_back({alloc, *bytesOpt, align, start, end, -1});
+    }
+
+    if (ranges.empty())
+      return;
+
+    // 3. 运行 First-Fit 区间复用规划，并做 32 KiB DTCM 硬预算门禁校验。
+    int64_t peakArenaBytes = assignReusedOffsets(ranges);
+    if (peakArenaBytes > dtcmBudgetBytes) {
+      func.emitError("NC_DTCM_CAPACITY: planned static DTCM arena requires ")
+          << peakArenaBytes << " bytes (naive " << naiveTotalBytes
+          << " bytes), exceeding Coral budget " << dtcmBudgetBytes << " bytes";
+      signalPassFailure();
+      return;
+    }
+
+    // 4. 在函数开头分配唯一静态字节 Arena（memref.alloca : memref<peak x i8>），
+    //    将所有局部 memref.alloc 改写为 memref.view %arena[%offset][]，并删除旧 dealloc。
+    OpBuilder builder(&entry, entry.begin());
+    Location loc = func.getLoc();
+    auto arenaType = MemRefType::get({peakArenaBytes}, builder.getI8Type());
+    auto arena = memref::AllocaOp::create(
+        builder, loc, arenaType, /*dynamicSizes=*/ValueRange{},
+        /*symbolOperands=*/ValueRange{}, builder.getI64IntegerAttr(16));
+
+    for (memref::DeallocOp dealloc : deadDeallocs)
+      dealloc.erase();
+
+    for (BufferLiveRange &r : ranges) {
+      builder.setInsertionPoint(r.allocOp);
+      Value byteShift = arith::ConstantIndexOp::create(
+          builder, r.allocOp.getLoc(), r.assignedOffset);
+      auto view = memref::ViewOp::create(
+          builder, r.allocOp.getLoc(), r.allocOp.getType(), arena, byteShift,
+          /*sizes=*/ValueRange{});
+      r.allocOp.replaceAllUsesWith(view.getResult());
+      r.allocOp.erase();
+    }
+
+    // 把优化前/后统计字节数写回函数属性，供测试脚本与编译器报告自动审计。
+    func->setAttr("coral.dtcm_naive_bytes", builder.getI64IntegerAttr(naiveTotalBytes));
+    func->setAttr("coral.dtcm_planned_bytes", builder.getI64IntegerAttr(peakArenaBytes));
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralStaticMemoryPlannerPass(int64_t dtcmBudgetBytes = 24 * 1024) {
+  return std::make_unique<CoralStaticMemoryPlannerPass>(dtcmBudgetBytes);
+}
+
+} // namespace mlir::coral
+```
+
 ---
 
 ## 5. 优化四：Layout 优化——Transpose 折叠与 Zvt `linalg.pack` 外提（`CoralZvtPackingPass.cpp`）
@@ -206,6 +735,113 @@ func.func @transpose_add(%arg0: memref<32x32xf32, strided<[?, ?], offset: ?>>,
 }
 ```
 
+### 完整 C++ 源码：[CoralZvtPackingPass.cpp](../../examples/ch08/passes/CoralZvtPackingPass.cpp)
+
+```cpp
+// Coral Ch08.6 优化 Pass 4：面向 Zvt 硬件的显式 Layout Packing 与外提（linalg.pack + LICM）
+// 挂接位置：第 7.2 节 Bufferization 之前（Tensor 级 Linalg）。
+// 核心原理：
+//   Coral Zvt INT8 微内核（16x16x4）要求输入 A/B 按 K-major 分块连续排列。
+//   若把打包藏在 C 微内核里，每遍历一行 M-tile 都会重复打包权重 B。
+//   本 Pass 在 Linalg 层显式发射 linalg.pack / linalg.unpack，将行主序 tensor<MxKxi8>
+//   与 tensor<KxNxi8> 重排为 Zvt 友好分块布局（如 16x4 内块），随后配合标准
+//   LoopInvariantCodeMotion (LICM) 自动将循环不变的权重 B 打包外提到外层循环之外！
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Transforms/Passes.h"
+
+#include <cstdint>
+#include <memory>
+
+namespace mlir::coral {
+namespace {
+
+struct CoralZvtPackingPass
+    : public PassWrapper<CoralZvtPackingPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralZvtPackingPass)
+
+  // Zvt 硬件微内核内块维度：M=16, N=16, K=4（单条 vtmms.tvv 步进 K=4）
+  int64_t innerM = 16;
+  int64_t innerN = 16;
+  int64_t innerK = 4;
+
+  CoralZvtPackingPass() = default;
+  CoralZvtPackingPass(int64_t m, int64_t n, int64_t k)
+      : innerM(m), innerN(n), innerK(k) {}
+
+  StringRef getArgument() const final { return "coral-zvt-packing"; }
+  StringRef getDescription() const final {
+    return "Pack INT8 linalg.matmul operands into Zvt 16x16x4 hardware tile layout";
+  }
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+    IRRewriter rewriter(&getContext());
+
+    SmallVector<linalg::MatmulOp> candidates;
+    func.walk([&](linalg::MatmulOp op) {
+      if (!op.hasPureTensorSemantics())
+        return;
+      auto aTy = dyn_cast<RankedTensorType>(op.getDpsInputs()[0].getType());
+      auto bTy = dyn_cast<RankedTensorType>(op.getDpsInputs()[1].getType());
+      auto cTy = dyn_cast<RankedTensorType>(op.getDpsInits()[0].getType());
+      if (!aTy || !bTy || !cTy)
+        return;
+      // 匹配 Coral Zvt 有符号 INT8 x INT8 -> INT32 矩阵乘
+      bool isZvtI8 = aTy.getElementType().isSignlessInteger(8) &&
+                     bTy.getElementType().isSignlessInteger(8) &&
+                     cTy.getElementType().isSignlessInteger(32);
+      if (isZvtI8)
+        candidates.push_back(op);
+    });
+
+    for (linalg::MatmulOp matmul : candidates) {
+      // linalg::pack 按循环维度顺序 [M, N, K] 接收内块尺寸：
+      // - 输入 A (M, K) -> tensor<(M/16) x (K/4) x 16 x 4 x i8>
+      // - 输入 B (K, N) -> tensor<(K/4) x (N/16) x 4 x 16 x i8>
+      // - 输出 C (M, N) -> tensor<(M/16) x (N/16) x 16 x 16 x i32>（末端再接 linalg.unpack）
+      SmallVector<OpFoldResult> packedSizes = {
+          rewriter.getIndexAttr(innerM),
+          rewriter.getIndexAttr(innerN),
+          rewriter.getIndexAttr(innerK),
+      };
+      rewriter.setInsertionPoint(matmul);
+      FailureOr<linalg::PackResult> packed =
+          linalg::pack(rewriter, cast<linalg::LinalgOp>(matmul.getOperation()), packedSizes);
+      if (failed(packed))
+        continue;
+      // packed->packedLinalgOp 已在原位替换 matmul，且自动生成首尾的 linalg.pack / linalg.unpack。
+    }
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralZvtPackingPass(int64_t innerM = 16,
+                                                int64_t innerN = 16,
+                                                int64_t innerK = 4) {
+  return std::make_unique<CoralZvtPackingPass>(innerM, innerN, innerK);
+}
+
+// 完整 Zvt Packing + 权重打包外提流水线：
+// 先生成显式 linalg.pack，再运行 LICM 把不依赖 M 循环变量的权重 B 打包提到外层！
+void addCoralZvtPackingPipeline(PassManager &pm,
+                                int64_t innerM = 16,
+                                int64_t innerN = 16,
+                                int64_t innerK = 4) {
+  pm.addNestedPass<func::FuncOp>(createCoralZvtPackingPass(innerM, innerN, innerK));
+  pm.addPass(createCanonicalizerPass());
+  pm.addPass(createLoopInvariantCodeMotionPass());
+}
+
+} // namespace mlir::coral
+```
+
 ---
 
 ## 6. 优化五：2 级循环软件流水（`CoralSoftwarePipeliningPass.cpp`）
@@ -247,6 +883,134 @@ options.peelEpilogue = true;                      // 剥离尾段，稳态循环
 
 > **ITCM 体积权衡**：软件流水剥离 Prologue/Epilogue 会多占约 6 条指令（24 B），对高延迟 DMA / 外存访存循环收益极大；当复杂内核逼近 8 KiB ITCM 红线时，可通过编译选项仅对最热外存循环启用。
 
+### 完整 C++ 源码：[CoralSoftwarePipeliningPass.cpp](../../examples/ch08/passes/CoralSoftwarePipeliningPass.cpp)
+
+```cpp
+// Coral Ch08.6 优化 Pass 5：面向单通道 DMA/访存的 2 级循环软件流水（Software Pipelining）
+// 挂接位置：Bufferization + LinalgToLoops（生成 scf.for）之后、SCFToControlFlow 之前。
+// 核心原理：
+//   在串行循环中，每次迭代执行 load/copy(i) -> compute(i) -> store(i)，访存延迟完全暴露。
+//   本 Pass 利用 LLVM 24 MLIR 内置的 scf::pipelineForLoop()，将循环体自动拆分为 2 个阶段：
+//     - Stage 0（预取）：地址计算与源数据读取（memref.load / 异步 DMA 搬入）；
+//     - Stage 1（计算与写回）：算术/向量计算与结果存储（memref.store）。
+//   自动生成 Prologue（预取第 0 拍）-> Steady-State Kernel（边算第 i 拍、边预取第 i+1 拍）
+//   -> Epilogue（收尾第 N-1 拍），把访存/DMA 延迟与计算流水线重叠。
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/SCF/Transforms/Patterns.h"
+#include "mlir/Dialect/SCF/Transforms/Transforms.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Pass/Pass.h"
+
+#include <memory>
+#include <utility>
+#include <vector>
+
+namespace mlir::coral {
+namespace {
+
+// 判断单条 Op 是否属于 Stage 0（数据预取/地址计算）：
+// - 显式读取内存的 memref.load（或带 coral.dma_prefetch 属性的异步搬运 Op）；
+// - 只被 Stage 0 消费的纯地址/索引计算（如 arith.addi/muli/index_cast）。
+static bool isStage0PrefetchOp(Operation *op) {
+  if (isa<memref::LoadOp>(op))
+    return true;
+  if (op->hasAttr("coral.dma_prefetch"))
+    return true;
+  if (isPure(op) && op->getNumResults() > 0) {
+    bool feedsLoad = false;
+    bool feedsCompute = false;
+    for (Operation *user : op->getUsers()) {
+      if (isa<memref::LoadOp>(user) || user->hasAttr("coral.dma_prefetch"))
+        feedsLoad = true;
+      else
+        feedsCompute = true;
+    }
+    return feedsLoad && !feedsCompute;
+  }
+  return false;
+}
+
+// 为 scf::pipelineForLoop 构造 2 级调度表：Stage 0 先行预取，Stage 1 消费上一拍预取值并写回。
+static void buildCoral2StageSchedule(
+    scf::ForOp forOp,
+    std::vector<std::pair<Operation *, unsigned>> &schedule) {
+  bool hasStage0 = false;
+  bool hasStage1 = false;
+  std::vector<std::pair<Operation *, unsigned>> stage0Ops;
+  std::vector<std::pair<Operation *, unsigned>> stage1Ops;
+
+  for (Operation &op : forOp.getBody()->without_terminator()) {
+    if (isStage0PrefetchOp(&op)) {
+      hasStage0 = true;
+      stage0Ops.emplace_back(&op, 0u);
+    } else {
+      hasStage1 = true;
+      stage1Ops.emplace_back(&op, 1u);
+    }
+  }
+  // 只有同时存在“预取阶段”与“计算阶段”的循环才值得做软件流水，否则保持空 schedule 跳过。
+  if (!hasStage0 || !hasStage1)
+    return;
+
+  // Steady-State 顺序：先发射下一拍的 Stage 0 预取，再执行当前拍的 Stage 1 计算，
+  // 最大化访存/DMA 与计算单元的重叠窗口。
+  schedule.insert(schedule.end(), stage0Ops.begin(), stage0Ops.end());
+  schedule.insert(schedule.end(), stage1Ops.begin(), stage1Ops.end());
+}
+
+struct CoralSoftwarePipeliningPass
+    : public PassWrapper<CoralSoftwarePipeliningPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralSoftwarePipeliningPass)
+
+  StringRef getArgument() const final { return "coral-software-pipelining"; }
+  StringRef getDescription() const final {
+    return "Apply 2-stage load/DMA-compute software pipelining to innermost scf.for loops";
+  }
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+    IRRewriter rewriter(&getContext());
+
+    SmallVector<scf::ForOp> innermostLoops;
+    func.walk([&](scf::ForOp forOp) {
+      // 只对最内层且不含嵌套控制流（scf.for / scf.if）的规则循环做 2 级软件流水。
+      bool hasNestedControl = false;
+      for (Operation &op : forOp.getBody()->without_terminator()) {
+        if (isa<scf::ForOp, scf::IfOp, scf::WhileOp>(&op)) {
+          hasNestedControl = true;
+          break;
+        }
+      }
+      if (!hasNestedControl)
+        innermostLoops.push_back(forOp);
+    });
+
+    scf::PipeliningOption options;
+    options.getScheduleFn = buildCoral2StageSchedule;
+    options.peelEpilogue = true; // 显式剥离 Epilogue，避免循环体内插入条件判断分支。
+
+    for (scf::ForOp forOp : innermostLoops) {
+      rewriter.setInsertionPoint(forOp);
+      // 某些带跨迭代内存依赖或 trip count 过小的循环返回 failure 时静默保留原循环。
+      (void)scf::pipelineForLoop(rewriter, forOp, options);
+    }
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralSoftwarePipeliningPass() {
+  return std::make_unique<CoralSoftwarePipeliningPass>();
+}
+
+} // namespace mlir::coral
+```
+
 ---
 
 ## 7. 优化六：面向 RVV 单位步长的循环交换（`CoralLoopInterchangePass.cpp`）
@@ -263,6 +1027,110 @@ options.peelEpilogue = true;                      // 剥离尾段，稳态循环
 | 跨步向量加载 `vlse32.v` | **2 条** | **0 条** | **−100%** |
 | 连续单位步长加载 `vle32.v` | 0 条 | **2 条** | 全面切换为高效连续访存 |
 | RV32V 总机器指令数 | 70 条 | **60 条** | **−14.3%** |
+
+### 完整 C++ 源码：[CoralLoopInterchangePass.cpp](../../examples/ch08/passes/CoralLoopInterchangePass.cpp)
+
+```cpp
+// Coral Ch08.6 优化 Pass 6：面向 RVV 单位步长访存的循环交换（Loop Interchange）
+// 挂接位置：Linalg 阶段（第 6.1 节 RVVVectorizePipeline 之前）。
+// 核心原理：
+//   当 2D linalg.generic 的最内层循环沿“列”遍历行主序张量（如 affine_map<(d0, d1) -> (d1, d0)>）时，
+//   相邻迭代访问地址间隔 stride = row_bytes（跨步访存），RVV 后端只能生成低效的 vlse32.v
+//   甚至退化为标量循环。本 Pass 对每个并行维度按“成为 stride-1 连续访存的权重”打分，
+//   自动调用 linalg::interchangeGenericOp() 把连续维度交换到最内层，打通高效 vle32.v/vse32.v！
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/IR/AffineExpr.h"
+#include "mlir/IR/AffineMap.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Pass/Pass.h"
+
+#include <memory>
+#include <numeric>
+
+namespace mlir::coral {
+namespace {
+
+// 计算将循环维度 dim 放到最内层时的“单位步长收益分”：
+// - 输出张量最内维正好是 dim -> +2 分（连续写回避免写合并惩罚与 RMW 冲突）；
+// - 输入张量最内维正好是 dim -> +1 分（触发连续向量加载 vle32.v）。
+static int scoreUnitStrideDimension(linalg::GenericOp op, unsigned dim) {
+  int score = 0;
+  unsigned numInputs = op.getNumDpsInputs();
+  SmallVector<AffineMap> maps = op.getIndexingMapsArray();
+  for (unsigned idx = 0; idx < maps.size(); ++idx) {
+    AffineMap map = maps[idx];
+    if (map.getNumResults() == 0)
+      continue;
+    auto innermostExpr = dyn_cast<AffineDimExpr>(map.getResults().back());
+    if (innermostExpr && innermostExpr.getPosition() == dim) {
+      bool isOutput = (idx >= numInputs);
+      score += isOutput ? 2 : 1;
+    }
+  }
+  return score;
+}
+
+struct CoralLoopInterchangePass
+    : public PassWrapper<CoralLoopInterchangePass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralLoopInterchangePass)
+
+  StringRef getArgument() const final { return "coral-loop-interchange"; }
+  StringRef getDescription() const final {
+    return "Interchange Linalg parallel loops to make innermost accesses unit-stride for RVV";
+  }
+
+  void runOnOperation() override {
+    func::FuncOp func = getOperation();
+    IRRewriter rewriter(&getContext());
+
+    SmallVector<linalg::GenericOp> candidates;
+    func.walk([&](linalg::GenericOp op) {
+      if (op.getNumLoops() >= 2 && op.getNumReductionLoops() == 0)
+        candidates.push_back(op);
+    });
+
+    for (linalg::GenericOp generic : candidates) {
+      unsigned numLoops = generic.getNumLoops();
+      unsigned bestDim = numLoops - 1;
+      int bestScore = scoreUnitStrideDimension(generic, bestDim);
+
+      for (unsigned d = 0; d + 1 < numLoops; ++d) {
+        int s = scoreUnitStrideDimension(generic, d);
+        if (s > bestScore) {
+          bestScore = s;
+          bestDim = d;
+        }
+      }
+      // 最内层已经是最佳连续维度，无需交换。
+      if (bestDim == numLoops - 1)
+        continue;
+
+      // 构造置换向量：将 bestDim 移到最后（最内层），其余维度保持相对顺序不变。
+      SmallVector<unsigned> perm;
+      perm.reserve(numLoops);
+      for (unsigned d = 0; d < numLoops; ++d) {
+        if (d != bestDim)
+          perm.push_back(d);
+      }
+      perm.push_back(bestDim);
+
+      rewriter.setInsertionPoint(generic);
+      (void)linalg::interchangeGenericOp(rewriter, generic, perm);
+    }
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralLoopInterchangePass() {
+  return std::make_unique<CoralLoopInterchangePass>();
+}
+
+} // namespace mlir::coral
+```
 
 ---
 
@@ -284,6 +1152,207 @@ options.peelEpilogue = true;                      // 剥离尾段，稳态循环
 | 跨函数 `call` 次数 | 1 次（含栈帧保存/恢复） | **0 次**（完全内联） | 零调用开销 |
 | 外部 `clang` 进程数 | 2 次（`kernel.ll` + `entry.c`） | **1 次**（零临时 `entry.c`） | 编译延迟直降 |
 
+### 完整 C++ 源码：[CoralKernelEntryPass.cpp](../../examples/ch08/passes/CoralKernelEntryPass.cpp)
+
+```cpp
+// Coral Ch08.6 优化 Pass 7：零 entry.c 的 IR 级裸机入口包装与内联（CoralKernelEntryPass）
+// 挂接位置：第 2.5 / 5.6 节 LLVM Dialect 降级完成之后、导出文本 LLVM IR 之前。
+// 兑现 2.5 节与 12.2 节提出的“成熟裸机 NPU 编译器终极标准”：
+//   1) 将原始 Triton kernel（如 @vector_add）的 linkage 改为 Internal 并标注 alwaysinline，
+//      供 LLVM opt -O2/-Os 将其完整内联进 @kernel_entry，彻底消掉一层 call/ret 栈帧（省 8 KiB ITCM）；
+//   2) 直接在 LLVM Dialect 中生成 extern "C" 的 @kernel_entry(!llvm.ptr %args)：
+//      - 校验 args->abi == 2 (offset 0) 且 args->size == 68 (offset 4)；
+//      - 按原函数形参类型从 bindings[] (offset 36) / scalars[] (offset 48) 解包，可选追加 context；
+//      - 调用内部 kernel；
+//      - 发射 llvm.fence seq_cst（RV32 上对应 fence rw, rw）并 volatile 写 *(i32*)args->done = 1 (offset 64)。
+//   收益：省掉临时 entry.c、省掉一次外部 clang 进程调用，并直接压缩最终 RV32 .text 字节数。
+
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace mlir::coral {
+namespace {
+
+// 与 coralnpu/experiments/multicore/device/task_abi.h (ABI v2) 严格一致的字节偏移：
+// _Static_assert(sizeof(NcKernelArgs) == 68)
+// offsetof(abi)=0, offsetof(size)=4, offsetof(bindings)=36, offsetof(scalars)=48, offsetof(done)=64
+constexpr int32_t kAbiV2Magic = 2;
+constexpr int32_t kAbiV2FrameBytes = 68;
+constexpr int32_t kAbiV2BindingsOffset = 36;
+constexpr int32_t kAbiV2ScalarsOffset = 48;
+constexpr int32_t kAbiV2DoneOffset = 64;
+constexpr unsigned kAbiV2MaxBindings = 3;
+constexpr unsigned kAbiV2MaxScalars = 4;
+
+// 在 %base_ptr 上按字节偏移 byteOffset 读取一个 32 位对齐的 i32 字段。
+static Value loadI32Field(OpBuilder &builder, Location loc, Value basePtr, int32_t byteOffset) {
+  auto i8Ty = builder.getI8Type();
+  auto i32Ty = builder.getI32Type();
+  auto ptrTy = LLVM::LLVMPointerType::get(builder.getContext());
+  Value gep = LLVM::GEPOp::create(
+      builder, loc, ptrTy, i8Ty, basePtr, ArrayRef<LLVM::GEPArg>{byteOffset});
+  return LLVM::LoadOp::create(builder, loc, i32Ty, gep, /*alignment=*/4);
+}
+
+struct CoralKernelEntryPass
+    : public PassWrapper<CoralKernelEntryPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralKernelEntryPass)
+
+  std::string targetKernelName;
+  bool withContext = true;
+
+  CoralKernelEntryPass() = default;
+  CoralKernelEntryPass(std::string kernelName, bool passContext)
+      : targetKernelName(std::move(kernelName)), withContext(passContext) {}
+
+  StringRef getArgument() const final { return "coral-kernel-entry"; }
+  StringRef getDescription() const final {
+    return "Wrap an LLVM-dialect Triton kernel in @kernel_entry(ptr %args) and internalize for inlining";
+  }
+
+  void runOnOperation() override {
+    ModuleOp module = getOperation();
+    MLIRContext *ctx = &getContext();
+    Location loc = module.getLoc();
+
+    // 若已存在 kernel_entry，不重复生成。
+    if (module.lookupSymbol<LLVM::LLVMFuncOp>("kernel_entry"))
+      return;
+
+    // 定位目标公开 void 内核函数（指定名称优先，否则取第一个公开定义函数）。
+    LLVM::LLVMFuncOp kernelFunc;
+    if (!targetKernelName.empty()) {
+      kernelFunc = module.lookupSymbol<LLVM::LLVMFuncOp>(targetKernelName);
+    } else {
+      for (auto fn : module.getOps<LLVM::LLVMFuncOp>()) {
+        if (!fn.isExternal() && fn.getLinkage() == LLVM::Linkage::External) {
+          kernelFunc = fn;
+          break;
+        }
+      }
+    }
+    if (!kernelFunc)
+      return;
+
+    auto fnTy = kernelFunc.getFunctionType();
+    if (!isa<LLVM::LLVMVoidType>(fnTy.getReturnType())) {
+      kernelFunc.emitError("Coral kernel must return void");
+      signalPassFailure();
+      return;
+    }
+
+    // 1. 将原 kernel 内部化并标记 alwaysinline，使后续 LLVM opt 直接内联进 @kernel_entry！
+    kernelFunc.setLinkage(LLVM::Linkage::Internal);
+    kernelFunc->setAttr("passthrough",
+                        ArrayAttr::get(ctx, {StringAttr::get(ctx, "alwaysinline")}));
+
+    // 2. 在 Module 末尾创建 extern "C" void kernel_entry(const NcKernelArgs *args)
+    auto ptrTy = LLVM::LLVMPointerType::get(ctx);
+    auto voidTy = LLVM::LLVMVoidType::get(ctx);
+    auto i32Ty = IntegerType::get(ctx, 32);
+    auto entryFnTy = LLVM::LLVMFunctionType::get(voidTy, {ptrTy});
+
+    OpBuilder builder(ctx);
+    builder.setInsertionPointToEnd(module.getBody());
+    auto entryFunc = LLVM::LLVMFuncOp::create(
+        builder, loc, "kernel_entry", entryFnTy, LLVM::Linkage::External);
+
+    Block *entryBlock = entryFunc.addEntryBlock(builder);
+    Block *bodyBlock = entryFunc.addBlock();
+    Block *bailBlock = entryFunc.addBlock();
+
+    Value argsPtr = entryBlock->getArgument(0);
+
+    // 3. 入口校验：if (args->abi != 2 || args->size != 68) return;
+    builder.setInsertionPointToEnd(entryBlock);
+    Value abiVal = loadI32Field(builder, loc, argsPtr, /*byteOffset=*/0);
+    Value sizeVal = loadI32Field(builder, loc, argsPtr, /*byteOffset=*/4);
+    Value cAbi = LLVM::ConstantOp::create(builder, loc, i32Ty, kAbiV2Magic);
+    Value cSize = LLVM::ConstantOp::create(builder, loc, i32Ty, kAbiV2FrameBytes);
+    Value abiOk = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, abiVal, cAbi);
+    Value sizeOk = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq, sizeVal, cSize);
+    Value valid = LLVM::AndOp::create(builder, loc, abiOk, sizeOk);
+    LLVM::CondBrOp::create(builder, loc, valid, bodyBlock, bailBlock);
+
+    // 4. 解包 ABI v2 bindings[] / scalars[] 并调用内部 kernel
+    builder.setInsertionPointToEnd(bodyBlock);
+    ArrayRef<Type> paramTypes = fnTy.getParams();
+    unsigned userParamCount = paramTypes.size();
+    if (withContext && userParamCount > 0 && isa<LLVM::LLVMPointerType>(paramTypes.back()))
+      --userParamCount;
+
+    SmallVector<Value> callArgs;
+    callArgs.reserve(paramTypes.size());
+    unsigned bindIdx = 0;
+    unsigned scalarIdx = 0;
+
+    for (unsigned i = 0; i < userParamCount; ++i) {
+      Type pTy = paramTypes[i];
+      if (isa<LLVM::LLVMPointerType>(pTy)) {
+        if (bindIdx >= kAbiV2MaxBindings) {
+          kernelFunc.emitError("NC_ABI_CAPACITY: ABI v2 allows at most 3 pointer bindings");
+          signalPassFailure();
+          return;
+        }
+        Value rawAddr = loadI32Field(
+            builder, loc, argsPtr, kAbiV2BindingsOffset + static_cast<int32_t>(bindIdx * 4));
+        Value devPtr = LLVM::IntToPtrOp::create(builder, loc, ptrTy, rawAddr);
+        callArgs.push_back(devPtr);
+        ++bindIdx;
+      } else {
+        if (scalarIdx >= kAbiV2MaxScalars) {
+          kernelFunc.emitError("NC_ABI_CAPACITY: ABI v2 allows at most 4 scalar slots");
+          signalPassFailure();
+          return;
+        }
+        Value rawBits = loadI32Field(
+            builder, loc, argsPtr, kAbiV2ScalarsOffset + static_cast<int32_t>(scalarIdx * 4));
+        if (pTy.isF32()) {
+          callArgs.push_back(LLVM::BitcastOp::create(builder, loc, pTy, rawBits));
+        } else if (auto intTy = dyn_cast<IntegerType>(pTy); intTy && intTy.getWidth() < 32) {
+          callArgs.push_back(LLVM::TruncOp::create(builder, loc, intTy, rawBits));
+        } else {
+          callArgs.push_back(rawBits);
+        }
+        ++scalarIdx;
+      }
+    }
+    if (withContext && callArgs.size() < paramTypes.size())
+      callArgs.push_back(argsPtr);
+
+    LLVM::CallOp::create(builder, loc, kernelFunc, callArgs);
+
+    // 5. 发射 fence seq_cst（RV32 下即 fence rw, rw）并 volatile 写 *(i32*)args->done = 1
+    LLVM::FenceOp::create(builder, loc, LLVM::AtomicOrdering::seq_cst, "");
+    Value doneAddr = loadI32Field(builder, loc, argsPtr, kAbiV2DoneOffset);
+    Value donePtr = LLVM::IntToPtrOp::create(builder, loc, ptrTy, doneAddr);
+    Value cOne = LLVM::ConstantOp::create(builder, loc, i32Ty, 1);
+    LLVM::StoreOp::create(
+        builder, loc, cOne, donePtr, /*alignment=*/4, /*isVolatile=*/true);
+    LLVM::ReturnOp::create(builder, loc, ValueRange{});
+
+    // 6. 校验失败直接返回，不执行 kernel 也不写 done = 1
+    builder.setInsertionPointToEnd(bailBlock);
+    LLVM::ReturnOp::create(builder, loc, ValueRange{});
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralKernelEntryPass(std::string targetKernelName = "",
+                                                 bool withContext = true) {
+  return std::make_unique<CoralKernelEntryPass>(std::move(targetKernelName), withContext);
+}
+
+} // namespace mlir::coral
+```
+
 ---
 
 ## 9. 优化八：INT8 QDQ 量化融合进 Zvt 矩阵核（`CoralQdqFusionPass.cpp`）
@@ -293,6 +1362,168 @@ PyTorch / ONNX 量化模型常以“反量化（`i8 → f32`）+ FP32 `matmul`�
 [CoralQdqFusionPass.cpp](../../examples/ch08/passes/CoralQdqFusionPass.cpp) 通过 `FoldSymmetricQdqMatmul` 匹配对称反量化输入，直接重写为：
 1. 硬件原生 INT8 × INT8 → INT32 `linalg.matmul`（`A/B` 仅占 `1,024 B`，**输入 DTCM −75.0%**，直接命中第 7.2 节 `coral.tile_mma`）；
 2. 将两个输入缩放因子合并为 `combined_scale = scale_a * scale_b`，在输出 Epilogue `linalg.generic` 中一次性完成 `sitofp(acc_i32) * combined_scale + init_c`，还可继续与下游 `bias`/`relu`/`requant` 融合。
+
+### 完整 C++ 源码：[CoralQdqFusionPass.cpp](../../examples/ch08/passes/CoralQdqFusionPass.cpp)
+
+```cpp
+// Coral Ch08.6 进阶优化 Pass 8：INT8 QDQ（量化/反量化）融合进 Zvt INT8 Matmul
+// 挂接位置：Tensor 级 Linalg（第 7.2 节 Zvt 匹配与 Bufferization 之前）。
+// 解决痛点：
+//   PyTorch / ONNX 导出的量化模型在 IR 中往往表现为：
+//     dequant(A_i8 -> f32) + dequant(B_i8 -> f32) -> FP32 linalg.matmul -> requant(f32 -> i8)
+//   若直接降级，FP32 matmul 无法命中 CoralNPU 的 Zvt INT8 矩阵引擎（vtmms.tvv），且 A/B 在
+//   32 KiB DTCM 中膨胀 4 倍！
+//   本 Pass 识别对称反量化输入（sitofp i8->f32 + mulf scale），将其重写为：
+//     1) 硬件原生 INT8 x INT8 -> INT32 linalg.matmul（直接命中第 7 章 Zvt 16x16x32 微核）；
+//     2) 将合并缩放因子 combined_scale = scale_a * scale_b 推迟到输出 Epilogue linalg.generic，
+//        使中间 DTCM 流量直降 75%，并可直接与下游 bias/relu/requant 融合。
+
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Linalg/IR/Linalg.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/AffineMap.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+
+#include <memory>
+#include <optional>
+
+namespace mlir::coral {
+namespace {
+
+struct DequantSource {
+  Value i8Tensor;
+  Value scaleF32;
+};
+
+// 匹配对称反量化 linalg.generic：
+//   %x_f32 = linalg.generic ins(%x_i8 : tensor<...xi8>) {
+//     ^bb0(%in: i8, %out: f32):
+//       %f = arith.sitofp %in : i8 to f32
+//       %s = arith.mulf %f, %scale : f32
+//       linalg.yield %s : f32
+//   }
+static std::optional<DequantSource> matchSymmetricDequant(Value v) {
+  auto generic = v.getDefiningOp<linalg::GenericOp>();
+  if (!generic || !generic.hasPureTensorSemantics() || generic.getNumDpsInputs() != 1)
+    return std::nullopt;
+  if (generic.getNumReductionLoops() != 0)
+    return std::nullopt;
+  for (AffineMap map : generic.getIndexingMapsArray())
+    if (!map.isIdentity())
+      return std::nullopt;
+
+  Value src = generic.getDpsInputs()[0];
+  auto srcTy = dyn_cast<RankedTensorType>(src.getType());
+  if (!srcTy || !srcTy.getElementType().isSignlessInteger(8))
+    return std::nullopt;
+
+  Block &body = generic.getRegion().front();
+  auto yield = dyn_cast<linalg::YieldOp>(body.getTerminator());
+  if (!yield || yield.getNumOperands() != 1)
+    return std::nullopt;
+
+  auto mul = yield.getOperand(0).getDefiningOp<arith::MulFOp>();
+  if (!mul)
+    return std::nullopt;
+
+  auto checkSide = [&](Value lhs, Value rhs) -> std::optional<DequantSource> {
+    auto sitofp = lhs.getDefiningOp<arith::SIToFPOp>();
+    if (!sitofp || sitofp.getIn() != body.getArgument(0))
+      return std::nullopt;
+    // scale 必须来自循环外部（标量 f32 常量或函数参数）
+    if (rhs.getParentBlock() == &body || !rhs.getType().isF32())
+      return std::nullopt;
+    return DequantSource{src, rhs};
+  };
+
+  if (auto matched = checkSide(mul.getLhs(), mul.getRhs()))
+    return matched;
+  return checkSide(mul.getRhs(), mul.getLhs());
+}
+
+// 将 FP32 matmul(dequant(A_i8), dequant(B_i8)) 改写为：
+//   INT32 acc = linalg.matmul(A_i8, B_i8, fill(0))   -> 命中 Zvt INT8 矩阵引擎
+//   FP32  out = C_init + sitofp(acc) * (scale_a * scale_b)
+struct FoldSymmetricQdqMatmul : OpRewritePattern<linalg::MatmulOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(linalg::MatmulOp matmul,
+                                PatternRewriter &rewriter) const override {
+    if (!matmul.hasPureTensorSemantics())
+      return failure();
+    auto outTy = dyn_cast<RankedTensorType>(matmul.getResult(0).getType());
+    if (!outTy || !outTy.getElementType().isF32() || !outTy.hasStaticShape())
+      return failure();
+
+    auto dqA = matchSymmetricDequant(matmul.getDpsInputs()[0]);
+    auto dqB = matchSymmetricDequant(matmul.getDpsInputs()[1]);
+    if (!dqA || !dqB)
+      return failure();
+
+    Location loc = matmul.getLoc();
+    auto i32Ty = rewriter.getI32Type();
+    auto accTy = RankedTensorType::get(outTy.getShape(), i32Ty);
+
+    // 1. 构造零初始化的 INT32 累加张量并执行原生 INT8 -> INT32 linalg.matmul
+    Value emptyAcc = tensor::EmptyOp::create(rewriter, loc, outTy.getShape(), i32Ty);
+    Value zeroI32 = arith::ConstantIntOp::create(rewriter, loc, i32Ty, 0);
+    Value zeroAcc = linalg::FillOp::create(
+        rewriter, loc, ValueRange{zeroI32}, ValueRange{emptyAcc}).getResult(0);
+    Value accI32 = linalg::MatmulOp::create(
+        rewriter, loc, TypeRange{accTy},
+        ValueRange{dqA->i8Tensor, dqB->i8Tensor}, ValueRange{zeroAcc}).getResult(0);
+
+    // 2. 合并量化缩放因子 combinedScale = scale_a * scale_b，在 Epilogue 一次完成缩放与累加
+    Value combinedScale = arith::MulFOp::create(rewriter, loc, dqA->scaleF32, dqB->scaleF32);
+    Value initC = matmul.getDpsInits()[0];
+
+    AffineMap id2d = rewriter.getMultiDimIdentityMap(2);
+    SmallVector<AffineMap> maps = {id2d, id2d};
+    SmallVector<utils::IteratorType> iterTypes(2, utils::IteratorType::parallel);
+
+    auto epilogue = linalg::GenericOp::create(
+        rewriter, loc, TypeRange{outTy}, ValueRange{accI32}, ValueRange{initC},
+        maps, iterTypes,
+        [&](OpBuilder &b, Location nestedLoc, ValueRange blockArgs) {
+          Value accF32 = arith::SIToFPOp::create(b, nestedLoc, b.getF32Type(), blockArgs[0]);
+          Value scaled = arith::MulFOp::create(b, nestedLoc, accF32, combinedScale);
+          Value added = arith::AddFOp::create(b, nestedLoc, blockArgs[1], scaled);
+          linalg::YieldOp::create(b, nestedLoc, added);
+        });
+
+    rewriter.replaceOp(matmul, epilogue.getResults());
+    return success();
+  }
+};
+
+struct CoralQdqFusionPass
+    : public PassWrapper<CoralQdqFusionPass, OperationPass<func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralQdqFusionPass)
+
+  StringRef getArgument() const final { return "coral-qdq-fusion"; }
+  StringRef getDescription() const final {
+    return "Fuse INT8 symmetric dequantize into Zvt INT8->INT32 linalg.matmul + scaled epilogue";
+  }
+
+  void runOnOperation() override {
+    RewritePatternSet patterns(&getContext());
+    patterns.add<FoldSymmetricQdqMatmul>(&getContext());
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
+      signalPassFailure();
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralQdqFusionPass() {
+  return std::make_unique<CoralQdqFusionPass>();
+}
+
+} // namespace mlir::coral
+```
 
 统一 Pass 注册头文件见 [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h)，可直接接入 `triton-opt` 暴露 `--coral-*` 全部 12 个命令行开关（本章 8 个单核主线 Pass + 第 9 章 4 个工业 NPU 扩展 Pass）。
 

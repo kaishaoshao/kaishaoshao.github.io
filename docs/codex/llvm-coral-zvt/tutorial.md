@@ -66,7 +66,7 @@ llvm-lit -v \
 
 ### [第 3 章 从 Clang Builtins 到 SelectionDAG 指令选择](chapters/03-builtins-and-isel/README.md)（Ch03）
 
-- [L03.1 在 Clang 中暴露 Zvt C Builtins：`BuiltinsRISCV.td` 与 `CGBuiltin.cpp`](chapters/03-builtins-and-isel/01-clang-builtins-lowering.md) `[待工程落地]`
+- [L03.1 在 Clang 中暴露 Zvt C Builtins：`BuiltinsRISCV.td`、`SemaRISCV` 与端到端 C→ELF](chapters/03-builtins-and-isel/01-clang-builtins-lowering.md) `[已验证]`
 - [L03.2 SelectionDAG 类型合法化：为什么 `<8 x i8>` 崩溃而 `<vscale x 8 x i8>` 通过](chapters/03-builtins-and-isel/02-type-legalizer-scalable-vs-fixed.md) `[已验证]`
 - [L03.3 `Pat` 与手写 `Select` 分工：Chain、FRM、`PseudoToVInst` 与 DAG 追踪](chapters/03-builtins-and-isel/03-dag-isel-chains-and-pseudos.md) `[已验证]`
 
@@ -91,7 +91,7 @@ llvm-lit -v \
 ### [第 7 章 回归门禁、TableGen 调试大全、校准与衔接 Triton](chapters/07-verification-and-upstream/README.md)（Ch07）
 
 - [L07.1 四层 lit 回归矩阵与 936 项 RISCV MC/MCA 全量零回归 CI 门禁](chapters/07-verification-and-upstream/01-regression-matrix-and-ci.md) `[已验证]`
-- [L07.2 从零新增一条 Zvt 指令的 8 步走查与 TableGen 排错手册](chapters/07-verification-and-upstream/02-add-instruction-and-tablegen-debug.md) `[待工程落地]`
+- [L07.2 从零新增一条 Zvt 指令的 8 步走查与 TableGen 排错手册](chapters/07-verification-and-upstream/02-add-instruction-and-tablegen-debug.md) `[已验证]`
 - [L07.3 RTL/QEMU 周期校准、上游评审红线与 `triton-coral` 契约衔接](chapters/07-verification-and-upstream/03-calibration-upstream-and-triton-handoff.md) `[待工程落地]`
 
 ---
@@ -106,4 +106,6 @@ llvm-lit -v \
 | CodeGen + Verifier | `llc -mtriple=riscv32 -mcpu=coral-rv32 -verify-machineinstrs examples/gemm_int8_16x16.ll` | 零警告产出完整 K-loop 汇编，属性含 `zve32x` 而非 `zve32f` |
 | VSETVLI + Hazard Pass | `llc -mtriple=riscv32 -mcpu=coral-rv32 -riscv-verify-zvt-hazards examples/mixed_vadd_zvt.ll` | 精准拦截区间干扰 `vsetvli`（`zvt-hazard-verifier.mir` 跨块测试通过） |
 | 调度与甘特图 | `llvm-mca -mtriple=riscv32 -mcpu=coral-rv32 -timeline examples/gemm_tile_loop.s` | 零 scheduling class 报错，`Block RThroughput: 32.0`，输出完整甘特图 |
-| 全量无回归 | `llvm-lit llvm/test/MC/RISCV llvm/test/tools/llvm-mca/RISCV` | `MC/RISCV` 618/618 + `llvm-mca/RISCV` 318/318 全部通过（936 项，含本次新增的 4 项） |
+| Clang Zvt Builtins | `clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c examples/gemm_zvt.c` | 23 个 Builtin 落地，`zvt-builtins.c` + `riscv-zvt-builtins.c` + 端到端 C→ELF 反汇编全绿 |
+| VSETVLI 精度修复 | `llvm-lit llvm/test/CodeGen/RISCV/zvt-vsetvli.mir llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll` | 纯 Zvt 函数触发、`isZvtZero`（`528`）、FP8（`1536`）vs FP16（`1032`）全部通过 |
+| 全量无回归 | `llvm-lit llvm/test/MC/RISCV llvm/test/tools/llvm-mca/RISCV` | 12 项 LLVM Zvt + 2 项 Clang Zvt + 15/15 `verify_examples.sh` + `MC/RISCV` 618 + `llvm-mca/RISCV` 318（936 项零退化） |

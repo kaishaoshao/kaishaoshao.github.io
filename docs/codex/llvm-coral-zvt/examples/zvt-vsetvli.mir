@@ -5,10 +5,17 @@ body: |
   bb.0:
     liveins: $x10, $x11, $x12, $x13, $v8, $v9
 
-    MSETMTYPE $x10, $x11, implicit-def dead $vtype, implicit-def dead $vl
+    %0:gpr = COPY $x10
+    %1:gpr = COPY $x11
+    %2:gpr = COPY $x12
+    %3:gpr = COPY $x13
+    %4:vr = COPY $v8
+    %5:vr = COPY $v9
+    MSETMTYPE %0, %1, implicit-def dead $vtype, implicit-def dead $vl
     PseudoVTZERO $t0, implicit $vtype, implicit $vl
-    PseudoVTLE8 $x12, $x13, implicit $vtype, implicit $vl
-    PseudoVTMMS_TVV $t0, killed renamable $v8, killed renamable $v9, implicit $vtype, implicit $vl
-    renamable $v8 = PseudoVTMV_V_T_E8 $x12, implicit $vtype, implicit $vl
+    PseudoVTLE8 %2, %3, implicit $vtype, implicit $vl
+    PseudoVTMMS_TVV $t0, %4, %5, implicit $vtype, implicit $vl
+    %6:vr = PseudoVTMV_V_T_E8 %2, implicit $vtype, implicit $vl
+    $v8 = COPY %6
     PseudoRET implicit $v8
 ...

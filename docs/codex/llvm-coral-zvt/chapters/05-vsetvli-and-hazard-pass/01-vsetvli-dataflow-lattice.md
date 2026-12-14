@@ -38,34 +38,35 @@
 
 ### 补丁对 Zvt 的精确接入点
 
-1. **在 `RISCVInsertVSETVLI.cpp` 中**：在 `transferBefore`（第 364 行）和 `emitVSETVLIs`（第 607 行），把 `isZvtMatMul || isZvtMemOp || isZvtMove` 加入原本仅检查 `RISCVII::hasSEWOp(TSFlags)` 的条件分支中。
+1. **在 `RISCVInsertVSETVLI.cpp` 中**：在 `transferBefore`、`computeVLVTYPEChanges` 和 `emitVSETVLIs` 三处统一纳入 `isZvtMatMul || isZvtMemOp || isZvtMove || isZvtZero`（本教程补丁 `01` 已修复基线补丁漏掉 `isZvtZero` 以及 `computeVLVTYPEChanges` 漏检导致纯 Zvt 函数跳过 VSETVLI 插入的两处真实缺陷！）。
 2. **在 `RISCVVSETVLIInfoAnalysis.cpp` 中**：
    - `getDemanded()`：对 `isZvtMatMul || isZvtMemOp || isZvtMove || isZvtZero` 调用 `Res.demandVTYPE(); Res.demandVL();`；
    - `computeInfoForInstr()`：为每类 Zvt Pseudo 合成对应的 `VSETVLIInfo`：
 
-| Zvt Pseudo 类别 | SEW | VLMUL | AVL | `TWiden` | 备注 |
-| --- | ---: | --- | --- | ---: | --- |
-| `PseudoVTMMS_TVV` / `PseudoVTMMU_TVV` | 8 | 从 TSFlags 取 | `AVLVLMAX` | **4** | INT8 → INT32（4 倍拓宽） |
-| `PseudoVTFMM_F16_TVV` | 16 | 从 TSFlags 取 | `AVLVLMAX` | **2** | FP16 → FP32（2 倍拓宽） |
-| `PseudoVTFMM_F32_TVV` | 32 | 从 TSFlags 取 | `AVLVLMAX` | **1** | FP32 → FP32（1 倍） |
-| `PseudoVTFMM_ALT_TVV` | **16** | 从 TSFlags 取 | `AVLVLMAX` | **2** | **⚠️ 见下方审查 #2** |
-| `PseudoVTLE*` / `PseudoVTSE*` | 8/16/32/64 | `LMUL_1` | **`AVLImm(4)`** | 0 | **⚠️ 见下方审查 #1** |
-| `PseudoVTMV_V_T_E*` / `T_V_E*` | 8/16/32/64 | `LMUL_1` | `AVLVLMAX` | 0 | 向量 ↔ tile 行搬运 |
-| `PseudoVTZERO` | 32 | 从 TSFlags 取 | `AVLVLMAX` | 1 | Tile 清零 |
+| Zvt Pseudo 类别 | 寄存器类 | SEW | AVL | `TWiden` | 备注 |
+| --- | --- | ---: | --- | ---: | --- |
+| `PseudoVTMMS_TVV` / `PseudoVTMMU_TVV` | `VR` | 8 | `AVLVLMAX` | **4** | INT8 → INT32（`vtypei=1536`） |
+| `PseudoVTFMM_ALT_F8_TVV` | `VR` | 8 | `AVLVLMAX` | **4** | **已修复拆分**：FP8 → FP32（`vtypei=1536`） |
+| `PseudoVTFMM_F16_TVV` / `PseudoVTFMM_ALT_F16_TVV` | `VRM2` | 16 | `AVLVLMAX` | **2** | **已修复拆分**：FP16/BF16 → FP32（`vtypei=1032`） |
+| `PseudoVTFMM_F32_TVV` | `VRM4` | 32 | `AVLVLMAX` | **1** | FP32 → FP32 |
+| `PseudoVTLE*` / `PseudoVTSE*` | — | 8/16/32/64 | **`AVLImm(4)`** | 0 | **⚠️ 见下方审查 #1** |
+| `PseudoVTMV_V_T_E*` / `T_V_E*` | `VR` | 8/16/32/64 | `AVLVLMAX` | 0 | 向量 ↔ tile 行搬运（`e*, m1, ta, ma`） |
+| `PseudoVTZERO` | `TR` | 32 | `AVLVLMAX` | 1 | **已修复接入**：Tile 清零（`vtypei=528`） |
 
-## 3. 深度代码审查：补丁里潜伏的两处硬编码隐患
+## 3. 深度代码审查：基线补丁里的三处真实缺陷与修复实录
 
-读源码不能只看“能跑”，必须像上游 Reviewer 一样盯住硬编码常量：
+读源码不能只看“能跑”，必须像上游 Reviewer 一样深挖边界条件：
 
-### 隐患 #1：`vtle*`/`vtse*` 的 `setAVLImm(4)`
-- 补丁在 `computeInfoForInstr` 中把所有 `vtle`/`vtse` 的 AVL 写死成了立即数 `4`。
-- **问题**：为什么是 4？它暗含了一个特定硬件微架构假设（例如某组固定 tile 行块宽度为 4）。一旦换到 `VLEN=256`、`VLEN=512` 或不同 `tm/tn` 形状时，`AVL=4` 可能会导致 tile 载入截断或多余发射 `vsetivli zero, 4, ...`！
-- **上游化建议**：应从 `mtype`/Subtarget 参数推导，或将 `vtle`/`vtse` 的 `AVL` 显式编码为 intrinsic 参数而非隐藏魔法数。
+### 隐患 #1：`vtle*`/`vtse*` 的 `setAVLImm(4)`（待微架构参数化）
+- 基线补丁在 `computeInfoForInstr` 中把所有 `vtle`/`vtse` 的 AVL 写死成了立即数 `4`，暗含了 Coral 当前固定 4 行 tile 块的微架构假设。一旦未来换到 `VLEN=256/512` 或可变 `tm/tn` 形状，需改为从 Subtarget/intrinsic 参数推导。
 
-### 隐患 #2：`PseudoVTFMM_ALT_TVV` 固定 `SEW=16, TWiden=2`
-- 回顾 Ch01.2：`HasZvtAltFMM` 允许 **`Zvtf8f32mm`（FP8→FP32）** 或 **`Zvtf16f32mm`（BF16/alt FP16→FP32）** 触发 `vtfmm.alt.tvv`。
-- 当用于 **FP8→FP32** 时，输入元素宽度应为 `SEW=8, TWiden=4`！把 `PseudoVTFMM_ALT_TVV` 焊死成 `SEW=16, TWiden=2`，会导致 FP8 矩阵乘生成错误的 `vtype` 配置。
-- **修复思路**：像 `PseudoVTFMM_F16_TVV` / `PseudoVTFMM_F32_TVV` 一样，将 `PseudoVTFMM_ALT_TVV` 拆分为 `PseudoVTFMM_ALT_F8_TVV`（`SEW=8, TWiden=4`）和 `PseudoVTFMM_ALT_F16_TVV`（`SEW=16, TWiden=2`），在 `RISCVISelDAGToDAG.cpp` 按向量元素类型分派！
+### 缺陷 #2（已修复并验证）：`PseudoVTFMM_ALT_TVV` 混用 `VRM4` 与固定 `SEW=16`
+- 基线补丁把 `PseudoVTFMM_ALT_TVV` 焊死为 `VRM4` + `SEW=16, TWiden=2`，导致 **FP8 (`nxv8i8`)** 与 **FP16/BF16 (`nxv8f16`/`nxv8bf16`)** 均配置错误。
+- **已落地修复**（见 `01-coral-zvt-backend-enhancements.patch`）：在 `RISCVInstrInfoVPseudos.td` 为 `AffixSubsts` 增补 `["_F8", ""]`，在 `RISCVInstrInfoZvt.td` 拆分为 `PseudoVTFMM_ALT_F8_TVV`（`VR`, `SEW=8`）与 `PseudoVTFMM_ALT_F16_TVV`（`VRM2`, `SEW=16`），在 `RISCVISelDAGToDAG.cpp`、`RISCVVSETVLIInfoAnalysis.cpp`、`RISCVInsertVSETVLI.cpp`、`RISCVSchedCoralZvt.td` 与 `RISCVZvtHazardVerifier.cpp` 同步分派。已通过 `llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll` 与 `examples/vtfmm_alt.ll` 验证 FP8 输出 `vsetvli ..., 1536`、FP16 输出 `vsetvli ..., 1032`。
+
+### 缺陷 #3（已修复并验证）：`isZvtZero` 遗漏与 `computeVLVTYPEChanges` 纯 Zvt 函数短路
+- 基线补丁在 `RISCVInsertVSETVLI.cpp` 中漏掉了两处关键判断：`transferBefore`/`emitVSETVLIs` 漏了 `isZvtZero`，且 `computeVLVTYPEChanges` 漏了全部 `isZvt*` 判断，导致**不含普通 RVV 指令的纯 Zvt 函数** `HaveVectorOp == false` 直接提前退出 Pass，一条 `vsetvli` 都不插！
+- **已落地修复**：在 `RISCVInsertVSETVLI.cpp` 补齐 `isZvtZero` 与 `computeVLVTYPEChanges` 触发条件后，`llvm/test/CodeGen/RISCV/zvt-vsetvli.mir` 实测为 `PseudoVTZERO`、`PseudoVTLE8`、`PseudoVTMMS_TVV`、`PseudoVTMV_V_T_E8` 精确插入了 `528 /* e32, w1 */`、`4, 192 /* e8, m1 */`、`1536 /* e8, w4 */` 与 `192 /* e8, m1 */`！
 
 ## 4. 可观测验证（Observe）：用 `-debug-only=riscv-vsetvli` 观察分析器内部决策
 
@@ -80,12 +81,12 @@ ZVT: computeInfoForInstr (MemOp) for ..., SEW=8
 ZVT: computeInfoForInstr for ..., SEW=8
 ```
 
-## 5. 刻意破坏实验（Break-It Lab）：为什么 `zvt-vsetvli.mir` 中没有插入 `vsetvli`，而 `mixed_vadd_zvt.ll` 却插了？
+## 5. 刻意破坏实验（Break-It Lab）：复现纯 Zvt 函数的 `HaveVectorOp` 短路陷阱
 
-对比运行 `examples/demo.ll`（纯 Zvt）与 `examples/mixed_vadd_zvt.ll`（混合普通 `vadd.vv` + Zvt）的 `-debug-only=riscv-vsetvli` 输出。下一节我们将把 `mixed_vadd_zvt.ll` 放到显微镜下，亲眼见证一个极其隐蔽的编译器交互事故！
+若把 `RISCVInsertVSETVLI.cpp` 中 `computeVLVTYPEChanges` 的 `isZvt*` 判断注释掉，重跑 `llc -run-pass=riscv-insert-vsetvli examples/zvt-vsetvli.mir`，会发现所有 `PseudoSF_VSETTNTX0` / `PseudoVSETIVLI` 瞬间消失；恢复后重新精确插入。下一节我们将把 `mixed_vadd_zvt.ll` 放到显微镜下，看混合 `vadd.vv` 与 Zvt 时发生的另一类冲突！
 
 ## 6. 进阶思考（Deep Dive）
 
-- `RISCVInsertVSETVLI.cpp` 中 `isZvtZero` 并没有加到 `transferBefore` 和 `emitVSETVLIs` 的 `if` 条件里（只加在了 `InfoAnalysis` 的 `getDemanded` 里）。这是有意设计还是遗漏？如果一个函数开头只有 `vtzero mt0` 而没有 `msetmtype`，`vtzero` 之前会插入 `vsetvli` 吗？
+- 在 `coral_gemm_i8_kloop`（`examples/gemm_zvt.c`）中，循环体内 `vle8.v` 要求 `TWiden=0` 而 `vtmms.tvv` 要求 `TWiden=4`，导致每次迭代都会发射两条 `vsetvli`/`vsetivli`。在硬件允许的情况下，是否可以通过“批量预载入多个向量寄存器再连续执行 `vtmms.tvv`”来摊薄 `vtype` 切换次数？
 
 下一节：直击真实事故现场 `mixed_vadd_zvt.ll` → [L05.2 真实事故现场：`vadd.vv` 混入 Zvt 区间](02-zvt-vsetvli-interleaving-bug.md)。

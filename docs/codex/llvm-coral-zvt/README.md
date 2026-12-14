@@ -56,7 +56,7 @@ note: instruction: msetmtype a0, a1
 | [Ch04](chapters/04-tile-registers-and-ra/README.md) | Tile 寄存器与寄存器分配 | 看透 `TR` 物理寄存器与 `-verify-machineinstrs`；掌握“可分配 Tile 寄存器”的 Spill/Reload/ABI 设计 |
 | [Ch05](chapters/05-vsetvli-and-hazard-pass/README.md) | VSETVLI 数据流与手写 Hazard Pass | 吃透三阶段 VSETVLI 数据流格；复现 `vadd.vv` 干扰现场；手写 `RISCVZvtHazardVerifier` 与 `ScheduleDAGMutation` |
 | [Ch06](chapters/06-scheduling-and-codesign/README.md) | 调度模型与微架构协同实验 | 落地 LLVM 24 `CoralZvtModel`（`ReleaseAtCycles`）；读懂 `MachineScheduler` 与双缓冲 GEMM 甘特图对比 |
-| [Ch07](chapters/07-verification-and-upstream/README.md) | 回归矩阵、调试大全与上游/Triton 衔接 | 建立 9 项 Zvt lit + 936 项 RISCV MC/MCA 全量零回归门禁；掌握 TableGen 调试术、RTL 校准与 Triton-Coral 契约 |
+| [Ch07](chapters/07-verification-and-upstream/README.md) | 回归矩阵、调试大全与上游/Triton 衔接 | 建立 14 项 LLVM/Clang Zvt lit + 936 项 RISCV MC/MCA 全量零回归门禁；掌握 TableGen 调试术、RTL 校准与 Triton-Coral 契约 |
 
 ## 读者与前置
 
@@ -73,6 +73,6 @@ note: instruction: msetmtype a0, a1
 
 ## 已验证的核心改造
 
-> `Zvtbase -> Zve32x` 拆分、反汇编表注册、`vtmv.v.t` GVN 漏洞修复、`-mcpu=coral-rv32`、跨基本块 `RISCVZvtHazardVerifier` Pass 与 `ZvtRegionDAGMutation`、覆盖 RV32IMF+Zve32x+Zvt 的 `CoralZvtModel`、`clang -###`/`llvm-readelf -A` 透传、9 项 Zvt lit、618 项 `MC/RISCV`、318 项 `llvm-mca/RISCV` 及 11 项 `examples/verify_examples.sh`——均在 Coral LLVM 24 的宿主机上跑通；这些数字**不含 Coral RTL/硅片执行结果**。
+> `Zvtbase -> Zve32x` 拆分、反汇编表注册、`vtmv.v.t` GVN 漏洞修复、`-mcpu=coral-rv32`、跨基本块 `RISCVZvtHazardVerifier` Pass 与 `ZvtRegionDAGMutation`、覆盖 RV32IMF+Zve32x+Zvt 的 `CoralZvtModel`、`clang -###`/`llvm-readelf -A` 透传、14 项 LLVM/Clang Zvt lit、618 项 `MC/RISCV`、318 项 `llvm-mca/RISCV` 及 11 项 `examples/verify_examples.sh`——均在 Coral LLVM 24 的宿主机上跑通；这些数字**不含 Coral RTL/硅片执行结果**。
 
 开始阅读：[全书目录与验收矩阵](tutorial.md) · [第 0 章](chapters/00-background/README.md)

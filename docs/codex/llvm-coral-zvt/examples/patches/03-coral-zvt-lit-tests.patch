@@ -1,6 +1,107 @@
+diff --git a/clang/test/CodeGen/RISCV/zvt-builtins.c b/clang/test/CodeGen/RISCV/zvt-builtins.c
+new file mode 100644
+index 0000000..7a9f7b2
+--- /dev/null
++++ b/clang/test/CodeGen/RISCV/zvt-builtins.c
+@@ -0,0 +1,52 @@
++// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -O2 -emit-llvm %s -o - | FileCheck %s
++// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -O2 -S %s -o - | FileCheck %s --check-prefix=ASM
++
++#include <stddef.h>
++#include <riscv_vector.h>
++
++// CHECK-LABEL: define dso_local i32 @test_zvt_cfg
++// CHECK: tail call void @llvm.riscv.zvt.msetmtype.i32(i32 %mtype, i32 %vtype)
++// CHECK: %[[M:.*]] = tail call i32 @llvm.riscv.zvt.msettm.i32(i32 %m)
++// CHECK: %[[N:.*]] = tail call i32 @llvm.riscv.zvt.msettn.i32(i32 %n)
++// CHECK: %[[K:.*]] = tail call i32 @llvm.riscv.zvt.msettk.i32(i32 %k)
++// CHECK: tail call void @llvm.riscv.zvt.vtzero.i32(i32 0)
++// CHECK: tail call void @llvm.riscv.zvt.vtdiscard()
++// ASM-LABEL: test_zvt_cfg:
++// ASM: msetmtype
++// ASM: msettm
++// ASM: msettn
++// ASM: msettk
++// ASM: vtzero mt0
++// ASM: vtdiscard
++size_t test_zvt_cfg(size_t mtype, size_t vtype, size_t m, size_t n, size_t k) {
++  __builtin_riscv_zvt_msetmtype(mtype, vtype);
++  size_t rm = __builtin_riscv_zvt_msettm(m);
++  size_t rn = __builtin_riscv_zvt_msettn(n);
++  size_t rk = __builtin_riscv_zvt_msettk(k);
++  __builtin_riscv_zvt_vtzero(0);
++  __builtin_riscv_zvt_vtdiscard();
++  return rm + rn + rk;
++}
++
++// CHECK-LABEL: define dso_local void @test_zvt_gemm_i8
++// CHECK: tail call void @llvm.riscv.zvt.vtzero.i32(i32 0)
++// CHECK: tail call void @llvm.riscv.zvt.vtle8.i32(i32 1, ptr %src)
++// CHECK: tail call void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++// CHECK: %[[T:.*]] = tail call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 0)
++// CHECK: tail call void @llvm.riscv.zvt.vtmv.t.v.i32.nxv8i8(i32 2, <vscale x 8 x i8> %[[T]])
++// CHECK: tail call void @llvm.riscv.zvt.vtse32.i32(i32 0, ptr %dst)
++// ASM-LABEL: test_zvt_gemm_i8:
++// ASM: vtzero mt0
++// ASM: vtle8
++// ASM: vtmms.tvv mt0,
++// ASM: vtmv.v.t
++// ASM: vtmv.t.v
++// ASM: vtse32
++void test_zvt_gemm_i8(const void *src, void *dst, vint8m1_t a, vint8m1_t b) {
++  __builtin_riscv_zvt_vtzero(0);
++  __builtin_riscv_zvt_vtle8(1, src);
++  __builtin_riscv_zvt_vtmms_tvv(0, a, b);
++  vint8m1_t row = __builtin_riscv_zvt_vtmv_v_t_i8m1(0);
++  __builtin_riscv_zvt_vtmv_t_v(2, row);
++  __builtin_riscv_zvt_vtse32(0, dst);
++}
+diff --git a/clang/test/Sema/riscv-zvt-builtins.c b/clang/test/Sema/riscv-zvt-builtins.c
+new file mode 100644
+index 0000000..6f84e5c
+--- /dev/null
++++ b/clang/test/Sema/riscv-zvt-builtins.c
+@@ -0,0 +1,11 @@
++// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -fsyntax-only -verify %s
++
++#include <riscv_vector.h>
++
++void test_tile_range(vint8m1_t a, vint8m1_t b, int dyn_tile) {
++  __builtin_riscv_zvt_vtzero(16); // expected-error {{argument value 16 is outside the valid range [0, 15]}}
++  __builtin_riscv_zvt_vtzero(dyn_tile); // expected-error {{argument to '__builtin_riscv_zvt_vtzero' must be a constant integer}}
++  __builtin_riscv_zvt_vtmms_tvv(16, a, b); // expected-error {{argument value 16 is outside the valid range [0, 15]}}
++  __builtin_riscv_zvt_vtmms_tvv(0, dyn_tile, b); // expected-error {{2nd argument must be a vector type}}
++  __builtin_riscv_zvt_vtmv_t_v(0, dyn_tile); // expected-error {{2nd argument must be a vector type}}
++}
+diff --git a/llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll b/llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll
+new file mode 100644
+index 0000000..f5745bf
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll
+@@ -0,0 +1,20 @@
++; RUN: llc -mtriple=riscv32 -mattr=+zve32f,+zvfh,+zvtbase,+zvtf8f32mm,+zvtf16f32mm %s -o - | FileCheck %s
++
++declare void @llvm.riscv.zvt.vtfmm.alt.tvv.i32.nxv8i8.nxv8i8(i32 immarg, <vscale x 8 x i8>, <vscale x 8 x i8>)
++declare void @llvm.riscv.zvt.vtfmm.alt.tvv.i32.nxv8f16.nxv8f16(i32 immarg, <vscale x 8 x half>, <vscale x 8 x half>)
++
++define void @test_alt_fp8(<vscale x 8 x i8> %a, <vscale x 8 x i8> %b) {
++; CHECK-LABEL: test_alt_fp8:
++; CHECK: vsetvli {{[a-z0-9]+}}, zero, 1536
++; CHECK-NEXT: vtfmm.alt.tvv mt0, v8, v9
++  call void @llvm.riscv.zvt.vtfmm.alt.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++  ret void
++}
++
++define void @test_alt_fp16(<vscale x 8 x half> %a, <vscale x 8 x half> %b) {
++; CHECK-LABEL: test_alt_fp16:
++; CHECK: vsetvli {{[a-z0-9]+}}, zero, 1032
++; CHECK-NEXT: vtfmm.alt.tvv mt1, v8, v10
++  call void @llvm.riscv.zvt.vtfmm.alt.tvv.i32.nxv8f16.nxv8f16(i32 1, <vscale x 8 x half> %a, <vscale x 8 x half> %b)
++  ret void
++}
 diff --git a/llvm/test/CodeGen/RISCV/zvt-cpu.ll b/llvm/test/CodeGen/RISCV/zvt-cpu.ll
 new file mode 100644
-index 000000000..359e650b1
+index 0000000..359e650
 --- /dev/null
 +++ b/llvm/test/CodeGen/RISCV/zvt-cpu.ll
 @@ -0,0 +1,52 @@
@@ -58,7 +159,7 @@ index 000000000..359e650b1
 +}
 diff --git a/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir b/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir
 new file mode 100644
-index 000000000..6c8e5f8ed
+index 0000000..6c8e5f8
 --- /dev/null
 +++ b/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir
 @@ -0,0 +1,34 @@
@@ -96,9 +197,40 @@ index 000000000..6c8e5f8ed
 +
 +# CHECK-NOT: in function zvt_clean_region
 +# CHECK: error: <unknown>:0:0: in function zvt_cross_block_hazard {{.*}}: Zvt hazard: vsetvli clobbered active Zvt region before matrix op
+diff --git a/llvm/test/CodeGen/RISCV/zvt-sched-barrier.mir b/llvm/test/CodeGen/RISCV/zvt-sched-barrier.mir
+new file mode 100644
+index 0000000..0e4195b
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-sched-barrier.mir
+@@ -0,0 +1,25 @@
++# RUN: llc -mtriple=riscv32 -mcpu=coral-rv32 -run-pass=machine-scheduler \
++# RUN:   -riscv-enable-zvt-sched-barrier=true %s -o - | FileCheck %s
++---
++name: zvt_sched_barrier_order
++tracksRegLiveness: true
++body: |
++  bb.0:
++    liveins: $x10, $x11, $v8, $v9
++
++    ; CHECK-LABEL: name: zvt_sched_barrier_order
++    ; CHECK: MSETMTYPE
++    ; CHECK: PseudoVADD_VV_M1
++    ; CHECK: PseudoVTMMS_TVV
++    ; CHECK: PseudoVTDISCARD
++    %0:gpr = COPY $x10
++    %1:gpr = COPY $x11
++    %2:vr = COPY $v8
++    %3:vr = COPY $v9
++    MSETMTYPE %0, %1, implicit-def dead $vtype, implicit-def dead $vl
++    %4:vr = PseudoVADD_VV_M1 $noreg, %2, %3, -1, 3, 0, implicit $vtype, implicit $vl
++    PseudoVTMMS_TVV $t0, %4, %3, implicit $vtype, implicit $vl
++    PseudoVTDISCARD
++    $v8 = COPY %4
++    PseudoRET implicit $v8
++...
 diff --git a/llvm/test/CodeGen/RISCV/zvt-sched.mir b/llvm/test/CodeGen/RISCV/zvt-sched.mir
 new file mode 100644
-index 000000000..46f7dc1d4
+index 0000000..46f7dc1
 --- /dev/null
 +++ b/llvm/test/CodeGen/RISCV/zvt-sched.mir
 @@ -0,0 +1,25 @@
@@ -129,10 +261,10 @@ index 000000000..46f7dc1d4
 +...
 diff --git a/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir b/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir
 new file mode 100644
-index 000000000..26de75215
+index 0000000..ea5b06f
 --- /dev/null
 +++ b/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,26 @@
 +# RUN: llc -mtriple=riscv32 -mcpu=coral-rv32 -run-pass=riscv-insert-vsetvli %s -o - \
 +# RUN:   | FileCheck %s
 +---
@@ -144,9 +276,13 @@ index 000000000..26de75215
 +
 +    ; CHECK-LABEL: name: zvt_vsetvli_sequence
 +    ; CHECK: MSETMTYPE $x10, $x11
++    ; CHECK-NEXT: dead %{{[0-9]+}}:gprnox0 = PseudoSF_VSETTNTX0 killed $x0, 528 /* e32, w1 */, implicit-def $vl, implicit-def $vtype
 +    ; CHECK-NEXT: PseudoVTZERO $t0
++    ; CHECK-NEXT: dead $x0 = PseudoVSETIVLI 4, 192 /* e8, m1, ta, ma */, implicit-def $vl, implicit-def $vtype
 +    ; CHECK-NEXT: PseudoVTLE8 $x12, $x13
++    ; CHECK-NEXT: dead %{{[0-9]+}}:gprnox0 = PseudoSF_VSETTNTX0 killed $x0, 1536 /* e8, w4 */, implicit-def $vl, implicit-def $vtype
 +    ; CHECK-NEXT: PseudoVTMMS_TVV $t0, killed renamable $v8, killed renamable $v9
++    ; CHECK-NEXT: dead %{{[0-9]+}}:gprnox0 = PseudoVSETVLIX0 killed $x0, 192 /* e8, m1, ta, ma */, implicit-def $vl, implicit-def $vtype
 +    ; CHECK-NEXT: renamable $v8 = PseudoVTMV_V_T_E8 $x12
 +    MSETMTYPE $x10, $x11, implicit-def dead $vtype, implicit-def dead $vl
 +    PseudoVTZERO $t0, implicit $vtype, implicit $vl
@@ -155,9 +291,29 @@ index 000000000..26de75215
 +    renamable $v8 = PseudoVTMV_V_T_E8 $x12, implicit $vtype, implicit $vl
 +    PseudoRET implicit $v8
 +...
+diff --git a/llvm/test/CodeGen/RISCV/zvt-vtse64.ll b/llvm/test/CodeGen/RISCV/zvt-vtse64.ll
+new file mode 100644
+index 0000000..30b8a93
+--- /dev/null
++++ b/llvm/test/CodeGen/RISCV/zvt-vtse64.ll
+@@ -0,0 +1,14 @@
++; RUN: llc -mtriple=riscv32 -mattr=+zve32x,+zvtbase,+zvt64e %s -o - | FileCheck %s
++
++declare void @llvm.riscv.zvt.vtle64.i32(i32, ptr)
++declare void @llvm.riscv.zvt.vtse64.i32(i32, ptr)
++
++define void @test_vtle64_vtse64(i32 %tile, ptr %src, ptr %dst) {
++; CHECK-LABEL: test_vtle64_vtse64:
++; CHECK: vsetivli zero, 4, e64, m1, ta, ma
++; CHECK: vtle64 a0, (a1)
++; CHECK: vtse64 a0, (a2)
++  call void @llvm.riscv.zvt.vtle64.i32(i32 %tile, ptr %src)
++  call void @llvm.riscv.zvt.vtse64.i32(i32 %tile, ptr %dst)
++  ret void
++}
 diff --git a/llvm/test/MC/RISCV/rvv/zvt.s b/llvm/test/MC/RISCV/rvv/zvt.s
 new file mode 100644
-index 000000000..88a94bddc
+index 0000000..88a94bd
 --- /dev/null
 +++ b/llvm/test/MC/RISCV/rvv/zvt.s
 @@ -0,0 +1,26 @@
@@ -189,7 +345,7 @@ index 000000000..88a94bddc
 +# NOEXT: error: instruction requires the following:
 diff --git a/llvm/test/MC/RISCV/zvt-basic.s b/llvm/test/MC/RISCV/zvt-basic.s
 new file mode 100644
-index 000000000..fa69dc045
+index 0000000..fa69dc0
 --- /dev/null
 +++ b/llvm/test/MC/RISCV/zvt-basic.s
 @@ -0,0 +1,75 @@
@@ -270,7 +426,7 @@ index 000000000..fa69dc045
 +# CHECK-DIS: 72a5f027 vtse64 a0, (a1)
 diff --git a/llvm/test/MC/RISCV/zvt-matmul.s b/llvm/test/MC/RISCV/zvt-matmul.s
 new file mode 100644
-index 000000000..3810a7b21
+index 0000000..3810a7b
 --- /dev/null
 +++ b/llvm/test/MC/RISCV/zvt-matmul.s
 @@ -0,0 +1,20 @@
@@ -296,7 +452,7 @@ index 000000000..3810a7b21
 +# CHECK-ENC: vtfmm.alt.tvv mt1, v8, v10 # encoding: [0xf7,0x11,0x85,0xf2]
 diff --git a/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll b/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll
 new file mode 100644
-index 000000000..85b912990
+index 0000000..85b9129
 --- /dev/null
 +++ b/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll
 @@ -0,0 +1,19 @@
@@ -321,7 +477,7 @@ index 000000000..85b912990
 +}
 diff --git a/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s b/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s
 new file mode 100644
-index 000000000..1781bf162
+index 0000000..1781bf1
 --- /dev/null
 +++ b/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s
 @@ -0,0 +1,28 @@

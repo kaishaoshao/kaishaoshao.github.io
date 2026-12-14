@@ -6,34 +6,31 @@
 - `llc` 直接把 `-mcpu=coral-rv32` 交给 `MCSubtargetInfo`，展开 `RISCVProcessors.td` 里的整个 `Features` 列表（含 `Zvtbase`/`Zvt8e`/`Zvti8i32mm`）；
 - **Clang Driver** 在构造 `-cc1` 子进程命令时，会先查 `RISCVTargetParser::getMArchFromMcpu("coral-rv32")`（即 `RISCVProcessors.td` 的第 5 个参数 `DefaultMarch`！），并按 `DefaultMarch` 显式向 `-cc1` 发出 `+feat` 与 `-feat` 列表！
 
-如果 `DefaultMarch` 写的是 `"rv32imf_zicsr_zve32x"`（不含 `zvt*`），我们在 `compiler-1` 上用最新编译出的 `clang-24` 实测 `-###`，就能亲眼看到这一惊人现象：
+当 `DefaultMarch` 显式写成 `"rv32imf_zicsr_zve32x"`（不含 `zvt*`）时，Clang Driver 会主动给 `-cc1` 传 `"-target-feature" "-zvtbase"` 等禁用项；而在本教程最新落地的 `01-coral-zvt-backend-enhancements.patch` 中，我们已将 `CORAL_RV32` 的 `DefaultMarch` 留空（`""`），让 `RISCVTargetDefEmitter::printMArch` 自动从 `Features` 推导标准+自定义 march 字符串。在 `compiler-1` 上用最新编译出的 `clang-24` 实测 `-###`：
 
 ```bash
-clang --target=riscv32 -mcpu=coral-rv32 -O2 -S -emit-llvm -### -x c /dev/null 2>&1 | grep cc1
+clang --target=riscv32 -mcpu=coral-rv32 -c -x c /dev/null -### 2>&1 | grep cc1
 ```
 
 实测输出（关键参数摘录）：
 
 ```text
 "/home/compiler-1/work/coral/coralnpu-compiler/out/llvm-zvt/build/bin/clang-24" "-cc1"
-  "-triple" "riscv32-unknown-unknown" "-O2" "-emit-llvm"
+  "-triple" "riscv32-unknown-unknown" "-emit-obj"
   "-target-cpu" "coral-rv32"
   "-target-feature" "+i" "-target-feature" "+m" "-target-feature" "+f"
   "-target-feature" "+zicsr" "-target-feature" "+zmmul"
   "-target-feature" "+zve32x" "-target-feature" "+zvl32b"
+  "-target-feature" "+zvt8e" "-target-feature" "+zvtbase"
+  "-target-feature" "+zvti8i32mm"
   ...
   "-target-feature" "-zve32f"
-  ...
-  "-target-feature" "-zvt16e" "-target-feature" "-zvt64e"
-  "-target-feature" "-zvt8e" "-target-feature" "-zvtbase"
-  "-target-feature" "-zvtf16f32mm" "-target-feature" "-zvtf32f32mm"
-  "-target-feature" "-zvtf8f32mm" "-target-feature" "-zvti8i32mm"
   "-target-abi" "ilp32f"
 ```
 
-注意看两点实测细节：
-1. `clang-24` 已经完全识别了 `-target-cpu coral-rv32`，且自动推导出了正确的硬浮点 ABI `-target-abi ilp32f`、`+zve32x`、`-zve32f`；
-2. 同时因为 `DefaultMarch` 显式写的是 `"rv32imf_zicsr_zve32x"`，Clang Driver 主动给 `-cc1` 传了 `"-target-feature" "-zvtbase"` 等禁用项！
+注意看实测细节：
+1. `clang-24` 一步到位向 `-cc1` 传递了 `+zve32x`、`+zvtbase`、`+zvt8e`、`+zvti8i32mm` 与硬浮点 ABI `-target-abi ilp32f`，同时保持 `-zve32f` 关闭；
+2. 用户现在只需敲 `clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c examples/gemm_zvt.c`，无需手拼冗长的 `-march=..._zvtbase0p3_...`！
 
 ## 2. 底层原理（Under the Hood）：一条 `clang` 命令背后的 4 跳传递链
 
@@ -60,8 +57,8 @@ clang --target=riscv32 -mcpu=coral-rv32 -O2 -S -emit-llvm -### -x c /dev/null 2>
 
 | 策略 | `DefaultMarch` 写法 | 实测效果与适用场景 |
 | --- | --- | --- |
-| **保守兼容型**（本仓库当前默认） | `"rv32imf_zicsr_zve32x"` | `llc`/`llvm-mc`/`llvm-mca` 直接开启 Zvt；`clang` 默认仅开标准 `rv32imf_zicsr_zve32x`（避免外部工具链/老版本 binutils 拒绝 `zvt0p3`），在 C 代码需要内联 Zvt 汇编时可显式加 `-march=rv32imf_zicsr_zve32x_zvtbase0p3_zvt8e0p3_zvti8i32mm0p3` |
-| **全自动自洽型**（纯 LLVM/LLD SDK） | `""`（留空，由 `RISCVTargetDefEmitter::printMArch` 自动生成） | `clang --target=riscv32 -mcpu=coral-rv32` 一步到位向 `-cc1` 传递 `+zvtbase +zvt8e +zvti8i32mm`，无需用户再拼 `-march` |
+| **全自动自洽型**（本教程补丁当前默认） | `""`（留空，由 `RISCVTargetDefEmitter::printMArch` 自动生成） | `clang --target=riscv32 -mcpu=coral-rv32` 一步到位向 `-cc1` 传递 `+zvtbase +zvt8e +zvti8i32mm`，配合 `L03.1` Clang Builtins 实现零 `-march` 端到端 C→ELF 编译 |
+| **保守兼容型**（需兼容旧 GNU binutils 时） | `"rv32imf_zicsr_zve32x"` | `llc`/`llvm-mc`/`llvm-mca` 直接开启 Zvt；`clang` 默认仅开标准 `rv32imf_zicsr_zve32x`，需要时由用户显式加 `-march=..._zvtbase0p3_...` |
 
 ## 3. 可观测验证（Observe）：用 `llvm-readelf -A` 核对目标文件 `.riscv.attributes`
 

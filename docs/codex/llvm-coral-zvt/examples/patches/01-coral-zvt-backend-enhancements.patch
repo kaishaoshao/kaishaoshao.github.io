@@ -1,5 +1,5 @@
 diff --git a/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td b/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td
-index c0a58794e..0d75a6b0b 100644
+index c0a5879..0d75a6b 100644
 --- a/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td
 +++ b/llvm/include/llvm/IR/IntrinsicsRISCVZvt.td
 @@ -63,7 +63,7 @@ let TargetPrefix = "riscv" in {
@@ -12,7 +12,7 @@ index c0a58794e..0d75a6b0b 100644
    // Output: ()
    // Input: (tile_index_gpr, vector_in)
 diff --git a/llvm/lib/Target/RISCV/CMakeLists.txt b/llvm/lib/Target/RISCV/CMakeLists.txt
-index e1e705ede..fe88d29d9 100644
+index e1e705e..fe88d29 100644
 --- a/llvm/lib/Target/RISCV/CMakeLists.txt
 +++ b/llvm/lib/Target/RISCV/CMakeLists.txt
 @@ -48,6 +48,7 @@ add_llvm_target(RISCVCodeGen
@@ -24,7 +24,7 @@ index e1e705ede..fe88d29d9 100644
    RISCVInstrInfo.cpp
    RISCVInterleavedAccess.cpp
 diff --git a/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp b/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp
-index 99066346f..dade66d24 100644
+index 9906634..dade66d 100644
 --- a/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp
 +++ b/llvm/lib/Target/RISCV/Disassembler/RISCVDisassembler.cpp
 @@ -583,6 +583,8 @@ static constexpr FeatureBitset XSMTGroup = {RISCV::FeatureVendorXSMTVDot,
@@ -37,7 +37,7 @@ index 99066346f..dade66d24 100644
      {DecoderTableXCV32, XCVFeatureGroup, "CORE-V extensions"},
      {DecoderTableXqci32, XqciFeatureGroup, "Qualcomm uC Extensions"},
 diff --git a/llvm/lib/Target/RISCV/RISCV.h b/llvm/lib/Target/RISCV/RISCV.h
-index 9d443c067..2f80faf99 100644
+index 9d443c0..2f80faf 100644
 --- a/llvm/lib/Target/RISCV/RISCV.h
 +++ b/llvm/lib/Target/RISCV/RISCV.h
 @@ -1,3 +1,4 @@
@@ -57,7 +57,7 @@ index 9d443c067..2f80faf99 100644
  extern char &RISCVInsertVSETVLIID;
  
 diff --git a/llvm/lib/Target/RISCV/RISCV.td b/llvm/lib/Target/RISCV/RISCV.td
-index bc56b3e05..173754a22 100644
+index bc56b3e..173754a 100644
 --- a/llvm/lib/Target/RISCV/RISCV.td
 +++ b/llvm/lib/Target/RISCV/RISCV.td
 @@ -52,6 +52,7 @@ include "RISCVMacroFusion.td"
@@ -69,7 +69,7 @@ index bc56b3e05..173754a22 100644
  include "RISCVSchedMIPSP8700.td"
  include "RISCVSchedRocket.td"
 diff --git a/llvm/lib/Target/RISCV/RISCVFeatures.td b/llvm/lib/Target/RISCV/RISCVFeatures.td
-index 0b1070681..30a43384b 100644
+index 0b10706..30a4338 100644
 --- a/llvm/lib/Target/RISCV/RISCVFeatures.td
 +++ b/llvm/lib/Target/RISCV/RISCVFeatures.td
 @@ -791,7 +791,7 @@ def HasStdExtZvfbfminOrZvfofp8min
@@ -106,11 +106,117 @@ index 0b1070681..30a43384b 100644
  def HasStdExtZvtf32f32mm : Predicate<"Subtarget->hasStdExtZvtf32f32mm()">,
                             AssemblerPredicate<(all_of FeatureStdExtZvtf32f32mm),
                                 "'Zvtf32f32mm' (RISC-V Vector Matrix Extension FP32-FP32 Matrix Multiply)">;
+diff --git a/llvm/lib/Target/RISCV/RISCVISelDAGToDAG.cpp b/llvm/lib/Target/RISCV/RISCVISelDAGToDAG.cpp
+index 89cee57..4c04f5e 100644
+--- a/llvm/lib/Target/RISCV/RISCVISelDAGToDAG.cpp
++++ b/llvm/lib/Target/RISCV/RISCVISelDAGToDAG.cpp
+@@ -2986,7 +2986,14 @@ void RISCVDAGToDAGISel::Select(SDNode *Node) {
+         HasFRM = true;
+         break;
+       case Intrinsic::riscv_zvt_vtfmm_alt_tvv:
+-        PseudoInst = RISCV::PseudoVTFMM_ALT_TVV;
++        if (Op1.getValueType().getVectorElementType() == MVT::i8) {
++          PseudoInst = RISCV::PseudoVTFMM_ALT_F8_TVV;
++        } else {
++          assert((Op1.getValueType() == MVT::nxv8f16 ||
++                  Op1.getValueType() == MVT::nxv8bf16) &&
++                 "Expected nxv8i8, nxv8f16, or nxv8bf16 for vtfmm.alt.tvv");
++          PseudoInst = RISCV::PseudoVTFMM_ALT_F16_TVV;
++        }
+         HasFRM = true;
+         break;
+       }
+diff --git a/llvm/lib/Target/RISCV/RISCVInsertVSETVLI.cpp b/llvm/lib/Target/RISCV/RISCVInsertVSETVLI.cpp
+index e4a28bd..f12df1e 100644
+--- a/llvm/lib/Target/RISCV/RISCVInsertVSETVLI.cpp
++++ b/llvm/lib/Target/RISCV/RISCVInsertVSETVLI.cpp
+@@ -298,11 +298,16 @@ static VSETVLIInfo adjustIncoming(const VSETVLIInfo &PrevInfo,
+   return Info;
+ }
+ 
++static bool isZvtZero(unsigned Opcode) {
++  return Opcode == RISCV::PseudoVTZERO;
++}
++
+ static bool isZvtMatMul(unsigned Opcode) {
+   switch (Opcode) {
+   case RISCV::PseudoVTFMM_F32_TVV:
+   case RISCV::PseudoVTFMM_F16_TVV:
+-  case RISCV::PseudoVTFMM_ALT_TVV:
++  case RISCV::PseudoVTFMM_ALT_F8_TVV:
++  case RISCV::PseudoVTFMM_ALT_F16_TVV:
+   case RISCV::PseudoVTMMU_TVV:
+   case RISCV::PseudoVTMMS_TVV:
+     return true;
+@@ -361,7 +366,9 @@ void RISCVInsertVSETVLI::transferBefore(VSETVLIInfo &Info,
+     return;
+   }
+ 
+-  if (!RISCVII::hasSEWOp(MI.getDesc().TSFlags) && !isZvtMatMul(MI.getOpcode()) && !isZvtMemOp(MI.getOpcode()) && !isZvtMove(MI.getOpcode()))
++  if (!RISCVII::hasSEWOp(MI.getDesc().TSFlags) &&
++      !isZvtMatMul(MI.getOpcode()) && !isZvtMemOp(MI.getOpcode()) &&
++      !isZvtMove(MI.getOpcode()) && !isZvtZero(MI.getOpcode()))
+     return;
+ 
+   DemandedFields Demanded = getDemanded(MI, ST);
+@@ -463,7 +470,9 @@ bool RISCVInsertVSETVLI::computeVLVTYPEChanges(const MachineBasicBlock &MBB,
+     if (RISCVInstrInfo::isVectorConfigInstr(MI) ||
+         RISCVII::hasSEWOp(MI.getDesc().TSFlags) ||
+         RISCV::isVectorCopy(ST->getRegisterInfo(), MI) ||
+-        RISCVInstrInfo::isXSfmmVectorConfigInstr(MI))
++        RISCVInstrInfo::isXSfmmVectorConfigInstr(MI) ||
++        isZvtMatMul(MI.getOpcode()) || isZvtMemOp(MI.getOpcode()) ||
++        isZvtMove(MI.getOpcode()) || isZvtZero(MI.getOpcode()))
+       HadVectorOp = true;
+ 
+     transferAfter(Info, MI);
+@@ -604,7 +613,9 @@ void RISCVInsertVSETVLI::emitVSETVLIs(MachineBasicBlock &MBB) {
+     }
+ 
+     uint64_t TSFlags = MI.getDesc().TSFlags;
+-    if (RISCVII::hasSEWOp(TSFlags) || isZvtMatMul(MI.getOpcode()) || isZvtMemOp(MI.getOpcode()) || isZvtMove(MI.getOpcode())) {
++    if (RISCVII::hasSEWOp(TSFlags) || isZvtMatMul(MI.getOpcode()) ||
++        isZvtMemOp(MI.getOpcode()) || isZvtMove(MI.getOpcode()) ||
++        isZvtZero(MI.getOpcode())) {
+       if (!PrevInfo.isCompatible(DemandedFields::all(), CurInfo, LIS)) {
+         // If this is the first implicit state change, and the state change
+         // requested can be proven to produce the same register contents, we
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoVPseudos.td b/llvm/lib/Target/RISCV/RISCVInstrInfoVPseudos.td
+index bb737c6..f9cf7f8 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoVPseudos.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoVPseudos.td
+@@ -146,6 +146,7 @@ class PseudoToVInst<string PseudoInst> {
+                         ["_E8", ""],
+                         ["_F32", ""],
+                         ["_F16", ""],
++                        ["_F8", ""],
+                         ["FPR64", "F"],
+                         ["FPR32", "F"],
+                         ["FPR16", "F"],
+diff --git a/llvm/lib/Target/RISCV/RISCVInstrInfoZvt.td b/llvm/lib/Target/RISCV/RISCVInstrInfoZvt.td
+index a675f0e..d0366a4 100644
+--- a/llvm/lib/Target/RISCV/RISCVInstrInfoZvt.td
++++ b/llvm/lib/Target/RISCV/RISCVInstrInfoZvt.td
+@@ -332,8 +332,13 @@ let Predicates = [HasZvtAnyFMM] in {
+   def PseudoVTFMM_F16_TVV : VPseudoZvt_MatMul_FRM<TR, VRM2>;
+ }
+ let Predicates = [HasZvtAltFMM] in {
+-  def PseudoVTFMM_ALT_TVV : VPseudoZvt_MatMul_FRM<TR, VRM4> {
++  def PseudoVTFMM_ALT_F8_TVV : VPseudoZvt_MatMul_FRM<TR, VR> {
+     let BaseInstr = VTFMM_ALT_TVV;
++    let SEW = 8;
++  }
++  def PseudoVTFMM_ALT_F16_TVV : VPseudoZvt_MatMul_FRM<TR, VRM2> {
++    let BaseInstr = VTFMM_ALT_TVV;
++    let SEW = 16;
+   }
+ }
+ 
 diff --git a/llvm/lib/Target/RISCV/RISCVProcessors.td b/llvm/lib/Target/RISCV/RISCVProcessors.td
-index 38c3c884b..5e3fd4e79 100644
+index 38c3c88..7868139 100644
 --- a/llvm/lib/Target/RISCV/RISCVProcessors.td
 +++ b/llvm/lib/Target/RISCV/RISCVProcessors.td
-@@ -1147,4 +1147,20 @@ def XUANTIE_C920V2 : RISCVProcessorModel<"xt-c920v2",
+@@ -1147,4 +1147,19 @@ def XUANTIE_C920V2 : RISCVProcessorModel<"xt-c920v2",
                                              FeatureUnalignedScalarMem]),
                                           [TuneVXRMPipelineFlush,
                                            TunePostRAScheduler]>;
@@ -126,14 +232,13 @@ index 38c3c884b..5e3fd4e79 100644
 +                                      FeatureStdExtZvtbase,
 +                                      FeatureStdExtZvt8e,
 +                                      FeatureStdExtZvti8i32mm],
-+                                     [],
-+                                     "rv32imf_zicsr_zve32x">,
++                                     []>,
 +                  GenericTuneInfo;
 +
  // clang-format on
 diff --git a/llvm/lib/Target/RISCV/RISCVSchedCoralZvt.td b/llvm/lib/Target/RISCV/RISCVSchedCoralZvt.td
 new file mode 100644
-index 000000000..237b6f3ca
+index 0000000..59952f9
 --- /dev/null
 +++ b/llvm/lib/Target/RISCV/RISCVSchedCoralZvt.td
 @@ -0,0 +1,310 @@
@@ -444,11 +549,11 @@ index 000000000..237b6f3ca
 +             (instrs VTMMS_TVV, VTMMU_TVV, VTFMM_TVV, VTFMM_ALT_TVV,
 +                     PseudoVTMMS_TVV, PseudoVTMMU_TVV,
 +                     PseudoVTFMM_F32_TVV, PseudoVTFMM_F16_TVV,
-+                     PseudoVTFMM_ALT_TVV)>;
++                     PseudoVTFMM_ALT_F8_TVV, PseudoVTFMM_ALT_F16_TVV)>;
 +
 +} // SchedModel = CoralZvtModel
 diff --git a/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp b/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp
-index 74dad048b..b4b8beef7 100644
+index 74dad04..b4b8bee 100644
 --- a/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp
 +++ b/llvm/lib/Target/RISCV/RISCVTargetMachine.cpp
 @@ -139,6 +139,7 @@ extern "C" LLVM_ABI LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRISCVTarget() {
@@ -485,12 +590,37 @@ index 74dad048b..b4b8beef7 100644
    if (TM->getOptLevel() != CodeGenOptLevel::None &&
        EnableRISCVDeadRegisterElimination)
      addPass(createRISCVDeadRegisterDefinitionsPass());
+diff --git a/llvm/lib/Target/RISCV/RISCVVSETVLIInfoAnalysis.cpp b/llvm/lib/Target/RISCV/RISCVVSETVLIInfoAnalysis.cpp
+index f9424d8..ba2da1c 100644
+--- a/llvm/lib/Target/RISCV/RISCVVSETVLIInfoAnalysis.cpp
++++ b/llvm/lib/Target/RISCV/RISCVVSETVLIInfoAnalysis.cpp
+@@ -417,7 +417,8 @@ static bool isZvtMatMul(unsigned Opcode) {
+   switch (Opcode) {
+   case RISCV::PseudoVTFMM_F32_TVV:
+   case RISCV::PseudoVTFMM_F16_TVV:
+-  case RISCV::PseudoVTFMM_ALT_TVV:
++  case RISCV::PseudoVTFMM_ALT_F8_TVV:
++  case RISCV::PseudoVTFMM_ALT_F16_TVV:
+   case RISCV::PseudoVTMMU_TVV:
+   case RISCV::PseudoVTMMS_TVV:
+     return true;
+@@ -431,8 +432,9 @@ static unsigned getZvtSEW(unsigned Opcode) {
+   case RISCV::PseudoVTFMM_F32_TVV:
+     return 32;
+   case RISCV::PseudoVTFMM_F16_TVV:
+-  case RISCV::PseudoVTFMM_ALT_TVV:
++  case RISCV::PseudoVTFMM_ALT_F16_TVV:
+     return 16;
++  case RISCV::PseudoVTFMM_ALT_F8_TVV:
+   case RISCV::PseudoVTMMU_TVV:
+   case RISCV::PseudoVTMMS_TVV:
+     return 8;
 diff --git a/llvm/lib/Target/RISCV/RISCVZvtHazardVerifier.cpp b/llvm/lib/Target/RISCV/RISCVZvtHazardVerifier.cpp
 new file mode 100644
-index 000000000..1be18a9f3
+index 0000000..ddd123d
 --- /dev/null
 +++ b/llvm/lib/Target/RISCV/RISCVZvtHazardVerifier.cpp
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,217 @@
 +//===- RISCVZvtHazardVerifier.cpp - Verify Zvt/VSETVLI region hazards -----===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -547,7 +677,8 @@ index 000000000..1be18a9f3
 +  case RISCV::PseudoVTMMU_TVV:
 +  case RISCV::PseudoVTFMM_F16_TVV:
 +  case RISCV::PseudoVTFMM_F32_TVV:
-+  case RISCV::PseudoVTFMM_ALT_TVV:
++  case RISCV::PseudoVTFMM_ALT_F8_TVV:
++  case RISCV::PseudoVTFMM_ALT_F16_TVV:
 +  case RISCV::VTLE8:
 +  case RISCV::VTLE16:
 +  case RISCV::VTLE32:

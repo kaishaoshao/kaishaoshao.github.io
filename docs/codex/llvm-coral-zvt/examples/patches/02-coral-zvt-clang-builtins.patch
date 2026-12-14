@@ -1,0 +1,276 @@
+diff --git a/clang/include/clang/Basic/BuiltinsRISCV.td b/clang/include/clang/Basic/BuiltinsRISCV.td
+index 5818447..e7fedc7 100644
+--- a/clang/include/clang/Basic/BuiltinsRISCV.td
++++ b/clang/include/clang/Basic/BuiltinsRISCV.td
+@@ -484,3 +484,48 @@ include "clang/Basic/BuiltinsRISCVXAndes.td"
+ // MIPS extensions.
+ //===----------------------------------------------------------------------===//
+ include "clang/Basic/BuiltinsRISCVXMIPS.td"
++
++//===----------------------------------------------------------------------===//
++// Zvt (Vector Matrix Extension) builtins.
++// Note: intentionally omit `Const` because all Zvt instructions read/write
++// architectural matrix state (mtype/mt*/vl/vtype) or memory.
++//===----------------------------------------------------------------------===//
++let Attributes = [NoThrow] in {
++let Features = "zvtbase" in {
++def zvt_msetmtype : RISCVBuiltin<"void(size_t, size_t)">;
++def zvt_msettn    : RISCVBuiltin<"size_t(size_t)">;
++def zvt_msettm    : RISCVBuiltin<"size_t(size_t)">;
++def zvt_msettk    : RISCVBuiltin<"size_t(size_t)">;
++def zvt_vtzero    : RISCVBuiltin<"void(_Constant unsigned int)">;
++def zvt_vtdiscard : RISCVBuiltin<"void()">;
++def zvt_vtle32    : RISCVBuiltin<"void(size_t, void const *)">;
++def zvt_vtse32    : RISCVBuiltin<"void(size_t, void *)">;
++} // Features = "zvtbase"
++
++let Features = "zvt8e" in {
++def zvt_vtle8     : RISCVBuiltin<"void(size_t, void const *)">;
++def zvt_vtse8     : RISCVBuiltin<"void(size_t, void *)">;
++} // Features = "zvt8e"
++
++let Features = "zvt16e" in {
++def zvt_vtle16    : RISCVBuiltin<"void(size_t, void const *)">;
++def zvt_vtse16    : RISCVBuiltin<"void(size_t, void *)">;
++} // Features = "zvt16e"
++
++let Features = "zvt64e" in {
++def zvt_vtle64    : RISCVBuiltin<"void(size_t, void const *)">;
++def zvt_vtse64    : RISCVBuiltin<"void(size_t, void *)">;
++} // Features = "zvt64e"
++} // Attributes = [NoThrow]
++
++let Attributes = [NoThrow, CustomTypeChecking] in {
++def zvt_vtmms_tvv     : RISCVBuiltin<"void(...)", "zvti8i32mm">;
++def zvt_vtmmu_tvv     : RISCVBuiltin<"void(...)", "zvti8i32mm">;
++def zvt_vtfmm_tvv     : RISCVBuiltin<"void(...)", "zvtf16f32mm|zvtf32f32mm">;
++def zvt_vtfmm_alt_tvv : RISCVBuiltin<"void(...)", "zvtf8f32mm|zvtf16f32mm">;
++def zvt_vtmv_t_v      : RISCVBuiltin<"void(...)", "zvtbase">;
++def zvt_vtmv_v_t_i8m1  : RISCVBuiltin<"void(...)", "zvtbase">;
++def zvt_vtmv_v_t_i16m1 : RISCVBuiltin<"void(...)", "zvtbase">;
++def zvt_vtmv_v_t_i32m1 : RISCVBuiltin<"void(...)", "zvtbase">;
++def zvt_vtmv_v_t_f32m1 : RISCVBuiltin<"void(...)", "zvtbase,zve32f">;
++} // Attributes = [NoThrow, CustomTypeChecking]
+diff --git a/clang/lib/CodeGen/TargetBuiltins/RISCV.cpp b/clang/lib/CodeGen/TargetBuiltins/RISCV.cpp
+index 2e9fbf7..7dea2ce 100644
+--- a/clang/lib/CodeGen/TargetBuiltins/RISCV.cpp
++++ b/clang/lib/CodeGen/TargetBuiltins/RISCV.cpp
+@@ -1110,6 +1110,11 @@ Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
+     ICEArguments |= (1 << 1);
+   if (BuiltinID == RISCV::BI__builtin_riscv_ntl_store)
+     ICEArguments |= (1 << 2);
++  if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmms_tvv ||
++      BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmmu_tvv ||
++      BuiltinID == RISCV::BI__builtin_riscv_zvt_vtfmm_tvv ||
++      BuiltinID == RISCV::BI__builtin_riscv_zvt_vtfmm_alt_tvv)
++    ICEArguments |= (1 << 0);
+ 
+   for (unsigned i = 0, e = E->getNumArgs(); i != e; i++) {
+     // Handle aggregate argument, namely RVV tuple types in segment load/store
+@@ -2121,6 +2126,90 @@ Value *CodeGenFunction::EmitRISCVBuiltinExpr(unsigned BuiltinID,
+   case RISCV::BI__builtin_riscv_nds_fcvt_bf16_s:
+     return Builder.CreateFPTrunc(Ops[0], BFloatTy);
+ 
++  // Zvt (Vector Matrix Extension)
++  case RISCV::BI__builtin_riscv_zvt_msetmtype:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_msetmtype;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_msettn:
++    IntrinsicTypes = {ResultType};
++    ID = Intrinsic::riscv_zvt_msettn;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_msettm:
++    IntrinsicTypes = {ResultType};
++    ID = Intrinsic::riscv_zvt_msettm;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_msettk:
++    IntrinsicTypes = {ResultType};
++    ID = Intrinsic::riscv_zvt_msettk;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtzero:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtzero;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtdiscard:
++    ID = Intrinsic::riscv_zvt_vtdiscard;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtle8:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtle8;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtle16:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtle16;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtle32:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtle32;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtle64:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtle64;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtse8:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtse8;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtse16:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtse16;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtse32:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtse32;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtse64:
++    IntrinsicTypes = {Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtse64;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtmms_tvv:
++    IntrinsicTypes = {Ops[0]->getType(), Ops[1]->getType(), Ops[2]->getType()};
++    ID = Intrinsic::riscv_zvt_vtmms_tvv;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtmmu_tvv:
++    IntrinsicTypes = {Ops[0]->getType(), Ops[1]->getType(), Ops[2]->getType()};
++    ID = Intrinsic::riscv_zvt_vtmmu_tvv;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtfmm_tvv:
++    IntrinsicTypes = {Ops[0]->getType(), Ops[1]->getType(), Ops[2]->getType()};
++    ID = Intrinsic::riscv_zvt_vtfmm_tvv;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtfmm_alt_tvv:
++    IntrinsicTypes = {Ops[0]->getType(), Ops[1]->getType(), Ops[2]->getType()};
++    ID = Intrinsic::riscv_zvt_vtfmm_alt_tvv;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtmv_t_v:
++    IntrinsicTypes = {Ops[0]->getType(), Ops[1]->getType()};
++    ID = Intrinsic::riscv_zvt_vtmv_t_v;
++    break;
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i8m1:
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i16m1:
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i32m1:
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_f32m1:
++    IntrinsicTypes = {ResultType, Ops[0]->getType()};
++    ID = Intrinsic::riscv_zvt_vtmv_v_t;
++    break;
++
+     // Vector builtins are handled from here.
+ #include "clang/Basic/riscv_vector_builtin_cg.inc"
+ 
+diff --git a/clang/lib/Sema/SemaRISCV.cpp b/clang/lib/Sema/SemaRISCV.cpp
+index eba4760..f3a587e 100644
+--- a/clang/lib/Sema/SemaRISCV.cpp
++++ b/clang/lib/Sema/SemaRISCV.cpp
+@@ -1472,7 +1472,7 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
+   case RISCVVector::BI__builtin_rvv_sf_vfnrclip_xu_f_qf_rm_mu:
+     return SemaRef.BuiltinConstantArgRange(TheCall, 4, 0, 4);
+   case RISCV::BI__builtin_riscv_ntl_load:
+-  case RISCV::BI__builtin_riscv_ntl_store:
++  case RISCV::BI__builtin_riscv_ntl_store: {
+     DeclRefExpr *DRE =
+         cast<DeclRefExpr>(TheCall->getCallee()->IgnoreParenCasts());
+     assert((BuiltinID == RISCV::BI__builtin_riscv_ntl_store ||
+@@ -1536,6 +1536,102 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
+     TheCall->setType(Context.VoidTy);
+     return false;
+   }
++  case RISCV::BI__builtin_riscv_zvt_vtzero:
++    return SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 15);
++  case RISCV::BI__builtin_riscv_zvt_vtmms_tvv:
++  case RISCV::BI__builtin_riscv_zvt_vtmmu_tvv:
++  case RISCV::BI__builtin_riscv_zvt_vtfmm_tvv:
++  case RISCV::BI__builtin_riscv_zvt_vtfmm_alt_tvv: {
++    if (SemaRef.checkArgCount(TheCall, 3))
++      return true;
++    if (SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 15))
++      return true;
++    for (unsigned I = 1; I <= 2; ++I) {
++      ExprResult ArgRes =
++          SemaRef.DefaultFunctionArrayLvalueConversion(TheCall->getArg(I));
++      if (ArgRes.isInvalid())
++        return true;
++      TheCall->setArg(I, ArgRes.get());
++      QualType ArgTy = ArgRes.get()->getType();
++      if (!ArgTy->isRVVSizelessBuiltinType()) {
++        Diag(ArgRes.get()->getBeginLoc(), diag::err_builtin_invalid_arg_type)
++            << (I + 1) << /*vector*/ 2 << 0 << 0 << ArgTy
++            << ArgRes.get()->getSourceRange();
++        return true;
++      }
++    }
++    TheCall->setType(Context.VoidTy);
++    return false;
++  }
++  case RISCV::BI__builtin_riscv_zvt_vtmv_t_v: {
++    if (SemaRef.checkArgCount(TheCall, 2))
++      return true;
++    ExprResult TileRes =
++        SemaRef.DefaultFunctionArrayLvalueConversion(TheCall->getArg(0));
++    if (TileRes.isInvalid())
++      return true;
++    QualType TileTy = TileRes.get()->getType();
++    if (!TileTy->isIntegerType()) {
++      Diag(TileRes.get()->getBeginLoc(), diag::err_builtin_invalid_arg_type)
++          << 1 << /*scalar*/ 1 << /*integer*/ 1 << 0 << TileTy
++          << TileRes.get()->getSourceRange();
++      return true;
++    }
++    TileRes = SemaRef.PerformImplicitConversion(
++        TileRes.get(), Context.getSizeType(), AssignmentAction::Passing);
++    if (TileRes.isInvalid())
++      return true;
++    TheCall->setArg(0, TileRes.get());
++
++    ExprResult VecRes =
++        SemaRef.DefaultFunctionArrayLvalueConversion(TheCall->getArg(1));
++    if (VecRes.isInvalid())
++      return true;
++    TheCall->setArg(1, VecRes.get());
++    QualType VecTy = VecRes.get()->getType();
++    if (!VecTy->isRVVSizelessBuiltinType()) {
++      Diag(VecRes.get()->getBeginLoc(), diag::err_builtin_invalid_arg_type)
++          << 2 << /*vector*/ 2 << 0 << 0 << VecTy
++          << VecRes.get()->getSourceRange();
++      return true;
++    }
++    TheCall->setType(Context.VoidTy);
++    return false;
++  }
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i8m1:
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i16m1:
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i32m1:
++  case RISCV::BI__builtin_riscv_zvt_vtmv_v_t_f32m1: {
++    if (SemaRef.checkArgCount(TheCall, 1))
++      return true;
++    ExprResult TileRes =
++        SemaRef.DefaultFunctionArrayLvalueConversion(TheCall->getArg(0));
++    if (TileRes.isInvalid())
++      return true;
++    QualType TileTy = TileRes.get()->getType();
++    if (!TileTy->isIntegerType()) {
++      Diag(TileRes.get()->getBeginLoc(), diag::err_builtin_invalid_arg_type)
++          << 1 << /*scalar*/ 1 << /*integer*/ 1 << 0 << TileTy
++          << TileRes.get()->getSourceRange();
++      return true;
++    }
++    TileRes = SemaRef.PerformImplicitConversion(
++        TileRes.get(), Context.getSizeType(), AssignmentAction::Passing);
++    if (TileRes.isInvalid())
++      return true;
++    TheCall->setArg(0, TileRes.get());
++
++    if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i8m1)
++      TheCall->setType(Context.RvvInt8m1Ty);
++    else if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i16m1)
++      TheCall->setType(Context.RvvInt16m1Ty);
++    else if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmv_v_t_i32m1)
++      TheCall->setType(Context.RvvInt32m1Ty);
++    else
++      TheCall->setType(Context.RvvFloat32m1Ty);
++    return false;
++  }
++  }
+ 
+   return false;
+ }

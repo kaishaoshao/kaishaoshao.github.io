@@ -4,7 +4,7 @@
 
 ## 本章目录
 
-- [L03.1 在 Clang 中暴露 Zvt C Builtins：`BuiltinsRISCV.td` 与 `CGBuiltin.cpp`](01-clang-builtins-lowering.md) `[待工程落地]`
+- [L03.1 在 Clang 中暴露 Zvt C Builtins：`BuiltinsRISCV.td`、`SemaRISCV` 与端到端 C→ELF](01-clang-builtins-lowering.md) `[已验证]`
 - [L03.2 SelectionDAG 类型合法化：为什么 `<8 x i8>` 崩溃而 `<vscale x 8 x i8>` 通过](02-type-legalizer-scalable-vs-fixed.md) `[已验证]`
 - [L03.3 `Pat` 与手写 `Select` 分工：Chain、FRM、`PseudoToVInst` 与 DAG 追踪](03-dag-isel-chains-and-pseudos.md) `[已验证]`
 

@@ -15,7 +15,7 @@
 | **Step 5 Pseudo 与 Lowering** | `RISCVInstrInfoZvt.td`（+ `VPseudos.td`） | `def PseudoVTSE64 : VPseudoZvt_TileStore;`（标 `mayStore = 1`, `Uses = [VTYPE, VL]`），若有特殊后缀同步补 `PseudoToVInst` | `AsmPrinter` 找不到对应 MC 降级规则 |
 | **Step 6 ISel 选择** | `RISCVInstrInfoZvt.td` 或 `RISCVISelDAGToDAG.cpp` | `def : PatZvtTileStore<int_riscv_zvt_vtse64, PseudoVTSE64>;`（若含 `ImmArg` tile 号则进 C++ `Select()`） | `llc` 报 `Cannot select` |
 | **Step 7 VSETVLI + 调度** | `RISCVInsertVSETVLI.cpp`、`InfoAnalysis.cpp`、`RISCVSchedCoralZvt.td` | 加入 `isZvtMemOp`、`computeInfoForInstr`、以及 `InstRW<[WriteCoralTileMem], (instrs VTSE64, PseudoVTSE64)>` | VSETVLI 漏跟踪或 `llvm-mca` 报缺调度类 |
-| **Step 8 四层回归测试** | `llvm/test/{MC,CodeGen,tools/llvm-mca}/RISCV/` | 补齐 MC 黄金字节 (`[0x27,0xf0,0xa5,0x72]`)、负例 (`-mattr=-zvt64e`)、CodeGen、`llvm-mca` | 后续重构静默退化 |
+| **Step 8 四层回归测试** | `llvm/test/{MC,CodeGen,tools/llvm-mca}/RISCV/` | 已落地 `llvm/test/CodeGen/RISCV/zvt-vtse64.ll`（验证 `vsetivli zero, 4, e64, m1, ta, ma` + `vtle64 a0, (a1)` + `vtse64 a0, (a2)`）及 `zvt-basic.s` 黄金字节与 `-mattr=-zvtbase` 负例 | 后续重构静默退化 |
 
 ## 3. 实战必备：LLVM 24 TableGen 排错手册（5 把瑞士军刀）
 

@@ -1,103 +1,145 @@
-# L03.1 在 Clang 中暴露 Zvt C Builtins：`BuiltinsRISCV.td` 与 `CGBuiltin.cpp`
+# L03.1 在 Clang 中暴露 Zvt C Builtins：`BuiltinsRISCV.td`、`SemaRISCV` 与端到端 C→ELF
 
 ## 1. 现场问题（Symptom）：业务代码不可能手写 LLVM IR，怎么在 C/C++ 里调用 Zvt？
 
-补丁只写到了 LLVM IR 层的 `@llvm.riscv.zvt.*`。如果你想在 C 算子库（例如 CoralNPU 的 GEMM/Conv2D 手写微核）里直接调用：
+`IntrinsicsRISCVZvt.td` 定义的是 **LLVM IR 层的 intrinsic**（`@llvm.riscv.zvt.*`），C 编译器前端 Clang 默认并不认识它们。要在 C 代码里直接写 `__builtin_riscv_zvt_vtmms_tvv(0, va, vb)` 并用 `clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c` 一键编出 ELF 目标文件，必须打通 Clang 三件套：
 
-```c
-__builtin_riscv_zvt_msetmtype(mtype, vtype);
-__builtin_riscv_zvt_vtzero(0);
-__builtin_riscv_zvt_vtmms_tvv(0, va, vb);
+```text
+C 源码 (__builtin_riscv_zvt_*)
+   │
+   ├─ 1. 声明与特性门控: clang/include/clang/Basic/BuiltinsRISCV.td
+   │        └─ 经 clang-tblgen -gen-clang-builtins 生成 BuiltinsRISCV.inc
+   ├─ 2. 语义检查:       clang/lib/Sema/SemaRISCV.cpp (CheckBuiltinFunctionCall)
+   │        └─ 校验 tile 立即数范围 [0, 15]、RVV 可伸缩向量类型、返回类型推导
+   └─ 3. IR 降级:        clang/lib/CodeGen/TargetBuiltins/RISCV.cpp (EmitRISCVBuiltinExpr)
+            └─ 标记 ICEArguments 并生成 llvm::Intrinsic::riscv_zvt_*
 ```
 
-就需要走通 Clang 前端的 **Target Builtin 机制**：声明 Builtin → Sema 校验（常量立即数 + Feature 门禁）→ CodeGen 降级为 LLVM Intrinsic。
+> **本节状态**：`[已验证]` —— 完整 23 个 Clang Zvt Builtins 已落地到 `examples/patches/02-coral-zvt-clang-builtins.patch`，并在 `compiler-1` 上通过 `clang/test/CodeGen/RISCV/zvt-builtins.c`、`clang/test/Sema/riscv-zvt-builtins.c` 以及 `examples/gemm_zvt.c` 端到端 C→ELF 实测。
 
-## 2. 底层原理（Under the Hood）：LLVM 24 Clang 的 `BuiltinsRISCV.td`
+## 2. 底层原理（Under the Hood）：LLVM 24 Clang Builtins 的三个核心机制
 
-在较早的 LLVM 版本里，RISC-V Builtin 写在 `.def` 宏文件里；**到了 LLVM 24，已经全面迁移为 TableGen 文件 `clang/include/clang/Basic/BuiltinsRISCV.td`**。看真实源码基类（16–20 行）：
+1. **绝不能给 Zvt Builtins 加 `Const` 属性**：在 `BuiltinsRISCV.td` 中，普通位操作（如 `orc_b_32`）放在 `let Attributes = [NoThrow, Const]` 块内；但 Zvt 指令读写隐藏矩阵状态（`mtype`/`mt*`/`vl`/`vtype`）或内存，只能标 `[NoThrow]`，否则 Clang 会生成 `readnone` 属性，导致 `-O2` CSE/DCE 直接把 `vtzero`/`msetmtype`/`vtmms.tvv` 删掉！
+2. **用 `size_t` 统一 RV32 / RV64 的 `XLen` 标量参数**：`ClangBuiltinsEmitter.cpp` 将 `size_t` 映射为 `"z"`（RV32 为 `i32`，RV64 为 `i64`），天然匹配后端 `RISCVInstrInfoZvt.td` 中的 `XLenVT` 模式；tile 立即数参数使用 `_Constant unsigned int` 强制编译期常量检查。
+3. **`CustomTypeChecking` + `ICEArguments` 协同接管 RVV 向量 Builtin**：对于接收或返回 RVV 可伸缩向量（`vint8m1_t` / `vint16m1_t` / `vint32m1_t` / `vfloat32m1_t`）的矩阵乘与搬运指令，原型声明为 `RISCVBuiltin<"void(...)">` 并标 `Attributes = [NoThrow, CustomTypeChecking]`：
+   - 在 `SemaRISCV.cpp` 中用 `ArgTy->isRVVSizelessBuiltinType()` 校验向量入参，用 `SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 15)` 校验静态 tile 编号，用 `AssignmentAction::Passing` 将动态 tile 索引隐式转换为 `Context.getSizeType()`，并为 `vtmv_v_t_{i8m1,i16m1,i32m1,f32m1}` 设置 `Context.RvvInt8m1Ty` 等精确返回类型；
+   - **关键坑点**：在 `clang/lib/CodeGen/TargetBuiltins/RISCV.cpp` 中，`GetBuiltinType()` 对 `"void(...)"` 不会自动设置 `ICEArguments` 位，**必须手工对 4 个矩阵乘 builtin 加上 `ICEArguments |= (1 << 0)`**，否则 `EmitScalarOrConstFoldImmArg` 不会对 arg 0 做常量折叠，后端 `ImmArg` 会直接报错！
 
-```tablegen
-include "clang/Basic/BuiltinsBase.td"
+## 3. 动手实现（Implementation）：23 个 Clang Zvt Builtins 完整三文件落地
 
-class RISCVBuiltin<string prototype, string features = ""> : TargetBuiltin {
-  let Spellings = ["__builtin_riscv_" # NAME];
-  let Prototype = prototype;
-  let Features = features;
-}
-```
-
-这个短小的基类已经帮你包办了三件事：
-1. 自动拼接 C 侧函数名 `__builtin_riscv_<NAME>`；
-2. 用 `Prototype` 编码参数与返回类型，其中 **`I` 前缀表示编译期常量整数（ICE）**，在 Clang Sema 阶段就会直接拒绝非常量 tile 号（根本不用等到 LLVM 后端断言崩溃！）；
-3. 用 `Features` 字符串（如 `"zvtbase"`、`"zvti8i32mm"`）自动做前端编译检查——如果用户没开对应扩展，Clang 会直接给出带行号的友好报错。
-
-## 3. 动手实现（Implementation）：为 Zvt 设计 Clang Builtins 与降级代码
-
-> **状态说明**：以下为面向 LLVM 24 API 的完整前端扩展方案（未包含在原始 9 文件后端补丁内），可按需接入 `clang/`。
-
-### 第 1 步：在 `clang/include/clang/Basic/BuiltinsRISCV.td` 声明 Builtins
+### 第 1 步：`clang/include/clang/Basic/BuiltinsRISCV.td`
 
 ```tablegen
-//===----------------------------------------------------------------------===//
-// Zvt Vector Matrix Extension builtins
-//===----------------------------------------------------------------------===//
 let Attributes = [NoThrow] in {
-  def zvt_msetmtype : RISCVBuiltin<"void(unsigned int, unsigned int)", "zvtbase">;
-  def zvt_msettm    : RISCVBuiltin<"unsigned int(unsigned int)", "zvtbase">;
-  def zvt_msettn    : RISCVBuiltin<"unsigned int(unsigned int)", "zvtbase">;
-  def zvt_msettk    : RISCVBuiltin<"unsigned int(unsigned int)", "zvtbase">;
-
-  // 'I' 表示编译期整型常量，供 Sema 检查 0..15 范围
-  def zvt_vtzero    : RISCVBuiltin<"void(Iunsigned int)", "zvtbase">;
-  def zvt_vtdiscard : RISCVBuiltin<"void()", "zvtbase">;
-
-  def zvt_vtle8     : RISCVBuiltin<"void(unsigned int, void const *)", "zvt8e">;
-  def zvt_vtse8     : RISCVBuiltin<"void(unsigned int, void *)", "zvt8e">;
+let Features = "zvtbase" in {
+def zvt_msetmtype : RISCVBuiltin<"void(size_t, size_t)">;
+def zvt_msettn    : RISCVBuiltin<"size_t(size_t)">;
+def zvt_msettm    : RISCVBuiltin<"size_t(size_t)">;
+def zvt_msettk    : RISCVBuiltin<"size_t(size_t)">;
+def zvt_vtzero    : RISCVBuiltin<"void(_Constant unsigned int)">;
+def zvt_vtdiscard : RISCVBuiltin<"void()">;
+def zvt_vtle32    : RISCVBuiltin<"void(size_t, void const *)">;
+def zvt_vtse32    : RISCVBuiltin<"void(size_t, void *)">;
 }
+let Features = "zvt8e" in {
+def zvt_vtle8     : RISCVBuiltin<"void(size_t, void const *)">;
+def zvt_vtse8     : RISCVBuiltin<"void(size_t, void *)">;
+}
+let Features = "zvt16e" in {
+def zvt_vtle16    : RISCVBuiltin<"void(size_t, void const *)">;
+def zvt_vtse16    : RISCVBuiltin<"void(size_t, void *)">;
+}
+let Features = "zvt64e" in {
+def zvt_vtle64    : RISCVBuiltin<"void(size_t, void const *)">;
+def zvt_vtse64    : RISCVBuiltin<"void(size_t, void *)">;
+}
+} // Attributes = [NoThrow]
+
+let Attributes = [NoThrow, CustomTypeChecking] in {
+def zvt_vtmms_tvv     : RISCVBuiltin<"void(...)", "zvti8i32mm">;
+def zvt_vtmmu_tvv     : RISCVBuiltin<"void(...)", "zvti8i32mm">;
+def zvt_vtfmm_tvv     : RISCVBuiltin<"void(...)", "zvtf16f32mm|zvtf32f32mm">;
+def zvt_vtfmm_alt_tvv : RISCVBuiltin<"void(...)", "zvtf8f32mm|zvtf16f32mm">;
+def zvt_vtmv_t_v      : RISCVBuiltin<"void(...)", "zvtbase">;
+def zvt_vtmv_v_t_i8m1  : RISCVBuiltin<"void(...)", "zvtbase">;
+def zvt_vtmv_v_t_i16m1 : RISCVBuiltin<"void(...)", "zvtbase">;
+def zvt_vtmv_v_t_i32m1 : RISCVBuiltin<"void(...)", "zvtbase">;
+def zvt_vtmv_v_t_f32m1 : RISCVBuiltin<"void(...)", "zvtbase,zve32f">;
+} // Attributes = [NoThrow, CustomTypeChecking]
 ```
 
-注意：**不要**给 `zvt_*` 加上 `[Const]` 或 `[Pure]`！回顾 L01.4 的 GVN 灾难，加上 `Const` 就等于给生成的 IR 贴上 `memory(none)`，中端优化器会直接把你的矩阵指令优化没！
+### 第 2 步：`clang/lib/Sema/SemaRISCV.cpp`（核心摘要）
 
-### 第 2 步：在 `clang/lib/Sema/SemaRISCV.cpp` 校验 Tile 号范围 `[0, 15]`
+- `BI__builtin_riscv_zvt_vtzero`：调用 `SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 15)`；
+- 4 个矩阵乘 builtin：校验 3 参数、arg 0 属于 `[0, 15]`、arg 1/2 满足 `isRVVSizelessBuiltinType()`（否则报 `diag::err_builtin_invalid_arg_type`），设置 `VoidTy`；
+- `vtmv_t_v` 与 `vtmv_v_t_{i8m1,i16m1,i32m1,f32m1}`：将 tile 索引转为 `Context.getSizeType()`，并分别校验向量入参或设置 `RvvInt8m1Ty`/`RvvInt16m1Ty`/`RvvInt32m1Ty`/`RvvFloat32m1Ty` 返回类型（完整代码见 `examples/patches/02-coral-zvt-clang-builtins.patch`）。
+
+### 第 3 步：`clang/lib/CodeGen/TargetBuiltins/RISCV.cpp`（核心摘要）
 
 ```cpp
-case RISCV::BI__builtin_riscv_zvt_vtzero:
-  return SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 15);
+if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmms_tvv ||
+    BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmmu_tvv ||
+    BuiltinID == RISCV::BI__builtin_riscv_zvt_vtfmm_tvv ||
+    BuiltinID == RISCV::BI__builtin_riscv_zvt_vtfmm_alt_tvv)
+  ICEArguments |= (1 << 0);
 ```
 
-这样用户一旦误写 `__builtin_riscv_zvt_vtzero(16)`，Clang 前端就会直接报：
-`error: argument value 16 is outside the valid range [0, 15]`。
+随后在 `switch (BuiltinID)` 中把全部 23 个 `BI__builtin_riscv_zvt_*` 映射到对应的 `Intrinsic::riscv_zvt_*` 与精确的 `IntrinsicTypes` 列表。
 
-### 第 3 步：在 `clang/lib/CodeGen/TargetBuiltins/RISCV.cpp` 降级到 LLVM Intrinsic
+## 4. 可观测验证（Observe）：纯 C 矩阵乘 `examples/gemm_zvt.c` 一步编出 ELF
 
-```cpp
-case RISCV::BI__builtin_riscv_zvt_msetmtype: {
-  llvm::Value *MType = EmitScalarExpr(E->getArg(0));
-  llvm::Value *VType = EmitScalarExpr(E->getArg(1));
-  Function *F = CGM.getIntrinsic(Intrinsic::riscv_zvt_msetmtype, {Int32Ty});
-  return Builder.CreateCall(F, {MType, VType});
-}
-case RISCV::BI__builtin_riscv_zvt_vtzero: {
-  llvm::Value *Tile = EmitScalarExpr(E->getArg(0));
-  Function *F = CGM.getIntrinsic(Intrinsic::riscv_zvt_vtzero, {Int32Ty});
-  return Builder.CreateCall(F, {Tile});
-}
+用本教程新增的 [examples/gemm_zvt.c](../../examples/gemm_zvt.c)（混合 `<riscv_vector.h>` 与 `__builtin_riscv_zvt_*`），仅靠 `-mcpu=coral-rv32` 一步完成 C→ELF 编译并反汇编：
+
+```bash
+clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c   examples/gemm_zvt.c -o /tmp/gemm_zvt.o
+llvm-objdump -d --mcpu=coral-rv32 /tmp/gemm_zvt.o
+llvm-readelf -A /tmp/gemm_zvt.o
 ```
 
-### 第 4 步：为什么矩阵乘 `vtmms.tvv` 更适合复用 RVV `riscv_vector.h` 类型？
+实测反汇编输出（`compiler-1`）：
 
-对于接收 RVV 可伸缩向量（`vint8m1_t` / `vfloat32m4_t`）的 `vtmms.tvv` 和 `vtfmm.tvv`，普通 `BuiltinsRISCV.td` 的标量原型字符串难以直接表达 `vint8m1_t` 类型，上游有两种成熟做法：
-1. 仿照 `clang/include/clang/Basic/riscv_vector.td`（`RVVBuiltin`），通过 `clang-tblgen -gen-riscv-vector-builtins` 生成强类型头文件 `riscv_zvt.h`；
-2. 声明自定义类型检查（`CustomTypeChecking`），在 `SemaRISCV::CheckRISCVBuiltinFunctionCall` 里核对入参是否为 `BuiltinType::RVV*` 可伸缩向量类型。
+```asm
+00000000 <coral_gemm_i8_kloop>:
+       0: 82f77057      msetmtype a4, a5
+       4: 00400713      li        a4, 0x4
+       8: 84177057      msettm    zero, a4
+       c: 84077057      msettn    zero, a4
+      10: 84277057      msettk    zero, a4
+      14: 21007757      vsetvli   a4, zero, 0x210
+      18: 43e06057      vtzero    mt0
+      1c: 00068063      beqz      a3, 0x1c <coral_gemm_i8_kloop+0x1c>
+      20: cc087057      vsetivli  zero, 0x10, e8, m1, ta, ma
+      24: cc087057      vsetivli  zero, 0x10, e8, m1, ta, ma
+      28: 02050407      vle8.v    v8, (a0)
+      2c: 02058487      vle8.v    v9, (a1)
+      30: fff68693      addi      a3, a3, -0x1
+      34: 01050513      addi      a0, a0, 0x10
+      38: 01058593      addi      a1, a1, 0x10
+      3c: 60007757      vsetvli   a4, zero, 0x600
+      40: f28480f7      vtmms.tvv mt0, v8, v9
+      44: fe0690e3      bnez      a3, 0x24 <coral_gemm_i8_kloop+0x24>
+      48: cd027057      vsetivli  zero, 0x4, e32, m1, ta, ma
+      4c: 52067027      vtse32    zero, (a2)
+      50: 43c06057      vtdiscard
+      54: 00008067      ret
+```
 
-## 4. 刻意破坏实验（Break-It Lab）：对比 Sema 报错与后端崩溃
+ELF `.riscv.attributes` 自动携带：
+`rv32i2p1_m2p0_f2p2_zicsr2p0_zmmul1p0_zve32x1p0_zvl32b1p0_zvt8e0p3_zvtbase0p3_zvti8i32mm0p3`。
 
-对比下面两种情况的排错体验：
-- **没有前端 Sema 检查**：在 IR 中写 `call void @llvm.riscv.zvt.vtzero.i32(i32 %runtime_var)` → LLVM `Verifier` / `SelectionDAG` 在后端深处触发 `ImmArg` 断言崩溃，开发者只看到一堆 C++ 栈帧；
-- **有前端 `Iunsigned int` + `BuiltinConstantArgRange(0, 15)`**：编译 0.1 秒即给出精确到列号的语义错误提示。
+## 5. 刻意破坏实验（Break-It Lab）：Sema `-verify` 拦截非法调用
 
-## 5. 进阶思考（Deep Dive）
+在 `clang/test/Sema/riscv-zvt-builtins.c` 中，前端 0.01 秒即可精确拦截 5 类非法调用（而非拖到 SelectionDAG 崩溃）：
+- `__builtin_riscv_zvt_vtzero(16)` → `argument value 16 is outside the valid range [0, 15]`
+- `__builtin_riscv_zvt_vtzero(dyn_tile)` → `argument to '__builtin_riscv_zvt_vtzero' must be a constant integer`
+- `__builtin_riscv_zvt_vtmms_tvv(16, a, b)` → `argument value 16 is outside the valid range [0, 15]`
+- `__builtin_riscv_zvt_vtmms_tvv(0, dyn_tile, b)` → `2nd argument must be a vector type (was 'int')`
+- `__builtin_riscv_zvt_vtmv_t_v(0, dyn_tile)` → `2nd argument must be a vector type (was 'int')`
 
-- 如果你的上层语言是 Triton / MLIR（如 `triton-coral`），它直接发射 LLVM IR Intrinsic 而不经过 Clang。那为什么芯片团队通常还是会同时维护一份 Clang `riscv_zvt.h`？想想 runtime 库、算子 microbenchmark、RTL 冒烟测试和手写 kernel 对比基线的需求。
+> **实战注意**：在裸机 `riscv32` 环境下编译含 `<riscv_vector.h>` 的 C 文件时，务必加 `-ffreestanding`，防止 Clang 内置 `<stdint.h>` 试图 `#include_next` 宿主机的 `/usr/include/stdint.h`。
+
+## 6. 进阶思考（Deep Dive）
+
+- 观察上面 `coral_gemm_i8_kloop` 反汇编中的第 `20` 与 `24` 行（两条相邻 `vsetivli zero, 0x10, e8, m1, ta, ma`）以及循环体内的 `vsetvli a4, zero, 0x600`：为什么 `RISCVInsertVSETVLI` 在循环体内反复切换 `vtype`？这正是第 5 章与第 6 章分析的核心优化空间！
 
 下一节：直面 SelectionDAG 最经典的崩溃——定长向量 vs RVV 可伸缩向量的类型合法化 → [L03.2 SelectionDAG 类型合法化](02-type-legalizer-scalable-vs-fixed.md)。

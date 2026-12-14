@@ -4,7 +4,7 @@
 >
 > **状态口径**：`[已验证]` 表示已按本节命令在宿主机跑通并留下可复现产物（构建、`llc`/`llvm-mc`/`llvm-mca`/`llvm-lit` 输出），**不代表已上 Coral RTL/硅片**；`[待工程落地]` 表示给出方案与设计约束、尚无端到端执行产物。逐节状态以本目录为准，并与各章 README 同步。
 >
-> **完成度（2026-12-10）**：25 节中 21 节 `[已验证]`，4 节 `[待工程落地]`（L03.1、L04.3、L07.2、L07.3）。
+> **完成度（2026-12-14）**：25 节中 **23 节 `[已验证]`**，2 节 `[待工程落地]`（L04.3、L07.3）。
 
 ## 最终验收命令行
 
@@ -19,7 +19,11 @@ llvm-mc -triple=riscv32 -mcpu=coral-rv32 -show-encoding examples/zvt.s
 llvm-mc -triple=riscv32 -mcpu=coral-rv32 -filetype=obj examples/zvt.s -o /tmp/zvt.o
 llvm-objdump -d --mcpu=coral-rv32 /tmp/zvt.o
 
-# 3. 贯穿全书的 INT8 Tiled GEMM 微核端到端编译 + MachineVerifier 零警告
+# 3. 纯 C (<riscv_zvt.h>) 一步编出 ELF 并反汇编（无需手动拼 -march）
+clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c examples/gemm_zvt.c -o /tmp/gemm_zvt.o
+llvm-objdump -d --mcpu=coral-rv32 /tmp/gemm_zvt.o
+
+# 4. 贯穿全书的 INT8 Tiled GEMM 微核端到端编译 + MachineVerifier 零警告
 llc -mtriple=riscv32 -mcpu=coral-rv32 -verify-machineinstrs \
   -filetype=asm examples/gemm_int8_16x16.ll -o -
 
@@ -106,6 +110,6 @@ llvm-lit -v \
 | CodeGen + Verifier | `llc -mtriple=riscv32 -mcpu=coral-rv32 -verify-machineinstrs examples/gemm_int8_16x16.ll` | 零警告产出完整 K-loop 汇编，属性含 `zve32x` 而非 `zve32f` |
 | VSETVLI + Hazard Pass | `llc -mtriple=riscv32 -mcpu=coral-rv32 -riscv-verify-zvt-hazards examples/mixed_vadd_zvt.ll` | 精准拦截区间干扰 `vsetvli`（`zvt-hazard-verifier.mir` 跨块测试通过） |
 | 调度与甘特图 | `llvm-mca -mtriple=riscv32 -mcpu=coral-rv32 -timeline examples/gemm_tile_loop.s` | 零 scheduling class 报错，`Block RThroughput: 32.0`，输出完整甘特图 |
-| Clang Zvt Builtins | `clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c examples/gemm_zvt.c` | 23 个 Builtin 落地，`zvt-builtins.c` + `riscv-zvt-builtins.c` + 端到端 C→ELF 反汇编全绿 |
+| Clang Zvt SDK | `clang --target=riscv32 -mcpu=coral-rv32 -ffreestanding -O2 -c examples/gemm_zvt.c` | 23 个 Builtin + `<riscv_zvt.h>` + `__riscv_zvt*` 预定义宏 + 7+1 项 Sema/Feature 门禁 + 端到端 C→ELF 全绿 |
 | VSETVLI 精度修复 | `llvm-lit llvm/test/CodeGen/RISCV/zvt-vsetvli.mir llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll` | 纯 Zvt 函数触发、`isZvtZero`（`528`）、FP8（`1536`）vs FP16（`1032`）全部通过 |
-| 全量无回归 | `llvm-lit llvm/test/MC/RISCV llvm/test/tools/llvm-mca/RISCV` | 12 项 LLVM Zvt + 2 项 Clang Zvt + 15/15 `verify_examples.sh` + `MC/RISCV` 618 + `llvm-mca/RISCV` 318（936 项零退化） |
+| 全量无回归 | `llvm-lit llvm/test/MC/RISCV llvm/test/tools/llvm-mca/RISCV` | 12 项 LLVM Zvt + 2 项 Clang Zvt + **17/17 `verify_examples.sh`** + `MC/RISCV` 618 + `llvm-mca/RISCV` 318（936 项零退化） |

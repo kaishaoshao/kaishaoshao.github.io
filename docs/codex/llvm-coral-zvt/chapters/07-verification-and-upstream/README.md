@@ -15,7 +15,7 @@
 
 ## 离开本章时
 
-- 拥有可直接放进 CI 的 14 项 LLVM/Clang Zvt 用例 + 15/15 `verify_examples.sh` + 936 项 RISCV MC/MCA 全量回归门禁；
+- 拥有可直接放进 CI 的 14 项 LLVM/Clang Zvt 用例 + 17/17 `verify_examples.sh` + 936 项 RISCV MC/MCA 全量回归门禁；
 - 能独立按 8 步闭环新增一条自定义矩阵指令，并掌握 5 个核心 TableGen 排错命令；
 - 明确 LLVM 24 Coral SDK 与上层 `triton-coral` 及下层 QEMU/RTL 的边界契约。
 

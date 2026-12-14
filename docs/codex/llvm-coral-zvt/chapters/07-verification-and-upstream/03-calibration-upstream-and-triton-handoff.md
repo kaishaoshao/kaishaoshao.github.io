@@ -30,7 +30,7 @@
 | **2. Feature 最小依赖** | 整数子扩展不得强制拉入 `Zve32f` | Ch01.2 已拆分为 `Zvtbase -> Zve32x` |
 | **3. 编解码对称** | MC 汇编正负例 + `RISCVDisassembler` 反汇编回读全覆盖 | Ch01.3 + `zvt-basic.s` 已闭环 |
 | **4. 内存与副作用精确** | 不得出现 `vtmv_v_t` 这种 `memory(none)` 导致的 GVN 错编 | Ch01.4 已给出 `IntrHasSideEffects` / `IntrInaccessibleMemOnly` 方案 |
-| **5. VSETVLI 硬编码消除** | 必须解释 `setAVLImm(4)` 与 `vtfmm.alt` `SEW=16` 的规格依据或改为动态/细分 Pseudo | Ch05.1 已标出两处审查点 |
+| **5. VSETVLI 硬编码消除** | 拆分 `vtfmm.alt` 的 FP8/FP16 Pseudo、补齐 `isZvtZero` 与纯 Zvt 触发，并对 `setAVLImm(4)` 给出参数化方案 | Ch05.1 已修复前 3 项（`zvt-alt-fmm.ll` + `zvt-vsetvli.mir` 全绿），仅余 `setAVLImm(4)` 待微架构参数化 |
 | **6. MachineVerifier 零警告** | 所有 CodeGen/MIR 测试必须通过 `-verify-machineinstrs` | Ch04.1 + `gemm_int8_16x16.ll` 已验证 |
 | **7. 调度模型规范** | 使用 LLVM 24 `ReleaseAtCycles`、`InstRW` 覆盖 MC + Pseudo、附 `llvm-mca` 测试 | Ch06.2 + `coral-zvt.s` 已落地 |
 | **8. CPU 与 Driver 一致** | `-mcpu=coral-rv32`、`RISCVTargetParser`、`DefaultMarch` 与 `-mattr` 边界清晰 | Ch02.2 / Ch02.3 已打通 |
@@ -68,12 +68,14 @@
 
 当你同时打通这两套教程，你就真正走完了现代 AI 芯片软件栈从 **Python `@triton.jit` 算子** 到 **MLIR 多级降级**，再到 **LLVM 后端指令选择、调度模型、机器码发射与微架构甘特图分析** 的全栈闭环。
 
-## 5. 全书收尾挑战
+## 5. 全书收尾交付与工作区资产对照
 
-把你在本教程中完成的全部改动（`RISCVFeatures.td`、`RISCVDisassembler.cpp`、`RISCVProcessors.td`、`RISCVSchedCoralZvt.td`、`RISCV.td`、以及 9 个新增 lit 测试文件）用 `git diff` 整理成一组干净的原子补丁集，按以下顺序拆分：
-1. `0001-riscv-zvt-fix-disassembler-and-zve32x-dep.patch`
-2. `0002-riscv-zvt-fix-vtmv-v-t-side-effects.patch`
-3. `0003-riscv-add-coral-rv32-cpu-and-sched-model.patch`
-4. `0004-riscv-zvt-add-hazard-verifier-and-tests.patch`
+本教程配套的全部改动已经按职责拆分为 3 份可独立 `git apply --check` 的原子补丁（见 [examples/patches/README.md](../../examples/patches/README.md)）：
+1. `01-coral-zvt-backend-enhancements.patch`（15 files, +596/-13）：解耦 `Zvtbase -> Zve32x`、反汇编表、`vtmv.v.t` GVN 修复、`CORAL_RV32`（自动 `DefaultMarch`）、`CoralZvtModel`、`RISCVZvtHazardVerifier` + `ZvtRegionDAGMutation` 及 VSETVLI 精度修复；
+2. `02-coral-zvt-clang-builtins.patch`（5 files, +411/-1）：23 个 Clang Zvt Builtins、严格 Sema 校验与 `<riscv_zvt.h>` 头文件；
+3. `03-coral-zvt-lit-tests.patch`（14 files, +469）：12 项 LLVM + 2 项 Clang 回归测试。
 
-能把一项庞大的芯片后端改造拆成 4 个职责清晰、各自可独立编译且每步 `llvm-lit` 全绿的补丁，你就已经具备了资深 LLVM 后端工程师的工程素养。
+在 `compiler-1` 真实工程工作区 `/home/compiler-1/work/coral/` 中，配套工具链与仿真/前端仓库布局如下，可供后续 RTL 周期校准与 `triton-coral` 联调直接衔接：
+- `coralnpu-compiler/out/llvm-zvt/build`：本教程验证用 LLVM 24 构建目录（不动 `install/`，保持 `triton-coral` SDK pin 稳定）；
+- `coralnpu-rtl-sim/`：CoralNPU RTL 仿真仓库（供未来硅前 cycle 采样反填 `RISCVSchedCoralZvt.td`）；
+- `triton-coral/` 与 `verify-llvm-zvt.py`：上层 Triton 后端及既有 SDK 冒烟脚本。

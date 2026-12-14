@@ -74,8 +74,9 @@ static const uint8_t DecoderTableZvt32[327] = {
 
 ```cpp
 // include/llvm/TargetParser/RISCVTargetParserDef.inc（Ch02 实测截取）
-PROC(CORAL_RV32, {"coral-rv32"}, {"rv32imf_zicsr_zve32x"}, 0, 0,
-     0x00000000, 0x0000000000000000, 0x0000000000000000)
+PROC(CORAL_RV32, {"coral-rv32"},
+     {"rv32i2p1_m2p0_f2p2_zicsr2p0_zve32x1p0_zvt8e0p3_zvtbase0p3_zvti8i32mm0p3"},
+     0, 0, 0x00000000, 0x0000000000000000, 0x0000000000000000)
 ```
 
 这就是为什么你在 `RISCVProcessors.td` 加一行 `RISCVProcessorModel`，`llc`、`llvm-mc`、`llvm-mca`、`clang` 四大工具就能自动共享 `coral-rv32`。

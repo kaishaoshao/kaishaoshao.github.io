@@ -48,7 +48,19 @@ llvm-tblgen -gen-disassembler \
 ```bash
 llvm-tblgen -gen-riscv-target-def \
   -I "$LLVM/llvm/lib/Target/RISCV" -I "$LLVM/llvm/include" \
-  "$LLVM/llvm/lib/Target/RISCV/RISCV.td" | grep -E "CORAL|zvt"
+  "$LLVM/llvm/lib/Target/RISCV/RISCV.td" | grep -E "CORAL_RV32"
+```
+实测输出（`compiler-1`，同时 `-gen-disassembler` 与 `-gen-subtarget` 均零警告退出）：
+```cpp
+PROC(CORAL_RV32, {"coral-rv32"}, {"rv32i2p1_m2p0_f2p2_zicsr2p0_zve32x1p0_zvt8e0p3_zvtbase0p3_zvti8i32mm0p3"}, 0, 0, 0x00000000, 0x0000000000000000, 0x0000000000000000)
+```
+配合 `llvm/test/CodeGen/RISCV/zvt-vtse64.ll` 的实测汇编输出（验证 `vtle64`/`vtse64` 8 步闭环）：
+```asm
+test_vtle64_vtse64:
+  vsetivli zero, 4, e64, m1, ta, ma
+  vtle64 a0, (a1)
+  vtse64 a0, (a2)
+  ret
 ```
 
 ### 刀 4：检查 Pseudo 到 MC 的自动降级是否命中

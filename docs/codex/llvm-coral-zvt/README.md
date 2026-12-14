@@ -1,10 +1,10 @@
 # 《LLVM RISC-V 矩阵扩展深度实战：从 Zvt 补丁到 `-mcpu`、Hazard Pass 与微架构调度》
 
-更新日期：2026-12-10（Asia/Shanghai）。
+更新日期：2026-12-14（Asia/Shanghai）。
 
 > **基线**：LLVM `24.0.0git`（`iree-org/llvm-project` `6cce5bca3b`）；CoralNPU Zvt 补丁（9 文件、824 行）；Zvt draft spec v0.3（`zvt-20260427`）。
 >
-> **完成度（2026-12-10）**：25 节中 21 节 `[已验证]`、4 节 `[待工程落地]`（L03.1、L04.3、L07.2、L07.3）；逐节状态与口径见[全书目录](tutorial.md)。
+> **完成度（2026-12-14）**：25 节中 **23 节 `[已验证]`**、2 节 `[待工程落地]`（L04.3 可分配虚拟 Tile 寄存器架构演进、L07.3 物理 RTL 周期反填校准）；逐节状态与口径见[全书目录](tutorial.md)。
 
 这是一套面向 **LLVM 后端工程师、AI 芯片编译器工程师与体系结构协同设计者** 的深度实战教材。它以 CoralNPU 的 `llvm-project-0001-add-zvt-support.patch` 为解剖样本，不只教你“抄几行 TableGen 让测试变绿”，而是用**一个贯穿全书的 INT8 Tiled GEMM 微核**，带你从 Clang Builtins / Driver 一路穿透到 SelectionDAG、寄存器分配、VSETVLI 数据流格、手写 `MachineFunctionPass`、`MachineScheduler` 与 `llvm-mca` 微架构甘特图。
 
@@ -43,7 +43,7 @@ note: instruction: msetmtype a0, a1
 5. **刻意破坏实验（Break-It Lab）**：故意改坏 1 行，观察编译器如何崩溃或静默错编，建立排错肌肉记忆；
 6. **进阶思考（Deep Dive）**：面向真实 AI 芯片与上游社区的开放架构议题。
 
-> **结构说明**：六段式是默认骨架，不是强制模板。小节会按内容省略或前置其中一段：省略“底层原理”（L05.3、L06.2、L07.1）、把“动手实现”提到“底层原理”之前（L02.2）、背景/复盘类省略“动手实现”（L00.x、L03.3、L05.2、L06.3）；设计、清单与规划类小节（L03.1、L04.3、L07.2、L07.3）按内容取舍，以 `[待工程落地]` 标注且不提供端到端验收产物。除此之外，每节都必须给出至少一条可观察的通过字符串。
+> **结构说明**：六段式是默认骨架，不是强制模板。小节会按内容省略或前置其中一段：省略“底层原理”（L05.3、L06.2、L07.1）、把“动手实现”提到“底层原理”之前（L02.2）、背景/复盘类省略“动手实现”（L00.x、L03.3、L05.2、L06.3）；架构演进与硅前校准类小节（L04.3、L07.3）按内容取舍，以 `[待工程落地]` 标注且不提供端到端硅片验收产物。除此之外，每节都必须给出至少一条可观察的通过字符串。
 
 ## 8 章全景与核心交付物
 
@@ -73,6 +73,6 @@ note: instruction: msetmtype a0, a1
 
 ## 已验证的核心改造
 
-> `Zvtbase -> Zve32x` 拆分、反汇编表注册、`vtmv.v.t` GVN 漏洞修复、`-mcpu=coral-rv32`、跨基本块 `RISCVZvtHazardVerifier` Pass 与 `ZvtRegionDAGMutation`、覆盖 RV32IMF+Zve32x+Zvt 的 `CoralZvtModel`、`clang -###`/`llvm-readelf -A` 透传、14 项 LLVM/Clang Zvt lit、618 项 `MC/RISCV`、318 项 `llvm-mca/RISCV` 及 11 项 `examples/verify_examples.sh`——均在 Coral LLVM 24 的宿主机上跑通；这些数字**不含 Coral RTL/硅片执行结果**。
+> `Zvtbase -> Zve32x` 拆分、反汇编表注册、`vtmv.v.t` GVN 漏洞修复、`-mcpu=coral-rv32`（自动 `DefaultMarch`）、23 个 Clang Zvt C Builtins 与 `<riscv_zvt.h>` 头文件、VSETVLI 三处精度修复（`PseudoVTFMM_ALT_F8/F16` 拆分 + `isZvtZero` + 纯 Zvt 触发）、跨基本块 `RISCVZvtHazardVerifier` Pass 与 `ZvtRegionDAGMutation`、覆盖 RV32IMF+Zve32x+Zvt 的 `CoralZvtModel`、`clang -###`/`llvm-readelf -A` 透传、12 项 LLVM + 2 项 Clang Zvt 测试、618 项 `MC/RISCV`、318 项 `llvm-mca/RISCV` 及 **17 项 `examples/verify_examples.sh`**——均在 Coral LLVM 24 宿主机实测通过；这些数字**不含 Coral RTL/硅片执行结果**。
 
 开始阅读：[全书目录与验收矩阵](tutorial.md) · [第 0 章](chapters/00-background/README.md)

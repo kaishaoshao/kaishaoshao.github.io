@@ -87,7 +87,7 @@ grep -n -C 2 "CORAL_RV32" "$BUILD/include/llvm/TargetParser/RISCVTargetParserDef
 
 ```cpp
 585-PROC(ANDES_NX45, {"andes-nx45"}, {"rv64i2p1_m2p0_a2p1_f2p2_d2p2_c2p0_zicsr2p0_zifencei2p0_xandesperf5p0"}, 1, 0, 0x00000000, 0x0000000000000000, 0x0000000000000000)
-586:PROC(CORAL_RV32, {"coral-rv32"}, {"rv32imf_zicsr_zve32x"}, 0, 0, 0x00000000, 0x0000000000000000, 0x0000000000000000)
+586:PROC(CORAL_RV32, {"coral-rv32"}, {"rv32i2p1_m2p0_f2p2_zicsr2p0_zve32x1p0_zvt8e0p3_zvtbase0p3_zvti8i32mm0p3"}, 0, 0, 0x00000000, 0x0000000000000000, 0x0000000000000000)
 587-PROC(ESPERANTO_SOC1, {"et-soc1"}, {"rv64m2p0_f2p2_c2p0_xaifet1p0"}, 0, 0, 0x00000000, 0x0000000000000000, 0x0000000000000000)
 ```
 

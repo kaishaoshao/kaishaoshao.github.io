@@ -98,7 +98,7 @@ FEATS="-target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -
 
 实测结果（`compiler-1`）：
 - **LLVM Zvt 专项矩阵**：`12 / 12 Passed (100.00%)`，耗时 `0.03s`；
-- **Clang Zvt 前端测试**：`zvt-builtins.c`（IR + ASM `FileCheck`）与 `riscv-zvt-builtins.c`（Sema `-verify`）**2 / 2 Passed**（另 `examples/verify_examples.sh` **15 / 15 全绿**，含 `examples/gemm_zvt.c` 端到端 C→ELF）；
+- **Clang Zvt 前端测试**：`zvt-builtins.c`（IR + ASM `FileCheck`）与 `riscv-zvt-builtins.c`（Sema `-verify`）**2 / 2 Passed**（另 `examples/verify_examples.sh` **17 / 17 全绿**，含 `<riscv_zvt.h>` 端到端 C→ELF、预定义宏及 Sema/Feature 门禁）；
 - **上游 `MC/RISCV` + `tools/llvm-mca/RISCV` 全量回归**：`936 / 936 Passed (100.00%)`，耗时 `0.84s`（其中 `MC/RISCV` 618 项 + `llvm-mca/RISCV` 318 项，含本次新增的 4 项，上游原有 932 项零退化）。
 
 ## 4. 刻意破坏实验（Break-It Lab）：验证负例门禁真的在干活

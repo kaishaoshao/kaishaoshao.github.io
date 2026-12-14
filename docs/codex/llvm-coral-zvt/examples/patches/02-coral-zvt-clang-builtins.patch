@@ -158,8 +158,176 @@ index 2e9fbf7..7dea2ce 100644
      // Vector builtins are handled from here.
  #include "clang/Basic/riscv_vector_builtin_cg.inc"
  
+diff --git a/clang/lib/Headers/CMakeLists.txt b/clang/lib/Headers/CMakeLists.txt
+index 3d84542..0f87d3a 100644
+--- a/clang/lib/Headers/CMakeLists.txt
++++ b/clang/lib/Headers/CMakeLists.txt
+@@ -141,6 +141,7 @@ set(riscv_files
+   riscv_mips.h
+   riscv_nds.h
+   riscv_packed_simd.h
++  riscv_zvt.h
+   sifive_vector.h
+   )
+ 
+diff --git a/clang/lib/Headers/riscv_zvt.h b/clang/lib/Headers/riscv_zvt.h
+new file mode 100644
+index 0000000..e7597f8
+--- /dev/null
++++ b/clang/lib/Headers/riscv_zvt.h
+@@ -0,0 +1,150 @@
++/*===---- riscv_zvt.h - RISC-V Zvt Vector Matrix Extension intrinsics ------===
++ *
++ * Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++ * See https://llvm.org/LICENSE.txt for license information.
++ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++ *
++ *===-----------------------------------------------------------------------===
++ */
++
++#ifndef __RISCV_ZVT_H
++#define __RISCV_ZVT_H
++
++#ifndef __riscv_zvtbase
++#error "Zvt intrinsics require the Zvtbase extension."
++#endif
++
++#include <stddef.h>
++#ifdef __riscv_vector
++#include <riscv_vector.h>
++#endif
++
++#if defined(__cplusplus)
++extern "C" {
++#endif
++
++#define __riscv_intrinsic_zvt 3000
++
++/* Configuration and tile lifecycle (Zvtbase) */
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_msetmtype(size_t __mtype, size_t __vtype) {
++  __builtin_riscv_zvt_msetmtype(__mtype, __vtype);
++}
++
++static __inline__ size_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_msettm(size_t __tm) {
++  return __builtin_riscv_zvt_msettm(__tm);
++}
++
++static __inline__ size_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_msettn(size_t __tn) {
++  return __builtin_riscv_zvt_msettn(__tn);
++}
++
++static __inline__ size_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_msettk(size_t __tk) {
++  return __builtin_riscv_zvt_msettk(__tk);
++}
++
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtdiscard(void) {
++  __builtin_riscv_zvt_vtdiscard();
++}
++
++/* ImmArg tile builtins use macros so compile-time constant tile IDs [0, 15]
++ * are checked directly by Clang Sema. */
++#define __riscv_zvt_vtzero(tile) __builtin_riscv_zvt_vtzero((tile))
++
++/* Tile load/store */
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtle32(size_t __tile, const void *__base) {
++  __builtin_riscv_zvt_vtle32(__tile, __base);
++}
++
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtse32(size_t __tile, void *__base) {
++  __builtin_riscv_zvt_vtse32(__tile, __base);
++}
++
++#ifdef __riscv_zvt8e
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtle8(size_t __tile, const void *__base) {
++  __builtin_riscv_zvt_vtle8(__tile, __base);
++}
++
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtse8(size_t __tile, void *__base) {
++  __builtin_riscv_zvt_vtse8(__tile, __base);
++}
++#endif
++
++#ifdef __riscv_zvt16e
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtle16(size_t __tile, const void *__base) {
++  __builtin_riscv_zvt_vtle16(__tile, __base);
++}
++
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtse16(size_t __tile, void *__base) {
++  __builtin_riscv_zvt_vtse16(__tile, __base);
++}
++#endif
++
++#ifdef __riscv_zvt64e
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtle64(size_t __tile, const void *__base) {
++  __builtin_riscv_zvt_vtle64(__tile, __base);
++}
++
++static __inline__ void __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtse64(size_t __tile, void *__base) {
++  __builtin_riscv_zvt_vtse64(__tile, __base);
++}
++#endif
++
++/* Vector <-> Tile moves */
++#ifdef __riscv_vector
++#define __riscv_zvt_vtmv_t_v(tile, vec)                                          __builtin_riscv_zvt_vtmv_t_v((tile), (vec))
++
++static __inline__ vint8m1_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtmv_v_t_i8m1(size_t __tile) {
++  return __builtin_riscv_zvt_vtmv_v_t_i8m1(__tile);
++}
++
++static __inline__ vint16m1_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtmv_v_t_i16m1(size_t __tile) {
++  return __builtin_riscv_zvt_vtmv_v_t_i16m1(__tile);
++}
++
++static __inline__ vint32m1_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtmv_v_t_i32m1(size_t __tile) {
++  return __builtin_riscv_zvt_vtmv_v_t_i32m1(__tile);
++}
++
++#ifdef __riscv_zve32f
++static __inline__ vfloat32m1_t __attribute__((__always_inline__, __nodebug__))
++__riscv_zvt_vtmv_v_t_f32m1(size_t __tile) {
++  return __builtin_riscv_zvt_vtmv_v_t_f32m1(__tile);
++}
++#endif
++#endif
++
++/* Matrix multiply accumulate (ImmArg tile IDs [0, 15]) */
++#ifdef __riscv_zvti8i32mm
++#define __riscv_zvt_vtmms_tvv(tile, a, b)                                        __builtin_riscv_zvt_vtmms_tvv((tile), (a), (b))
++#define __riscv_zvt_vtmmu_tvv(tile, a, b)                                        __builtin_riscv_zvt_vtmmu_tvv((tile), (a), (b))
++#endif
++
++#if defined(__riscv_zvtf16f32mm) || defined(__riscv_zvtf32f32mm)
++#define __riscv_zvt_vtfmm_tvv(tile, a, b)                                        __builtin_riscv_zvt_vtfmm_tvv((tile), (a), (b))
++#endif
++
++#if defined(__riscv_zvtf8f32mm) || defined(__riscv_zvtf16f32mm)
++#define __riscv_zvt_vtfmm_alt_tvv(tile, a, b)                                    __builtin_riscv_zvt_vtfmm_alt_tvv((tile), (a), (b))
++#endif
++
++#if defined(__cplusplus)
++}
++#endif
++
++#endif /* __RISCV_ZVT_H */
 diff --git a/clang/lib/Sema/SemaRISCV.cpp b/clang/lib/Sema/SemaRISCV.cpp
-index eba4760..f3a587e 100644
+index eba4760..8562c33 100644
 --- a/clang/lib/Sema/SemaRISCV.cpp
 +++ b/clang/lib/Sema/SemaRISCV.cpp
 @@ -1472,7 +1472,7 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
@@ -171,7 +339,7 @@ index eba4760..f3a587e 100644
      DeclRefExpr *DRE =
          cast<DeclRefExpr>(TheCall->getCallee()->IgnoreParenCasts());
      assert((BuiltinID == RISCV::BI__builtin_riscv_ntl_store ||
-@@ -1536,6 +1536,102 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
+@@ -1536,6 +1536,131 @@ bool SemaRISCV::CheckBuiltinFunctionCall(const TargetInfo &TI,
      TheCall->setType(Context.VoidTy);
      return false;
    }
@@ -198,6 +366,35 @@ index eba4760..f3a587e 100644
 +            << ArgRes.get()->getSourceRange();
 +        return true;
 +      }
++    }
++    QualType Arg1Ty = TheCall->getArg(1)->getType().getCanonicalType();
++    QualType Arg2Ty = TheCall->getArg(2)->getType().getCanonicalType();
++    if (!Context.hasSameUnqualifiedType(Arg1Ty, Arg2Ty)) {
++      Diag(TheCall->getBeginLoc(), diag::err_typecheck_call_different_arg_types)
++          << TheCall->getArg(1)->getType() << TheCall->getArg(2)->getType()
++          << TheCall->getArg(1)->getSourceRange()
++          << TheCall->getArg(2)->getSourceRange();
++      return true;
++    }
++    bool ValidMatMulTy = false;
++    if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmms_tvv ||
++        BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmmu_tvv) {
++      ValidMatMulTy = Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvInt8m1Ty) ||
++                      Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvUint8m1Ty);
++    } else if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtfmm_tvv) {
++      ValidMatMulTy = Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvFloat16m2Ty) ||
++                      Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvFloat32m4Ty);
++    } else {
++      ValidMatMulTy = Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvInt8m1Ty) ||
++                      Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvUint8m1Ty) ||
++                      Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvFloat16m2Ty) ||
++                      Context.hasSameUnqualifiedType(Arg1Ty, Context.RvvBFloat16m2Ty);
++    }
++    if (!ValidMatMulTy) {
++      Diag(TheCall->getArg(1)->getBeginLoc(), diag::err_builtin_invalid_arg_type)
++          << 2 << /*vector*/ 2 << 0 << 0 << TheCall->getArg(1)->getType()
++          << TheCall->getArg(1)->getSourceRange();
++      return true;
 +    }
 +    TheCall->setType(Context.VoidTy);
 +    return false;

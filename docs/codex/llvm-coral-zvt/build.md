@@ -82,8 +82,9 @@ ninja -C "$BUILD" -j 24 llc llvm-mc llvm-mca llvm-objdump
 # 改了 IntrinsicsRISCVZvt.td 时追加 opt
 ninja -C "$BUILD" -j 24 opt llc llvm-mc llvm-mca llvm-objdump
 
-# 验证 Clang Driver / -mcpu 透传时追加 clang 和 llvm-readelf
-ninja -C "$BUILD" -j 24 clang llvm-readelf
+# 验证 Clang Driver / Builtins / <riscv_zvt.h> 时追加 clang、riscv-resource-headers 和 llvm-readelf
+# （16 GiB 内存机器建议 -j 12，防止 lld 并行链接 OOM；若源码目录曾整体移动过，请确认 CMakeCache.txt 中 CMAKE_HOME_DIRECTORY 与当前路径一致）
+ninja -C "$BUILD" -j 24 clang riscv-resource-headers llvm-readelf
 ```
 
 ## 5. 一键运行全部教程示例与 lit 回归
@@ -94,19 +95,22 @@ SRC="${SRC:-${CORAL_ROOT:-$HOME/work/coral}/coralnpu-compiler/third_party/llvm-p
 BUILD="${BUILD:-${CORAL_BUILD:-${CORAL_ROOT:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/build}}"
 
 # 1. 文档链接、锚点与围栏自检
-python3 examples/check_docs.py
+python3 -B examples/check_docs.py
 
-# 2. 一键验证 examples/ 下全部实测样例
+# 2. 一键验证 examples/ 下全部 17 项实测样例（含 <riscv_zvt.h> C->ELF、Sema 与 VSETVLI 精度校验）
 bash examples/verify_examples.sh "$BUILD/bin"
 
-# 3. 运行 9 项 Zvt lit 与 RISCV MC/MCA 全量回归门禁
+# 3. 运行 12 项 LLVM Zvt lit、2 项 Clang Zvt 测试与 RISCV MC/MCA 全量回归门禁
 "$BUILD/bin/llvm-lit" -v \
   "$SRC/llvm/test/MC/RISCV/rvv/zvt.s" \
   "$SRC/llvm/test/MC/RISCV/zvt-basic.s" \
   "$SRC/llvm/test/MC/RISCV/zvt-matmul.s" \
   "$SRC/llvm/test/CodeGen/RISCV/zvt-cpu.ll" \
   "$SRC/llvm/test/CodeGen/RISCV/zvt-vsetvli.mir" \
+  "$SRC/llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll" \
+  "$SRC/llvm/test/CodeGen/RISCV/zvt-vtse64.ll" \
   "$SRC/llvm/test/CodeGen/RISCV/zvt-sched.mir" \
+  "$SRC/llvm/test/CodeGen/RISCV/zvt-sched-barrier.mir" \
   "$SRC/llvm/test/CodeGen/RISCV/zvt-hazard-verifier.mir" \
   "$SRC/llvm/test/Transforms/GVN/RISCV/zvt-vtmv-side-effects.ll" \
   "$SRC/llvm/test/tools/llvm-mca/RISCV/coral-zvt.s"

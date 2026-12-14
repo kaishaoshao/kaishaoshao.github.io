@@ -1,14 +1,14 @@
 diff --git a/clang/test/CodeGen/RISCV/zvt-builtins.c b/clang/test/CodeGen/RISCV/zvt-builtins.c
 new file mode 100644
-index 0000000..7a9f7b2
+index 0000000..5b316f4
 --- /dev/null
 +++ b/clang/test/CodeGen/RISCV/zvt-builtins.c
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,85 @@
 +// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -O2 -emit-llvm %s -o - | FileCheck %s
 +// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -O2 -S %s -o - | FileCheck %s --check-prefix=ASM
++// RUN: %clang_cc1 -triple riscv32 -target-feature +zve32f -target-feature +zvfh -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvt16e -target-feature +zvt64e -target-feature +zvti8i32mm -target-feature +zvtf8f32mm -target-feature +zvtf16f32mm -target-feature +zvtf32f32mm -ffreestanding -O2 -emit-llvm %s -o - | FileCheck %s --check-prefix=FULL
 +
-+#include <stddef.h>
-+#include <riscv_vector.h>
++#include <riscv_zvt.h>
 +
 +// CHECK-LABEL: define dso_local i32 @test_zvt_cfg
 +// CHECK: tail call void @llvm.riscv.zvt.msetmtype.i32(i32 %mtype, i32 %vtype)
@@ -25,12 +25,12 @@ index 0000000..7a9f7b2
 +// ASM: vtzero mt0
 +// ASM: vtdiscard
 +size_t test_zvt_cfg(size_t mtype, size_t vtype, size_t m, size_t n, size_t k) {
-+  __builtin_riscv_zvt_msetmtype(mtype, vtype);
-+  size_t rm = __builtin_riscv_zvt_msettm(m);
-+  size_t rn = __builtin_riscv_zvt_msettn(n);
-+  size_t rk = __builtin_riscv_zvt_msettk(k);
-+  __builtin_riscv_zvt_vtzero(0);
-+  __builtin_riscv_zvt_vtdiscard();
++  __riscv_zvt_msetmtype(mtype, vtype);
++  size_t rm = __riscv_zvt_msettm(m);
++  size_t rn = __riscv_zvt_msettn(n);
++  size_t rk = __riscv_zvt_msettk(k);
++  __riscv_zvt_vtzero(0);
++  __riscv_zvt_vtdiscard();
 +  return rm + rn + rk;
 +}
 +
@@ -38,6 +38,7 @@ index 0000000..7a9f7b2
 +// CHECK: tail call void @llvm.riscv.zvt.vtzero.i32(i32 0)
 +// CHECK: tail call void @llvm.riscv.zvt.vtle8.i32(i32 1, ptr %src)
 +// CHECK: tail call void @llvm.riscv.zvt.vtmms.tvv.i32.nxv8i8.nxv8i8(i32 0, <vscale x 8 x i8> %a, <vscale x 8 x i8> %b)
++// CHECK: tail call void @llvm.riscv.zvt.vtmmu.tvv.i32.nxv8i8.nxv8i8(i32 1, <vscale x 8 x i8> %ua, <vscale x 8 x i8> %ub)
 +// CHECK: %[[T:.*]] = tail call <vscale x 8 x i8> @llvm.riscv.zvt.vtmv.v.t.nxv8i8.i32(i32 0)
 +// CHECK: tail call void @llvm.riscv.zvt.vtmv.t.v.i32.nxv8i8(i32 2, <vscale x 8 x i8> %[[T]])
 +// CHECK: tail call void @llvm.riscv.zvt.vtse32.i32(i32 0, ptr %dst)
@@ -45,34 +46,75 @@ index 0000000..7a9f7b2
 +// ASM: vtzero mt0
 +// ASM: vtle8
 +// ASM: vtmms.tvv mt0,
++// ASM: vtmmu.tvv mt1,
 +// ASM: vtmv.v.t
 +// ASM: vtmv.t.v
 +// ASM: vtse32
-+void test_zvt_gemm_i8(const void *src, void *dst, vint8m1_t a, vint8m1_t b) {
-+  __builtin_riscv_zvt_vtzero(0);
-+  __builtin_riscv_zvt_vtle8(1, src);
-+  __builtin_riscv_zvt_vtmms_tvv(0, a, b);
-+  vint8m1_t row = __builtin_riscv_zvt_vtmv_v_t_i8m1(0);
-+  __builtin_riscv_zvt_vtmv_t_v(2, row);
-+  __builtin_riscv_zvt_vtse32(0, dst);
++void test_zvt_gemm_i8(const void *src, void *dst, vint8m1_t a, vint8m1_t b,
++                      vuint8m1_t ua, vuint8m1_t ub) {
++  __riscv_zvt_vtzero(0);
++  __riscv_zvt_vtle8(1, src);
++  __riscv_zvt_vtmms_tvv(0, a, b);
++  __riscv_zvt_vtmmu_tvv(1, ua, ub);
++  vint8m1_t row = __riscv_zvt_vtmv_v_t_i8m1(0);
++  __riscv_zvt_vtmv_t_v(2, row);
++  __riscv_zvt_vtse32(0, dst);
 +}
++
++#if defined(__riscv_zvt16e) && defined(__riscv_zvt64e) && defined(__riscv_zvtf32f32mm) && defined(__riscv_zvtf8f32mm)
++// FULL-LABEL: define dso_local void @test_zvt_full_extensions
++// FULL: tail call void @llvm.riscv.zvt.vtle16.i32(i32 0, ptr %src)
++// FULL: tail call void @llvm.riscv.zvt.vtse16.i32(i32 0, ptr %dst)
++// FULL: tail call void @llvm.riscv.zvt.vtle64.i32(i32 1, ptr %src)
++// FULL: tail call void @llvm.riscv.zvt.vtse64.i32(i32 1, ptr %dst)
++// FULL: tail call void @llvm.riscv.zvt.vtfmm.tvv.i32.nxv8f16.nxv8f16(i32 2, <vscale x 8 x half> %h1, <vscale x 8 x half> %h2)
++// FULL: tail call void @llvm.riscv.zvt.vtfmm.tvv.i32.nxv8f32.nxv8f32(i32 3, <vscale x 8 x float> %f1, <vscale x 8 x float> %f2)
++// FULL: tail call void @llvm.riscv.zvt.vtfmm.alt.tvv.i32.nxv8i8.nxv8i8(i32 4, <vscale x 8 x i8> %fp8a, <vscale x 8 x i8> %fp8b)
++// FULL: tail call void @llvm.riscv.zvt.vtfmm.alt.tvv.i32.nxv8f16.nxv8f16(i32 5, <vscale x 8 x half> %h1, <vscale x 8 x half> %h2)
++// FULL: %[[FMV:.*]] = tail call <vscale x 2 x float> @llvm.riscv.zvt.vtmv.v.t.nxv2f32.i32(i32 3)
++// FULL: tail call void @llvm.riscv.zvt.vtmv.t.v.i32.nxv2f32(i32 4, <vscale x 2 x float> %[[FMV]])
++void test_zvt_full_extensions(const void *src, void *dst,
++                              vfloat16m2_t h1, vfloat16m2_t h2,
++                              vfloat32m4_t f1, vfloat32m4_t f2,
++                              vint8m1_t fp8a, vint8m1_t fp8b) {
++  __riscv_zvt_vtle16(0, src);
++  __riscv_zvt_vtse16(0, dst);
++  __riscv_zvt_vtle64(1, src);
++  __riscv_zvt_vtse64(1, dst);
++  __riscv_zvt_vtfmm_tvv(2, h1, h2);
++  __riscv_zvt_vtfmm_tvv(3, f1, f2);
++  __riscv_zvt_vtfmm_alt_tvv(4, fp8a, fp8b);
++  __riscv_zvt_vtfmm_alt_tvv(5, h1, h2);
++  vfloat32m1_t frow = __riscv_zvt_vtmv_v_t_f32m1(3);
++  __riscv_zvt_vtmv_t_v(4, frow);
++}
++#endif
 diff --git a/clang/test/Sema/riscv-zvt-builtins.c b/clang/test/Sema/riscv-zvt-builtins.c
 new file mode 100644
-index 0000000..6f84e5c
+index 0000000..9ef465f
 --- /dev/null
 +++ b/clang/test/Sema/riscv-zvt-builtins.c
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,20 @@
 +// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -fsyntax-only -verify %s
++// RUN: %clang_cc1 -triple riscv32 -target-cpu coral-rv32 -target-feature +zve32x -target-feature +zvtbase -target-feature +zvt8e -target-feature +zvti8i32mm -ffreestanding -DFEAT_ERR -emit-llvm -verify=feat %s -o /dev/null
 +
-+#include <riscv_vector.h>
++#include <riscv_zvt.h>
 +
-+void test_tile_range(vint8m1_t a, vint8m1_t b, int dyn_tile) {
-+  __builtin_riscv_zvt_vtzero(16); // expected-error {{argument value 16 is outside the valid range [0, 15]}}
-+  __builtin_riscv_zvt_vtzero(dyn_tile); // expected-error {{argument to '__builtin_riscv_zvt_vtzero' must be a constant integer}}
-+  __builtin_riscv_zvt_vtmms_tvv(16, a, b); // expected-error {{argument value 16 is outside the valid range [0, 15]}}
-+  __builtin_riscv_zvt_vtmms_tvv(0, dyn_tile, b); // expected-error {{2nd argument must be a vector type}}
-+  __builtin_riscv_zvt_vtmv_t_v(0, dyn_tile); // expected-error {{2nd argument must be a vector type}}
++#ifdef FEAT_ERR
++void test_missing_feature(const void *p) {
++  __builtin_riscv_zvt_vtle64(0, p); // feat-error {{'__builtin_riscv_zvt_vtle64' needs target feature zvt64e}}
 +}
++#else
++void test_sema_checks(vint8m1_t a, vint8m1_t b, vint32m1_t wide, int dyn_tile) {
++  __riscv_zvt_vtzero(16); // expected-error {{argument value 16 is outside the valid range [0, 15]}}
++  __riscv_zvt_vtzero(dyn_tile); // expected-error {{argument to '__builtin_riscv_zvt_vtzero' must be a constant integer}}
++  __riscv_zvt_vtmms_tvv(16, a, b); // expected-error {{argument value 16 is outside the valid range [0, 15]}}
++  __riscv_zvt_vtmms_tvv(0, dyn_tile, b); // expected-error {{2nd argument must be a vector type}}
++  __riscv_zvt_vtmms_tvv(0, a, wide); // expected-error {{arguments are of different types}}
++  __riscv_zvt_vtmms_tvv(0, wide, wide); // expected-error {{2nd argument must be a vector type}}
++  __riscv_zvt_vtmv_t_v(0, dyn_tile); // expected-error {{2nd argument must be a vector type}}
++}
++#endif
 diff --git a/llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll b/llvm/test/CodeGen/RISCV/zvt-alt-fmm.ll
 new file mode 100644
 index 0000000..f5745bf

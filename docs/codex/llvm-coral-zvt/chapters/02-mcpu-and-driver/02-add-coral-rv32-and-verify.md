@@ -25,8 +25,7 @@ def CORAL_RV32 : RISCVProcessorModel<"coral-rv32",
                                       FeatureStdExtZvtbase,
                                       FeatureStdExtZvt8e,
                                       FeatureStdExtZvti8i32mm],
-                                     [],
-                                     "rv32imf_zicsr_zve32x">,
+                                     []>, // 留空 DefaultMarch，由 TableGen 自动推导含 zvt*0p3 的完整 march
                   GenericTuneInfo;
 ```
 

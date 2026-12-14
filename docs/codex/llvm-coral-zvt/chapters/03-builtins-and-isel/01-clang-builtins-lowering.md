@@ -15,7 +15,7 @@ C 源码 (__builtin_riscv_zvt_*)
             └─ 标记 ICEArguments 并生成 llvm::Intrinsic::riscv_zvt_*
 ```
 
-> **本节状态**：`[已验证]` —— 完整 23 个 Clang Zvt Builtins 已落地到 `examples/patches/02-coral-zvt-clang-builtins.patch`，并在 `compiler-1` 上通过 `clang/test/CodeGen/RISCV/zvt-builtins.c`、`clang/test/Sema/riscv-zvt-builtins.c` 以及 `examples/gemm_zvt.c` 端到端 C→ELF 实测。
+> **本节状态**：`[已验证]` —— 完整 23 个 Clang Zvt Builtins 与官方内置头文件 `<riscv_zvt.h>`（`clang/lib/Headers/riscv_zvt.h`）已落地到 `examples/patches/02-coral-zvt-clang-builtins.patch`，并在 `compiler-1` 上通过 `clang/test/CodeGen/RISCV/zvt-builtins.c`（含 `FULL` 全扩展覆盖）、`clang/test/Sema/riscv-zvt-builtins.c`（7 项 Sema + 1 项 Feature 门禁）以及 `examples/gemm_zvt.c` 端到端 C→ELF 实测。
 
 ## 2. 底层原理（Under the Hood）：LLVM 24 Clang Builtins 的三个核心机制
 
@@ -71,7 +71,7 @@ def zvt_vtmv_v_t_f32m1 : RISCVBuiltin<"void(...)", "zvtbase,zve32f">;
 ### 第 2 步：`clang/lib/Sema/SemaRISCV.cpp`（核心摘要）
 
 - `BI__builtin_riscv_zvt_vtzero`：调用 `SemaRef.BuiltinConstantArgRange(TheCall, 0, 0, 15)`；
-- 4 个矩阵乘 builtin：校验 3 参数、arg 0 属于 `[0, 15]`、arg 1/2 满足 `isRVVSizelessBuiltinType()`（否则报 `diag::err_builtin_invalid_arg_type`），设置 `VoidTy`；
+- 4 个矩阵乘 builtin：校验 3 参数、arg 0 属于 `[0, 15]`、arg 1/2 满足 `isRVVSizelessBuiltinType()`、**arg 1 与 arg 2 规范类型必须一致**（否则报 `diag::err_typecheck_call_different_arg_types`）、且元素宽度/LMUL 合法（`vtmms`/`vtmmu` 仅接受 `vint8m1_t`/`vuint8m1_t`，`vtfmm` 接受 `vfloat16m2_t`/`vfloat32m4_t`，`vtfmm_alt` 接受 `vint8m1_t`/`vuint8m1_t`/`vfloat16m2_t`/`vbfloat16m2_t`）；
 - `vtmv_t_v` 与 `vtmv_v_t_{i8m1,i16m1,i32m1,f32m1}`：将 tile 索引转为 `Context.getSizeType()`，并分别校验向量入参或设置 `RvvInt8m1Ty`/`RvvInt16m1Ty`/`RvvInt32m1Ty`/`RvvFloat32m1Ty` 返回类型（完整代码见 `examples/patches/02-coral-zvt-clang-builtins.patch`）。
 
 ### 第 3 步：`clang/lib/CodeGen/TargetBuiltins/RISCV.cpp`（核心摘要）
@@ -85,6 +85,21 @@ if (BuiltinID == RISCV::BI__builtin_riscv_zvt_vtmms_tvv ||
 ```
 
 随后在 `switch (BuiltinID)` 中把全部 23 个 `BI__builtin_riscv_zvt_*` 映射到对应的 `Intrinsic::riscv_zvt_*` 与精确的 `IntrinsicTypes` 列表。
+
+### 第 4 步：提供用户级 SDK 头文件 `clang/lib/Headers/riscv_zvt.h` 与预定义宏
+
+因为 `RISCVFeatures.td` 中的 `Zvt*` 继承自 `RISCVExtension<0, 3, ...>`，Clang 会**自动**根据 `RISCVISAInfo` 为 `-mcpu=coral-rv32` 注入预定义宏（版本 `0.3` 编码为 `3000`）：
+
+```bash
+clang --target=riscv32 -mcpu=coral-rv32 -dM -E -x c /dev/null | grep -i zvt
+# #define __riscv_zvt8e 3000
+# #define __riscv_zvtbase 3000
+# #define __riscv_zvti8i32mm 3000
+```
+
+利用这些宏，我们在 `clang/lib/Headers/riscv_zvt.h`（并在 `clang/lib/Headers/CMakeLists.txt` 的 `riscv_files` 中注册）封装了面向业务代码的 `__riscv_zvt_*` API：
+- 标量/访存/定型搬运接口（如 `__riscv_zvt_msetmtype`、`__riscv_zvt_vtle8`、`__riscv_zvt_vtmv_v_t_i8m1`）用 `static __inline__ __attribute__((__always_inline__, __nodebug__))` 实现；
+- **带有静态 `ImmArg` tile 号或向量多态的接口**（`__riscv_zvt_vtzero`、`__riscv_zvt_vtmms_tvv`、`__riscv_zvt_vtmmu_tvv`、`__riscv_zvt_vtfmm_tvv`、`__riscv_zvt_vtfmm_alt_tvv`、`__riscv_zvt_vtmv_t_v`）必须用 `#define` 宏包装，因为 C 的 `static __inline__` 形参在语义检查阶段不是编译期常量表达式，无法透传给 `_Constant` / `BuiltinConstantArgRange`！
 
 ## 4. 可观测验证（Observe）：纯 C 矩阵乘 `examples/gemm_zvt.c` 一步编出 ELF
 
@@ -127,14 +142,19 @@ llvm-readelf -A /tmp/gemm_zvt.o
 ELF `.riscv.attributes` 自动携带：
 `rv32i2p1_m2p0_f2p2_zicsr2p0_zmmul1p0_zve32x1p0_zvl32b1p0_zvt8e0p3_zvtbase0p3_zvti8i32mm0p3`。
 
-## 5. 刻意破坏实验（Break-It Lab）：Sema `-verify` 拦截非法调用
+## 5. 刻意破坏实验（Break-It Lab）：Sema `-verify` 与 Target Feature 门禁实测
 
-在 `clang/test/Sema/riscv-zvt-builtins.c` 中，前端 0.01 秒即可精确拦截 5 类非法调用（而非拖到 SelectionDAG 崩溃）：
-- `__builtin_riscv_zvt_vtzero(16)` → `argument value 16 is outside the valid range [0, 15]`
-- `__builtin_riscv_zvt_vtzero(dyn_tile)` → `argument to '__builtin_riscv_zvt_vtzero' must be a constant integer`
-- `__builtin_riscv_zvt_vtmms_tvv(16, a, b)` → `argument value 16 is outside the valid range [0, 15]`
-- `__builtin_riscv_zvt_vtmms_tvv(0, dyn_tile, b)` → `2nd argument must be a vector type (was 'int')`
-- `__builtin_riscv_zvt_vtmv_t_v(0, dyn_tile)` → `2nd argument must be a vector type (was 'int')`
+在 `clang/test/Sema/riscv-zvt-builtins.c` 中，前端已通过两阶段 `-verify` 验证 8 类非法调用（而非拖到 SelectionDAG 崩溃）：
+- **Sema 阶段（`-fsyntax-only -verify`，7 项）**：
+  - `__riscv_zvt_vtzero(16)` → `argument value 16 is outside the valid range [0, 15]`
+  - `__riscv_zvt_vtzero(dyn_tile)` → `argument to '__builtin_riscv_zvt_vtzero' must be a constant integer`
+  - `__riscv_zvt_vtmms_tvv(16, a, b)` → `argument value 16 is outside the valid range [0, 15]`
+  - `__riscv_zvt_vtmms_tvv(0, dyn_tile, b)` → `2nd argument must be a vector type (was 'int')`
+  - `__riscv_zvt_vtmms_tvv(0, a, wide)` → `arguments are of different types ('vint8m1_t' vs 'vint32m1_t')`
+  - `__riscv_zvt_vtmms_tvv(0, wide, wide)` → `2nd argument must be a vector type (was 'vint32m1_t')`
+  - `__riscv_zvt_vtmv_t_v(0, dyn_tile)` → `2nd argument must be a vector type (was 'int')`
+- **CodeGen 扩展门禁（`-DFEAT_ERR -emit-llvm -verify=feat`，1 项）**：
+  - 在仅启用 `coral-rv32`（不含 `zvt64e`）时调用 `__builtin_riscv_zvt_vtle64(0, p)` → `'__builtin_riscv_zvt_vtle64' needs target feature zvt64e`（注意：Clang 对 `Builtins*.td` 中 `Features` 的检查在 `CodeGenFunction::checkTargetFeatures` 阶段触发，因此需用 `-emit-llvm`/`-S`/`-c` 而非 `-fsyntax-only` 验证）。
 
 > **实战注意**：在裸机 `riscv32` 环境下编译含 `<riscv_vector.h>` 的 C 文件时，务必加 `-ffreestanding`，防止 Clang 内置 `<stdint.h>` 试图 `#include_next` 宿主机的 `/usr/include/stdint.h`。
 

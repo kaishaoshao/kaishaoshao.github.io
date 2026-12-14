@@ -99,16 +99,16 @@ BuildAttributes {
 
 可以看到：目标文件已精确记录 `stack_align = 16` 与 `zve32x1p0_zvl32b1p0_zvt8e0p3_zvtbase0p3_zvti8i32mm0p3`，并且**彻底没有污染 `zve32f`**。
 
-## 4. 刻意破坏实验（Break-It Lab）：对比 `DefaultMarch` 留空与显式指定
+## 4. 刻意破坏实验（Break-It Lab）：对比 `DefaultMarch` 留空与显式写死标准串
 
-把 `RISCVProcessors.td` 中 `CORAL_RV32` 的第 5 个参数从 `"rv32imf_zicsr_zve32x"` 改为 `""`（即省略第 5 参数），重新编译 `clang` 后再次运行 `-###`：
+把 `RISCVProcessors.td` 中 `CORAL_RV32` 的第 5 个参数从留空改回 `"rv32imf_zicsr_zve32x"`，重新编译 `clang` 后再次运行 `-###`：
 
 ```bash
 clang --target=riscv32 -mcpu=coral-rv32 -O2 -S -emit-llvm -### -x c /dev/null 2>&1 \
   | grep -oE '"-target-feature" "[^"]*zvt[^"]*"'
 ```
 
-你会看到原本的 `"-zvtbase"`、`"-zvt8e"`、`"-zvti8i32mm"` 全部自动翻转成了 `"+zvtbase"`、`"+zvt8e"`、`"+zvti8i32mm"`！
+你会看到原本自动开启的 `"+zvtbase"`、`"+zvt8e"`、`"+zvti8i32mm"` 立刻全部翻转成了 `"-zvtbase"`、`"-zvt8e"`、`"-zvti8i32mm"`，且 `examples/gemm_zvt.c` 编译会立即报错拒绝！
 
 ## 5. 进阶思考（Deep Dive）
 

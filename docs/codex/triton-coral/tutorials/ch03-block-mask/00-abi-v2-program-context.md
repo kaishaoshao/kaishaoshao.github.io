@@ -427,23 +427,26 @@ struct ConvertTritonCoralToLLVM
 } // namespace mlir::triton::coral
 ```
 
-## 4. 用真实 Triton Kernel 验证坐标降级与 ELF 生成
+## 4. 用真实 Triton Kernel 在 Coral RTL 上端到端跑通坐标读取
 
 ```bash
 cmake --build build/coral-llvm24 --target triton --parallel 4
 ```
 
-执行 `mkdir -p third_party/coral/unittest/L03`，把下面存为 `third_party/coral/unittest/L03/pid_only.py` 并运行：
+执行 `mkdir -p third_party/coral/unittest/L03`，把下面存为 `third_party/coral/unittest/L03/pid_only.py` 并运行。脚本不仅检查生成的 LLVM IR，还直接复用 2.6 的 `rtl_transport.py` 在真实 `coral-rvv-sim` RTL 上以 `program_id=(2, 0, 0), num_programs=(7, 1, 1)` 实跑并回读结果：
 
 ```python
 import os
+import struct
 from pathlib import Path
 
 os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+os.environ.setdefault("TRITON_DEFAULT_BACKEND", "coral")
 
 import triton
 import triton.language as tl
 from triton.backends.compiler import GPUTarget
+from triton.backends.coral.rtl_transport import DTCM_IO_BASE as IO_BASE_ADDR, run_abi_v2_elf
 from triton.compiler import ASTSource
 
 
@@ -456,21 +459,36 @@ def pid_only(Y):
 source = ASTSource(pid_only, {"Y": "*i32"})
 compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
 llir = compiled.asm["llir"]
-print(llir)
+elf = compiled.asm["elf"]
+
+# 1. 检查 LLVM IR 签名与偏移读取
 assert "define void @pid_only(ptr %0, ptr %1)" in llir
 for word in (2, 5):
     assert f"getelementptr i32, ptr %1, i32 {word}" in llir
-assert compiled.asm["elf"].startswith(b"\x7fELF")
+assert elf.startswith(b"\x7fELF")
 
 out_dir = Path("/tmp/coral-ch03")
 out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "pid_only.ll").write_text(llir, encoding="utf-8")
-(out_dir / "pid_only.elf").write_bytes(compiled.asm["elf"])
-print("PASS: pid_only compiled to RV32 ELF with ABI v2 context")
+(out_dir / "pid_only.elf").write_bytes(elf)
+
+# 2. 直接在真实 Coral RTL (coral-rvv-sim) 上执行并回读硬件结果！
+for pid_x, grid_x in ((0, 1), (2, 7), (4, 5)):
+    res = run_abi_v2_elf(
+        elf,
+        bindings=[IO_BASE_ADDR],
+        io_payload=struct.pack("<i", -1),
+        program_id=(pid_x, 0, 0),
+        num_programs=(grid_x, 1, 1),
+    )
+    (y,) = res.read_struct(IO_BASE_ADDR, "<i")
+    expected = pid_x + grid_x * 100
+    assert res.done == 1 and y == expected, (pid_x, grid_x, res.done, y)
+    print(f"PASS pid_only(pid={pid_x}, grid={grid_x}): y={y}, done={res.done}, insns={res.retired_instructions}, cycles={res.core_cycles}")
 ```
 
 ```bash
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/pid_only.py
 ```
 
-检查 `llir` 中应看到函数签名 `define void @pid_only(ptr %0, ptr %1)`，以及从 `%1` 按 word 2 和 word 5 取值的 `getelementptr i32, ptr %1, i32 2` / `i32 5` 和 `load i32, ..., align 4`。下一节开始实现真正可编译的一维 Block 与 Mask 降级：[3.1 将规则 block 降低成有界循环](01-vector-add-loop.md)。
+预期看到 3 组不同 `(pid, grid)` 坐标全部在真实 Coral RTL 上通过（输出 `y=100`、`y=702`、`y=504` 与硬件周期计数）。下一节实现一维 Block 与 Mask 降级并直接在 RTL 上跑通真正的 `vector_add`：[3.1 将规则 block 降低成有界循环](01-vector-add-loop.md)。

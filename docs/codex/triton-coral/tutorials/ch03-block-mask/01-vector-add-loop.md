@@ -42,7 +42,7 @@ RV32 LLVM IR -> 静态 RV32 ELF
 | `third_party/coral/lib/TritonCoralToLLVM/BlockLowering.cpp` | 新建，遍历规则一维张量并构造逐 lane 循环。 |
 | `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt` | 将 `BlockLowering.cpp` 加入 `TritonCoralToLLVM` 的源文件列表。 |
 | `third_party/coral/lib/TritonCoralToLLVM/TritonCoralToLLVM.cpp` | 包含新头文件，在标量预检之前调用标量化。 |
-| `third_party/coral/unittest/L03/compile_vector_add.py` | 新建，第 5 节用这个测试检查 LLVM IR 和 ELF。 |
+| `third_party/coral/unittest/L03/compile_vector_add.py` | 新建，第 5 节先检查 LLVM IR/ELF，再直接在真实 Coral RTL（`coral-rvv-sim`）上跑通单块与跨块 `vector_add` 并回读结果。 |
 
 ### 3.1.1 新建 `BlockLowering.h`
 
@@ -344,23 +344,30 @@ Triton 的语言语义规定：`x = tl.load(X + offs)` 在逻辑上先读完整�
 - **精确原地别名（`Z == X` 且偏移相同）**：第 `lane` 轮先读 `X[idx]` 再写回同一个 `X[idx]`，下一轮读的是 `X[idx+1]`，互不干扰，因此合法。
 - **部分错位重叠（如 `Z == X + 1`）**：第 0 轮写入 `X[1]` 会覆盖第 1 轮还没读的旧值！因此运行时必须在启动前拒绝部分重叠（见 [3.2 节](02-mask-grid-and-boundary.md)）。
 
-## 5. 编译并用真实 `vector_add` 验证
+## 5. 编译并在真实 Coral RTL 上跑通 `vector_add`
 
 ```bash
 cmake --build build/coral-llvm24 --target triton --parallel 4
 ```
 
-在仓库根目录执行 `mkdir -p third_party/coral/unittest/L03`，将下面的完整测试保存为 `third_party/coral/unittest/L03/compile_vector_add.py`。
+不要只看中间 IR——本节直接复用 2.6 已打通的 `rtl_transport.py`，把你刚写好的 `BlockLowering.cpp` 编译出的 `vector_add.elf` 送进真实 **`coral-rvv-sim` Verilator RTL** 实跑两轮：
+1. **单块满载（`N = 16, BLOCK = 16, grid = (1, 1, 1)`）**：验证 16 个元素的有界循环完整算对；
+2. **跨块 + 尾块哨兵保护（`N = 20, BLOCK = 16, grid = (2, 1, 1)`）**：用同一份 ELF 依次以 `pid = 0`、`pid = 1` 在 core0 上顺序执行，验证第 2 块只写 `Z[16..19]`、绝不踩坏后面的 4 个哨兵 `-9999`！
+
+在仓库根目录执行 `mkdir -p third_party/coral/unittest/L03`，将下面的完整测试保存为 `third_party/coral/unittest/L03/compile_vector_add.py`：
 
 ```python
 import os
+import struct
 from pathlib import Path
 
 os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+os.environ.setdefault("TRITON_DEFAULT_BACKEND", "coral")
 
 import triton
 import triton.language as tl
 from triton.backends.compiler import GPUTarget
+from triton.backends.coral.rtl_transport import DTCM_IO_BASE as IO_BASE_ADDR, run_abi_v2_elf
 from triton.compiler import ASTSource
 
 
@@ -373,6 +380,7 @@ def vector_add(X, Y, Z, N, BLOCK: tl.constexpr):
     tl.store(Z + offsets, x + y, mask=valid)
 
 
+# 1. 编译为静态 RV32 ELF 并核对 LLVM IR 关键结构
 source = ASTSource(
     vector_add,
     {"X": "*i32", "Y": "*i32", "Z": "*i32", "N": "i32"},
@@ -380,20 +388,86 @@ source = ASTSource(
 )
 compiled = triton.compile(source, target=GPUTarget("coral", "coral-rv32", 1))
 llir = compiled.asm["llir"]
+elf = compiled.asm["elf"]
+
 out_dir = Path("/tmp/coral-ch03")
 out_dir.mkdir(parents=True, exist_ok=True)
 (out_dir / "vector_add.ll").write_text(llir, encoding="utf-8")
-(out_dir / "vector_add.elf").write_bytes(compiled.asm["elf"])
+(out_dir / "vector_add.elf").write_bytes(elf)
 
 # 确认 LLVM IR 中包含：读取 pid(offset 2)、循环 phi、以及条件分支保护的 load/store。
 assert "getelementptr i32, ptr %4, i32 2" in llir
 assert "icmp slt i32" in llir and "phi i32" in llir
-assert compiled.asm["elf"].startswith(b"\x7fELF")
-print("PASS: vector_add lowered via real C++ BlockLowering to RV32 ELF!")
+assert elf.startswith(b"\x7fELF")
+
+# 2. 单块真 RTL 实跑（N = 16, BLOCK = 16, grid = (1, 1, 1)）
+xs_16 = [i * 3 - 10 for i in range(16)]
+ys_16 = [100 + i for i in range(16)]
+zs_init_16 = [-1] * 16
+x_addr = IO_BASE_ADDR
+y_addr = x_addr + 16 * 4
+z_addr = y_addr + 16 * 4
+
+res1 = run_abi_v2_elf(
+    elf,
+    bindings=[x_addr, y_addr, z_addr],
+    scalars=[16],
+    io_payload=struct.pack("<16i16i16i", *xs_16, *ys_16, *zs_init_16),
+    program_id=(0, 0, 0),
+    num_programs=(1, 1, 1),
+    save_elf=out_dir / "vector_add_16_runnable.elf",
+)
+z_got_16 = list(res1.read_struct(z_addr, "<16i"))
+z_exp_16 = [a + b for a, b in zip(xs_16, ys_16)]
+assert res1.done == 1 and z_got_16 == z_exp_16, (res1.done, z_got_16, z_exp_16)
+print(
+    f"PASS vector_add(N=16, 1 program): Z[0..3]={z_got_16[:4]}, Z[12..15]={z_got_16[12:]}, "
+    f"insns={res1.retired_instructions}, cycles={res1.core_cycles}"
+)
+
+# 3. 跨块 + 尾块哨兵真 RTL 实跑（N = 20, BLOCK = 16, grid = (2, 1, 1)）
+n_tail = 20
+guard = 4
+xs_20 = [i + 1 for i in range(n_tail)]
+ys_20 = [i * 10 for i in range(n_tail)]
+zs_buf = [-9999] * (n_tail + guard)  # 末尾 4 个哨兵绝不能被越界写破坏！
+
+x2_addr = IO_BASE_ADDR
+y2_addr = x2_addr + n_tail * 4
+z2_addr = y2_addr + n_tail * 4
+dtcm_state = struct.pack(f"<{n_tail}i{n_tail}i{n_tail + guard}i", *xs_20, *ys_20, *zs_buf)
+
+for pid_x in range(2):
+    res = run_abi_v2_elf(
+        elf,
+        bindings=[x2_addr, y2_addr, z2_addr],
+        scalars=[n_tail],
+        io_payload=dtcm_state,
+        program_id=(pid_x, 0, 0),
+        num_programs=(2, 1, 1),
+    )
+    assert res.done == 1
+    # 将本轮 core0 写回后的 DTCM 状态接力给下一个逻辑 program
+    dtcm_state = res.read_bytes(IO_BASE_ADDR, len(dtcm_state))
+    print(f"  program ({pid_x},0,0) finished: insns={res.retired_instructions}, cycles={res.core_cycles}")
+
+z_got_20 = list(struct.unpack_from(f"<{n_tail + guard}i", dtcm_state, z2_addr - IO_BASE_ADDR))
+z_exp_20 = [a + b for a, b in zip(xs_20, ys_20)] + [-9999] * guard
+assert z_got_20 == z_exp_20, (z_got_20, z_exp_20)
+print(f"PASS vector_add(N=20, 2 programs + 4 guards): Z[16..23]={z_got_20[16:]}")
 ```
 
 ```bash
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/compile_vector_add.py
 ```
 
-这一步跑通后，你的真实 C++ 后端就已经能把标准 Triton `vector_add` 直接编成静态 RV32 ELF 了！下一节重点检验 `mask` 防越界读和显式 `other` 语义：[3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收](02-mask-grid-and-boundary.md)。
+预期输出（指令数与周期数随优化等级略有浮动）：
+
+```text
+PASS vector_add(N=16, 1 program): Z[0..3]=[90, 94, 98, 102], Z[12..15]=[138, 142, 146, 150], insns=..., cycles=...
+  program (0,0,0) finished: insns=..., cycles=...
+  program (1,0,0) finished: insns=..., cycles=...
+PASS vector_add(N=20, 2 programs + 4 guards): Z[16..23]=[177, 188, 199, 210, -9999, -9999, -9999, -9999]
+```
+
+这一步跑通后，你的真实 C++ 后端就已经把标准 Triton `vector_add` **完整在真实 Coral 单核硬件 RTL 上跑通了**！下一节补齐启动期边界校验（`block_launch.py`）并验收 `other` 填充、非法空指针 `mask=0` 与 3D 75-program Grid：[3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收](02-mask-grid-and-boundary.md)。

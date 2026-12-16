@@ -2,8 +2,8 @@
 
 ```text
 Coral ABI 参数帧演进全景（向下兼容，按核函数参数个数自动选择）：
-  ABI v2 (68 B，Ch01–Ch03)  : [头 + 最多 4 个 32-bit 参数 + Grid/PID]       -> 标量 / Vector Add
-  ABI v3 (128 B，Ch04–Ch07) : [头 + 最多 6 个 32-bit 参数 + Session/Status] -> Matmul / 2D Strided / JIT 缓存
+  ABI v2 (68 B，Ch01–Ch03)  : [头+PID/Grid + 3 bindings + 4 scalars + done]         -> 标量 / Vector Add
+  ABI v3 (128 B，Ch04–Ch07) : [头+PID/Grid + count/done + 8 bindings + 12 scalars]  -> Matmul / 2D Strided / JIT 缓存
   ABI v4 (变长表，Ch08+)    : [固定头 + 指向 DTCM 变长 arg_table[] 的指针]  -> LayerNorm (9 指针) / Attention / FlagGems
 ```
 

@@ -265,7 +265,7 @@ def run_abi_v2_elf(
         2, 68,
         program_id[0], program_id[1], program_id[2],
         num_programs[0], num_programs[1], num_programs[2],
-        0, DONE, *b, *s,
+        0, *b, *s, DONE,
     )
     struct.pack_into("<I", frame_seg, DONE - ABI_FRAME, 0)
 

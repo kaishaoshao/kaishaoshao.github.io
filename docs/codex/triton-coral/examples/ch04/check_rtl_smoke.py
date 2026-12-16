@@ -49,16 +49,17 @@ SECTIONS {
 KERNEL_C = r"""
 #include <stdint.h>
 
+#include <stddef.h>
+
 typedef struct {
-  uint32_t version;
-  uint32_t size;
-  uint32_t pid[3];
-  uint32_t grid[3];
-  uint32_t core_id;
-  uint32_t done_addr;
-  uint32_t bindings[3];
-  uint32_t scalars[4];
+  uint32_t abi, size, program_id[3], grid[3], core_id;
+  uint32_t bindings[3], scalars[4], done;
 } NcKernelArgs;
+
+_Static_assert(sizeof(NcKernelArgs) == 68, "expected v2 frame size");
+_Static_assert(offsetof(NcKernelArgs, bindings) == 36, "unexpected bindings offset");
+_Static_assert(offsetof(NcKernelArgs, scalars) == 48, "unexpected scalars offset");
+_Static_assert(offsetof(NcKernelArgs, done) == 64, "unexpected done offset");
 
 void coral_entry(void) {
   const volatile NcKernelArgs *args = (const volatile NcKernelArgs *)0x00010000u;
@@ -70,7 +71,7 @@ void coral_entry(void) {
     out[i] = a[i] + b[i];
   }
   __asm__ volatile("fence rw, rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done_addr = 1u;
+  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
 }
 """
 

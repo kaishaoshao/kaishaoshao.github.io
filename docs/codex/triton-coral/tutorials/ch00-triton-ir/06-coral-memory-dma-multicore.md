@@ -73,13 +73,13 @@ Step 4: COPY  core0 DTCM ──▶ 3D DRAM  (wait e3, signal e4)
 
 ---
 
-前置知识地图到此结束。现在可以正式进入 [第 1 章：验证 Triton 后端发现与 C++ 插件骨架](../ch01-skeleton/README.md) 动手搭建后端。
+下一节把全书最常用的 Triton 算子降级路线与 MLIR C++ Pass API 汇总成一页开发速查表：[0.7 节：Triton 常用算子降级全景与 MLIR C++ Pass API 速查](07-api-lowering-cheatsheet.md)。
 
 ---
 
 ## 导航
 
 - 上一节：[0.5 节：RVV 1.0 向量扩展、Zvt 矩阵扩展与数值语义基础](05-rvv-zvt-and-numerics.md)
-- 下一章：[第 1 章：验证 Triton 后端发现与 C++ 插件骨架](../ch01-skeleton/README.md)
+- 下一节：[0.7 节：Triton 常用算子降级全景与 MLIR C++ Pass API 速查](07-api-lowering-cheatsheet.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

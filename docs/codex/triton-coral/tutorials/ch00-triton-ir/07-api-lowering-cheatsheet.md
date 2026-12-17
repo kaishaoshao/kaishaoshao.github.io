@@ -1,14 +1,123 @@
-# 0.7 节：Triton 常用算子降级全景与 MLIR C++ Pass API 速查
+# 0.7 节：Triton 后端适配基础知识、常用算子降级与 MLIR C++ API 速查
 
-写 Triton Coral 后端（从第 2 章标量一路做到第 9 章工业优化）时，最常查阅的两份资料分别是：
-1. **上层 Triton 算子（`tl.*` → TTIR Op）**在 CoralNPU 里应该按什么路线一步步降级到 RV32 / RVV / Zvt；
-2. **C++ 编写 MLIR Pass（锁定 LLVM 24 口径）**时天天要调用的核心类、接口与避坑点。
-
-本节把这两层浓缩成一页常备速查表，写第 2–9 章任何代码时都可以随时切回本页对照。
+写 Triton Coral 后端（从第 2 章标量一路做到第 9 章工业优化）时，初学者最容易卡住的往往不是硬件本身，而是 **MLIR 的基础抽象** 与 **Triton 算子的降级规律**。本节把最核心的基础知识、两套 C++ 改写模板、算子降级全景表与锁定 LLVM 24 的 API 避坑点浓缩在一页，写第 2–9 章任何代码时都可以随时切回查阅。
 
 ---
 
-## 一、Triton 常用算子（`tl.*`）作用与 CoralNPU 降级路线
+## 一、先打牢 4 个 MLIR 底层核心概念（看懂 C++ 源码必备）
+
+### 1. MLIR IR 的五层嵌套树结构
+
+无论 TTIR、Linalg 还是 LLVM Dialect，MLIR 里的一切代码都长成同一棵树：
+
+```text
+ModuleOp (builtin.module)               ← 整个编译单元（对应一个 .mlir 文件）
+ └─ Operation (tt.func @vector_add)     ← 函数本身也是一条 Operation！
+     └─ Region (函数体 / 循环体 / 分支体) ← 控制流区域（一个 Op 可以带 0~多个 Region）
+         └─ Block (^bb0(%arg0: !tt.ptr)) ← 基本块，入口参数叫 BlockArgument
+             └─ Operation (%z = arith.addi %x, %y {overflowFlags=...} : i32)
+                 ├─ Operands  (输入 Value：%x, %y)
+                 ├─ Results   (输出 Value：%z，类型是 Type：i32)
+                 └─ Attributes (编译期静态元数据，如 start = 0, end = 16)
+```
+
+新手最常混淆的 **4 个名词** 一句话分清：
+- **`Value`**：运行期流动的数据（只有两种来源——某条指令的返回值 `OpResult`，或基本块入口参数 `BlockArgument`）；
+- **`Type`**：`Value` 的编译期类型（如 `i32`、`!tt.ptr<i32>`、`tensor<16xi32>`、`!llvm.ptr`）；
+- **`Attribute`**：写死在 IR 里的编译期常量元数据（如 `tt.make_range {start = 0 : i32, end = 16 : i32}` 中的 `0` 和 `16`）；
+- **`Location`**：源码行号信息（创建任何新 Op 时都要透传原 `op.getLoc()`，这样报错才能精准定位到 Python 第几行）。
+
+---
+
+### 2. SSA（静态单赋值）与为什么循环必须写 `iter_args` / `scf.yield`
+
+MLIR 严格遵守 **SSA（Static Single Assignment）**：**每个 `%变量` 只能被定义一次，绝不能被重新赋值！**
+
+```mlir
+// ❌ C 语言思维（MLIR 里非法！%acc 不能被反复改写）：
+// acc = 0; for (i = 0; i < N; ++i) { acc = acc + x[i]; }
+
+// ✅ MLIR 的 SSA 写法（把跨迭代状态显式声明为 iter_args，每轮末尾用 scf.yield 交棒）：
+%c0_idx = arith.constant 0 : index
+%c1_idx = arith.constant 1 : index
+%c0 = arith.constant 0 : i32
+%final = scf.for %i = %c0_idx to %N step %c1_idx iter_args(%acc = %c0) -> (i32) {
+  %v = memref.load %x[%i] : memref<?xi32>
+  %next = arith.addi %acc, %v : i32  // 产生新值 %next，而不是修改 %acc
+  scf.yield %next : i32              // 把 %next 交给下一轮的 %acc（末轮则成为 %final）
+}
+```
+
+> **记住这一点，第 2.4、5.3、6.2、9.1 章的循环降级瞬间全通**：`scf.for` 里的 `iter_args` 就是循环携带变量，转成 LLVM IR 后会自动变成基本块开头的 **`phi` 节点**！
+
+---
+
+### 3. 两套 MLIR 改写引擎怎么选？（附最小 C++ 模板与头号大坑 `OpAdaptor`）
+
+写 Pass 时只有两种模式，切勿混用：
+
+| 引擎 | 适用场景 | 典型代表 | 核心特征 |
+| --- | --- | --- | --- |
+| **`OpConversionPattern<Op>` + `applyFullConversion`** | **跨方言降级且改类型**（如 `!tt.ptr` → `!llvm.ptr`、`tt.*` → `llvm.*`） | Ch02/03 `TritonCoralToLLVM.cpp` | 配合 `LLVMTypeConverter` 与 `ConversionTarget`；**漏掉任何一条非法 Op 都会立刻报错**（安全网） |
+| **`OpRewritePattern<Op>` + `applyPatternsGreedily`** | **同方言化简、融合、规范化优化**（不强求整图变方言） | Ch06 `CoralReduceToRvvPass`、Ch08/09 优化 Pass | 不断迭代触发规则直到不动点，不改写的 Op 原样保留 |
+
+**新手写 `OpConversionPattern` 的头号大坑：`op.getX()` vs `adaptor.getX()`！**
+
+```cpp
+// 最小 OpConversionPattern 模板（跨方言降级必背）：
+struct MyAddPtrLowering : OpConversionPattern<tt::AddPtrOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult matchAndRewrite(tt::AddPtrOp op, OpAdaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    // ⚠️ 关键区别：
+    //   op.getPtr()      -> 旧值，类型还是 !tt.ptr<i32>（不能直接喂给 LLVM Op！）
+    //   adaptor.getPtr() -> 已经过 TypeConverter 转好的新值，类型是 !llvm.ptr！
+    Value llvmPtr = adaptor.getPtr();
+    Value offset  = adaptor.getOffset();
+
+    // 1. 取原指针指向的元素类型（元素类型信息要从原 op.getPtr().getType() 上拿！）
+    auto ptrTy = cast<tt::PointerType>(op.getPtr().getType());
+    Type elemTy = getTypeConverter()->convertType(ptrTy.getPointeeType());
+
+    // 2. 用 LLVM 24 静态 ::create() 构造新 Op，并通过 rewriter 替换原 Op
+    Value gep = LLVM::GEPOp::create(
+        rewriter, op.getLoc(), llvmPtr.getType(), elemTy, llvmPtr, ValueRange{offset});
+    rewriter.replaceOp(op, gep);
+    return success();
+  }
+};
+```
+
+> **一条黄金法则**：**取操作数值用 `adaptor.getXxx()`（已转新类型），查原始高层语义/属性/原指针元素类型用 `op.getXxx()`**！
+
+---
+
+### 4. 修改 IR 时的两条保命铁律（插入点 & 逆序删除）
+
+1. **保存与恢复插入点**：用 `OpBuilder::InsertionGuard guard(builder);` 包裹临时跳转（如跳到函数开头插常量或跳进 `scf.for` 内部插指令），作用域结束会自动恢复原插入点，避免后面指令插错基本块。
+2. **批量删除旧 Op 必须逆序（`llvm::reverse`）**：在 `BlockLowering.cpp` 这类手写改写里，如果 `opB` 用了 `opA` 的结果，先删 `opA` 会立刻触发 MLIR 断言 `Assertion 'use_empty() && "Cannot destroy a value that still has uses!"'`；按 **`llvm::reverse(oldOps)` 从后往前删**，就能保证删每条指令时它的消费者已经被清干净了。
+
+---
+
+## 二、Triton Python 前端 ↔ C++ 后端是怎么握手的？
+
+在 `third_party/coral/backend/compiler.py` 里，Triton 通过 `BaseBackend` 的几个固定钩子驱动整个编译流程：
+
+```text
+用户调用 triton.compile() / kernel[grid](...)
+  ├─ 1. parse_options()   ──► 解析 CoralOptions（arch / num_warps / num_stages）
+  ├─ 2. hash()            ──► 计算缓存指纹（SDK 工具 + start.S/link.ld + 选项，任一变化自动重编！）
+  ├─ 3. load_dialects()   ──► 通过 nanobind 调 C++ 注册 coral / tts 自定义方言
+  └─ 4. add_stages()      ──► 依次串起三级编译流水线：
+        ├─ make_ttir()    ──► Python AST → TTIR（提取函数名与参数签名 kinds）
+        ├─ make_llir()    ──► 调 C++ Pass (TritonCoralToLLVM / tts+Linalg) → LLVM Dialect → RV32 LLVM IR
+        └─ make_elf()     ──► Clang + lld 链接 start.S + entry.c + kernel.o + libcoral_math.a → 静态 ELF
+```
+
+---
+
+## 三、Triton 常用算子（`tl.*`）作用与 CoralNPU 降级路线
 
 | 类别 | Python API (`tl.*`) | 前端 TTIR Op | 作用 | CoralNPU 降级路线（按章节演进） |
 | --- | --- | --- | --- | --- |
@@ -24,7 +133,7 @@
 
 ---
 
-## 二、编写 C++ MLIR Pass 最常用的 API 速查（锁定 LLVM 24 口径）
+## 四、编写 C++ MLIR Pass 最常用的 API 速查（锁定 LLVM 24 口径）
 
 | 场景 | 常用 API | 作用与注意事项 |
 | --- | --- | --- |
@@ -39,7 +148,7 @@
 
 ---
 
-## 三、全书统一降级心法图
+## 五、全书统一降级心法图
 
 ```text
 Python @triton.jit

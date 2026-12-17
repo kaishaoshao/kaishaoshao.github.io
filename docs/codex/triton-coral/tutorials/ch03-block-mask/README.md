@@ -57,8 +57,8 @@ def vector_add(X, Y, Z, N, BLOCK: tl.constexpr):
 
 ## 本章小节目录
 
-- [3.0 节：在 core0 接通运行时参数与逻辑坐标](00-abi-v2-program-context.md) `[待工程落地]`：按形参顺序生成 v2 入口并追加隐藏 context 参数读取逻辑坐标。
-- [3.1 节：将规则 block、算术与选择降低成有界循环](01-vector-add-loop.md) `[待工程落地]`：一次性写完 `BlockLowering.cpp`（一维标量化 + `1 <= BLOCK <= 1024` 2 的幂编译期校验）。
+- [3.0 节：在 core0 接通运行时参数与逻辑坐标](00-abi-v2-program-context.md) `[已验证]`：按形参顺序生成 v2 入口并追加隐藏 context 参数读取逻辑坐标。
+- [3.1 节：将规则 block、算术与选择降低成有界循环](01-vector-add-loop.md) `[当前实施]`：一次性写完 `BlockLowering.cpp`（一维标量化 + `1 <= BLOCK <= 1024` 2 的幂编译期校验）。
 - [3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收（G2 收口）](02-mask-grid-and-boundary.md) `[待工程落地]`：`scf.if` 防越界原理、`block_launch.py` 启动期校验、一套完整 Coral RTL 验收脚本与 G2 门禁。
 
 ## 导航

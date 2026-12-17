@@ -14,8 +14,8 @@ Coral 计算核执行 RV32 标量指令。本章实现 Triton 标量语法到这
 - [2.2 节：标量访存：无掩码 i32 load/store 转换](02-scalar-load-store.md) `[已验证]`：在已有 Pass 中加入全局 `*i32` 指针校验和无掩码 `tt.load`/`tt.store` 降级。
 - [2.3 节：标量算术：constexpr 常量与 i32 整数加法](03-scalar-arithmetic.md) `[已验证]`：接入 `arith` 预检与上游 `ArithToLLVM`，实现 `constexpr` 常量与无溢出承诺的 `i32` 加法。
 - [2.4 节：多类型标量访存、掩码与 SCF 控制流](04-full-scalar-and-scf.md) `[已验证]`：用 FP32 掩码拷贝、i32 动态循环和 FP32 平方根检查 lowering，并用转换日志定位 pattern 失败。
-- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](05-runtime-wrapper-and-elf.md) `[当前实施]`：编写 `_start`、`entry_codegen.py`、`link.ld` 并接通 `make_elf()`，按函数签名动态生成 ABI v2 入口并输出静态 RV32 ELF。
-- [2.6 节：验收 2.5 的 ABI v2 ELF（Coral RTL 仿真）](06-single-core-execution.md) `[待工程落地]`：静态检查 ELF/符号/启动指令，再用 `coral-rtl-sim` 装载完整 ELF，读回 `y`/`done`。
+- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](05-runtime-wrapper-and-elf.md) `[已验证]`：编写 `_start`、`entry_codegen.py`、`link.ld` 并接通 `make_elf()`，按函数签名动态生成 ABI v2 入口并输出静态 RV32 ELF。
+- [2.6 节：验收 2.5 的 ABI v2 ELF（Coral RTL 仿真）](06-single-core-execution.md) `[已验证]`：静态检查 ELF/符号/启动指令，再用 `coral-rtl-sim` 装载完整 ELF，读回 `y`/`done`。
 
 ## 导航
 

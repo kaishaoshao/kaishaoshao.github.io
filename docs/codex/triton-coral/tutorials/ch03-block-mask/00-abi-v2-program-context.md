@@ -491,4 +491,14 @@ for pid_x, grid_x in ((0, 1), (2, 7), (4, 5)):
 TRITON_ALWAYS_COMPILE=1 .venv/bin/python third_party/coral/unittest/L03/pid_only.py
 ```
 
-预期看到 3 组不同 `(pid, grid)` 坐标全部在真实 Coral RTL 上通过（输出 `y=100`、`y=702`、`y=504` 与硬件周期计数）。下一节实现一维 Block 与 Mask 降级并直接在 RTL 上跑通真正的 `vector_add`：[3.1 将规则 block 降低成有界循环](01-vector-add-loop.md)。
+预期输出（真实 `coral-rvv-sim` Verilator RTL 实测）：
+
+```text
+PASS pid_only(pid=0, grid=1): y=100, done=1, insns=44, cycles=84
+PASS pid_only(pid=2, grid=7): y=702, done=1, insns=44, cycles=84
+PASS pid_only(pid=4, grid=5): y=504, done=1, insns=44, cycles=84
+```
+
+> **常见踩坑排查**：如果 `done=1` 但回读 `y` 是随机大数（而不是 `100` / `702` / `504`），请立刻用 `llvm-objdump -d /tmp/coral-ch03/pid_only.elf` 检查 `<kernel_entry>` 调用 `<pid_only>` 前是否把 `args` 传进了寄存器 `a1`——最常见原因是忘了把 `backend/compiler.py` 第 2 节中的 `with_context=False` 改成 `with_context=True`！
+
+下一节实现一维 Block 与 Mask 降级并直接在 RTL 上跑通真正的 `vector_add`：[3.1 将规则 block 降低成有界循环](01-vector-add-loop.md)。

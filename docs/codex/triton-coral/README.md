@@ -1,13 +1,12 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-12-13（Asia/Shanghai）。
+更新日期：2026-12-17（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
 全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（6 节）** 与 **12 章、50 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
 
-> **完成度快照（2026-12-10）**：50 节实施课中，13 节已有非待定状态（1.1、1.2、2.1–2.4 为 `[已验证]`，1.3、8.6 与 9.1–9.4 为 `[本地已验证]`，2.5 为 `[当前实施]`），其余 **37 节**标 `[待工程落地]`。
-> - **状态口径（重要）**：`[已验证]` / `[本地已验证]` 仅代表 **宿主机编译、IR/汇编生成或打包测试已跑通，不代表真实 Coral RTL/硬件执行验收**；端到端单核执行验证从 2.6 起，正式阶段门禁（G2–G10）需接入真实设备适配器；`[待工程落地]` 给出实施代码与设计约束，尚未在主线设备门禁签核。
+> **完成度快照（2026-12-17）**：50 节实施课中，16 节已有非待定状态（1.1、1.2、2.1–2.6、3.0 为 `[已验证]`，其中 2.6 与 3.0 已在真实 `coral-rvv-sim` RTL 跑通；1.3、8.6 与 9.1–9.4 为 `[本地已验证]`；3.1 为 `[当前实施]`），其余 **34 节**标 `[待工程落地]`。
 >
 > `examples/` 的主机自检与 ch04–ch10 参考套件现在就能跑，不依赖 Coral 硬件（实测 44 个 unittest、ch04 11 项、ch05 7 项、ch06 22 项、ch07 方言编译、ch08 19 项、ch09 RVV/Roofline 与 12 Pass、ch10 68 项全部通过）。第 3 章起的阶段门禁（G2–G10）需要真实执行适配器与 Coral 设备/RTL；教程提供 [adapter_stub.py](examples/adapter_stub.py) 验证调用链，但它不会让门禁通过。环境从零搭建见 [环境搭建与验收清单](setup.md)。
 >
@@ -81,12 +80,12 @@
 - [2.2 节：标量访存：无掩码 i32 load/store 转换](tutorials/ch02-scalar-single-core/02-scalar-load-store.md) `[已验证]`
 - [2.3 节：标量算术：constexpr 常量与 i32 整数加法](tutorials/ch02-scalar-single-core/03-scalar-arithmetic.md) `[已验证]`
 - [2.4 节：多类型标量访存、掩码与 SCF 控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) `[已验证]`
-- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[当前实施]`
-- [2.6 节：验收 2.5 的 ABI v2 ELF（Coral RTL 仿真）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[待工程落地]`
+- [2.5 节：裸机入口包装、ABI v2 绑定与静态 RV32 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) `[已验证]`
+- [2.6 节：验收 2.5 的 ABI v2 ELF（Coral RTL 仿真）](tutorials/ch02-scalar-single-core/06-single-core-execution.md) `[已验证]`
 
 ### [第 3 章：ABI v2、Block、Mask 与 core0 逻辑 Grid](tutorials/ch03-block-mask/README.md)（阶段 S2）
-- [3.0 节：在 core0 接通运行时参数与逻辑坐标](tutorials/ch03-block-mask/00-abi-v2-program-context.md) `[待工程落地]`
-- [3.1 节：将规则 block、算术与选择降低成有界循环](tutorials/ch03-block-mask/01-vector-add-loop.md) `[待工程落地]`
+- [3.0 节：在 core0 接通运行时参数与逻辑坐标](tutorials/ch03-block-mask/00-abi-v2-program-context.md) `[已验证]`
+- [3.1 节：将规则 block、算术与选择降低成有界循环](tutorials/ch03-block-mask/01-vector-add-loop.md) `[当前实施]`
 - [3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收（G2 收口）](tutorials/ch03-block-mask/02-mask-grid-and-boundary.md) `[待工程落地]`
 
 ### [第 4 章：JIT 运行时与动态特化](tutorials/ch04-jit-runtime/README.md)（阶段 S3）

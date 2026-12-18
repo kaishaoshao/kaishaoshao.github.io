@@ -4,7 +4,7 @@
 
 ---
 
-## 一、先打牢 4 个 MLIR 底层核心概念（看懂 C++ 源码必备）
+## 一、先打牢 5 个 MLIR 底层核心概念（看懂 C++ 源码必备）
 
 ### 1. MLIR IR 的五层嵌套树结构
 
@@ -97,6 +97,62 @@ struct MyAddPtrLowering : OpConversionPattern<tt::AddPtrOp> {
 
 1. **保存与恢复插入点**：用 `OpBuilder::InsertionGuard guard(builder);` 包裹临时跳转（如跳到函数开头插常量或跳进 `scf.for` 内部插指令），作用域结束会自动恢复原插入点，避免后面指令插错基本块。
 2. **批量删除旧 Op 必须逆序（`llvm::reverse`）**：在 `BlockLowering.cpp` 这类手写改写里，如果 `opB` 用了 `opA` 的结果，先删 `opA` 会立刻触发 MLIR 断言 `Assertion 'use_empty() && "Cannot destroy a value that still has uses!"'`；按 **`llvm::reverse(oldOps)` 从后往前删**，就能保证删每条指令时它的消费者已经被清干净了。
+
+### 5. 看懂 LLVM/MLIR 的 C++ 习惯用法：`isa<T>` / `cast<T>` / `dyn_cast<T>` 与常用基础类型
+
+刚从标准 C++ 转进 MLIR 源码，最先让人发懵的就是满屏的 `isa<T>`、`cast<T>`、`dyn_cast<T>`。
+
+#### （1）为什么不用标准 C++ 的 `dynamic_cast`？
+为了追求极致编译速度与更小二进制体积，LLVM/MLIR（包括我们锁定的 LLVM 24）在 CMake 里显式关闭了 C++ RTTI（`-DLLVM_ENABLE_RTTI=OFF`，即 `-fno-rtti`）。因此标准 C++ 的 `dynamic_cast` 和 `typeid` **直接编译不过**，LLVM 自己实现了一套零开销的静态类型识别模板（定义在 `llvm/Support/Casting.h`）：
+
+| 函数 | 含义（一句话记牢） | 类型不匹配时的行为 | 典型写法 |
+| --- | --- | --- | --- |
+| **`isa<T>(x)`** | “`x` 是不是 `T` 类型？”（只问真假，不转换） | 返回 `false`（支持多类型：`isa<A, B>(x)` 等价于 `isa<A>(x) \|\| isa<B>(x)`） | `if (isa<arith::AddIOp, arith::SubIOp>(op))` |
+| **`cast<T>(x)`** | “**我敢打包票** `x` 一定是 `T`，直接强转给我！” | Debug/Assertions 下**直接断言崩溃（abort）**，绝不能拿来试探 | `auto intTy = cast<IntegerType>(val.getType());` |
+| **`dyn_cast<T>(x)`** | “试着把 `x` 转成 `T`；是就返回转换后的值，不是就返回空” | 返回空值（`nullptr` 或空包装对象，`bool` 为 `false`），**要求 `x` 本身非空** | `if (auto tensorTy = dyn_cast<RankedTensorType>(ty)) { ... }` |
+| **`dyn_cast_or_null<T>(x)`**<br>**`isa_and_nonnull<T>(x)`** | 先判 `x` 是否为空，再做 `dyn_cast` / `isa` | `x` 为 `nullptr` 时安全返回空/`false`，不会解引用空指针崩溃 | `if (auto def = dyn_cast_or_null<arith::ConstantOp>(v.getDefiningOp()))` |
+
+**记住初学者最常踩的 2 个坑**：
+1. **`v.getDefiningOp()` 可能返回 `nullptr`！** 当 `v` 是函数/基本块参数（`BlockArgument`，例如核函数的参数 `%X`、`%N`）时，它不是任何指令的结果，`getDefiningOp()` 返回空指针——此时如果直接写 `dyn_cast<...>(v.getDefiningOp())` 会立刻段错误崩溃，**必须用 `dyn_cast_or_null`**，或者直接用 MLIR 提供的便捷成员函数 `v.getDefiningOp<arith::ConstantOp>()`（内部已自带判空）。
+2. **`cast<T>` vs `dyn_cast<T>` 选型口诀**：不确定类型时一律 `if (auto x = dyn_cast<T>(y))`；只有在前面已经通过 `isa<T>` 校验过、或者契约保证必为 `T` 时才写 `cast<T>`。
+
+```cpp
+// 实战对比：在 BlockLowering.cpp / TritonCoralToLLVM.cpp 里天天这样写
+void inspectValue(mlir::Value v) {
+  mlir::Type ty = v.getType();
+
+  // 1) 不确定是不是 1D 张量：用 dyn_cast + if
+  if (auto ranked = mlir::dyn_cast<mlir::RankedTensorType>(ty)) {
+    // 进来后 ranked 必有效，可以安全调用 .getRank() / .getShape()
+    if (ranked.getRank() == 1) {
+      // 2) 只判断元素是不是整数或 f32：用 isa
+      if (mlir::isa<mlir::IntegerType, mlir::Float32Type>(ranked.getElementType())) {
+        int64_t blockSize = ranked.getDimSize(0);
+        (void)blockSize;
+      }
+    }
+  }
+
+  // 3) 查 v 是不是常量产生出来的（v 可能是 BlockArgument，所以用模板版 getDefiningOp<T>() 或 dyn_cast_or_null）
+  if (auto cst = v.getDefiningOp<mlir::arith::ConstantOp>()) {
+    // 此时已确定 cst 非空
+    auto attr = mlir::dyn_cast<mlir::IntegerAttr>(cst.getValue());
+    if (attr) {
+      int64_t num = attr.getInt();
+      (void)num;
+    }
+  }
+}
+```
+
+#### （2）顺带认识另外 4 个高频 MLIR / LLVM C++ 类型
+
+| 类型 | 是什么（对比标准 C++） | 为什么 MLIR 不用 `std::` 版本 |
+| --- | --- | --- |
+| **`LogicalResult`**<br>`success()` / `failure()` / `succeeded()` / `failed()` | 只有“成功/失败”两种状态的返回值（类似 `bool`，但强制显式语义） | 防止把 `true`/`false` 含义搞反（C 语言 0 成功 vs C++ `true` 成功）；`matchAndRewrite` 没匹配上必须 `return failure();`，改写成功 `return success();` |
+| **`Operation *`** vs **具名 Op（如 `tt::LoadOp`）** | `Operation *` 是通用基类指针；`tt::LoadOp` 是包着一个 `Operation *` 的轻量值类型句柄（仅 8 字节，按值传递不拷贝！） | 所以你会看到 `tt::LoadOp op` 不带 `*` 号，用 `op.getPtr()` 调专属方法，用 `op->getLoc()` / `op->getBlock()` 调通用 `Operation` 方法（`->` 自动解包成 `Operation *`） |
+| **`SmallVector<T, N>`** | 带栈上小缓冲优化的动态数组（类似 `std::vector<T>`） | 元素数 `<= N` 时完全在栈上分配，零 `malloc` 开销（如 `SmallVector<Value, 4> args`） |
+| **`ArrayRef<T>`** / **`ValueRange`** / **`StringRef`** | 只读切片视图（指针 + 长度，类似 C++20 `std::span` / `std::string_view`） | 传参零拷贝；可无缝接收 `{a, b}`、`SmallVector`、`std::vector` |
 
 ---
 

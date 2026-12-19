@@ -14,7 +14,7 @@
 
 ## 本章小节目录
 
-- [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[待工程落地]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。
+- [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[当前实施]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。
 - [4.2 节：管理设备 buffer 生命周期与 v3 变长参数表](02-buffer-lifecycle-v3-abi.md) `[待工程落地]`：引入 v3 帧与 buffer 生命周期，隔离多核/跨会话状态。
 - [4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md) `[待工程落地]`：复用 2.5 唯一裸机 ELF，升级 `compiler.py` 支持 ABI v2/v3 与完整缓存身份。
 - [4.4 节：用标准 JIT 验收单核基础能力](04-jit-acceptance.md) `[待工程落地]`：用 `kernel[grid](...)` 在 Coral 单核 RTL 上实跑并通过协议 2 适配器完成 G3 门禁。

@@ -56,6 +56,23 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 > - `flaggems_row`（上游 `rms_norm` / `layernorm` / `softmax`）：**3 / 3 PASS（100.0%）**
 > - **总计：34 / 39 PASS（87.2%）**（其中 5 个 `FAIL` 多为脚本包装/函数名匹配问题：`sub_func` 缺 `alpha`、`silu` 命中 Python `lambda` 版 `div_rn`、`mul.py` 误抓 `_widen_fp8`，其余为 `neg`/`tanh`）。
 >
+> **全量上游 `FlagOpen/FlagGems`（`1636f35`）自动化普查**（脚本：[examples/ch08/run_flaggems_full_census.py](../../examples/ch08/run_flaggems_full_census.py)，远程提交 `fe30ef7656`，耗时 `116.1s`）：
+> - 仓库盘点：`1,138` 个 `.py` 文件、`3,273` 个顶层 `@triton.jit` 定义（`2,414` 个独立 `load/store` kernel、`628` 个反向/helper/多参跳过、**`231` 个可自动化测试的逐元素算子**）。
+> - **实测结果（真正编译 RV32V ELF + `coral-rvv-sim` Live RTL 执行 `done==1`）**：
+>   - 逐元素算子：**`116 / 231 PASS`（`50.2%`）**、`115 / 231 FAIL`（`49.8%`）
+>   - 加上 3 个独立行归约 kernel（`rms_norm` / `layernorm` / `softmax`）：**共 119 个真实上游 FlagGems 算子在 `coral-rvv-sim` RTL 上跑通**（含 `silu`/`gelu_none`/`sigmoid`/`celu`/`glu`/`log_sigmoid`/`rrelu`/`expm1`/`log1p`/`log10`/`cosh`/`asinh`/`special_ndtr`/`special_modified_bessel_k0`/`special_spherical_bessel_j0`/`special_xlogy` 等）。
+> - **115 个 `FAIL` 精确归类**：
+>   - `47` 个：脚本隔离抽取时缺少上游模块级 import / 签名参数
+>   - `20` 个：复数 math（`c_*` tuple）
+>   - `20` 个：缺少冷门 `libdevice` / math 函数（`acos`/`atan`/`tan`/`sinh`/`pow`/`hypot` 等）
+>   - `8` 个：`FP64`（CoralNPU `Zve32f` 无 FP64 ALU）
+>   - `7` 个：`special_*` 依赖缺失的内部 helper
+>   - `4` 个：缺少模块常量/helper（`copysign`/`nextafter`/`signbit`）
+>   - `3` 个：**`ITCM_OVERFLOW`**（超出 `8 KiB ITCM`：`special_airy_ai`/`legendre_p`/`modified_bessel_k1`）
+>   - `2` 个：`isneginf`/`neg` 模块导入或签名问题
+>   - `2` 个：`mish`/`tanh` 缺 `tanh` helper/常量
+>   - `2` 个：缺 soft-fp 运行时符号（`__fixunssfdi`、`__floatundisf`）
+>
 > **当前仍未覆盖的上游 `FlagGems` 类别**：9+ 指针反向算子（待接 ABI v4）、`fp16`/`bf16`/`fp8`/`fp64` 算术、2D `reduce(axis=0/1)`/`trans`/`reshape`、`gather`/`scatter`/原子操作、以及其余冷门 `libdevice` 函数。
 
 ### C. 8 KiB ITCM 实测 `.text` 体积预算表（锁定 LLVM 24 RV32IMF）

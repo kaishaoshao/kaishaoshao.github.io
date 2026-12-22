@@ -65,7 +65,7 @@ def main() -> None:
     clang = str(Path(args.sdk).resolve() / "bin/clang")
 
     res = subprocess.run(
-        [clang, "--target=riscv32-unknown-elf", "-march=rv32imf_zve32x_zvl128b",
+        [clang, "--target=riscv32-unknown-elf", "-march=rv32imf_zve32f_zvl128b",
          "-mabi=ilp32", "-O2", "-ffreestanding", "-S",
          str(HERE / "rvv_vec_acc_bench.c"), "-o", "-"],
         capture_output=True, text=True, check=True,

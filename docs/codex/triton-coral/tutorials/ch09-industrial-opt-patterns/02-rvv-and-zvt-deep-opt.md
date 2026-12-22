@@ -50,7 +50,7 @@ CoralNPU 的 RVV 配置为 `rv32imf_zve32f`（VLEN=128 bit，共 32 个 128-bit 
 源文件位于 [examples/ch09/rvv_vec_acc_bench.c](../../examples/ch09/rvv_vec_acc_bench.c)，使用标准 RVV 1.0 C Intrinsics（`<riscv_vector.h>`），零外部依赖（freestanding），可在锁定 LLVM 24 `clang --target=riscv32-unknown-elf -march=rv32imf_zve32f` 下直接编译：
 
 ```c
-/* Freestanding RV32V (rv32imf_zve32x_zvl128b) 归约代码生成对比基准。
+/* Freestanding RV32V (rv32imf_zve32f_zvl128b) 归约代码生成对比基准。
  *
  * 对比三种写法在锁定 LLVM 24 下的真实 RV32V 汇编与动态指令数：
  * 1) sum_naive_m1   : LMUL=1，每轮循环都执行横向归约 vredsum.vs + vmv.s.x/vmv.x.s；
@@ -190,7 +190,7 @@ def main() -> None:
     clang = str(Path(args.sdk).resolve() / "bin/clang")
 
     res = subprocess.run(
-        [clang, "--target=riscv32-unknown-elf", "-march=rv32imf_zve32x_zvl128b",
+        [clang, "--target=riscv32-unknown-elf", "-march=rv32imf_zve32f_zvl128b",
          "-mabi=ilp32", "-O2", "-ffreestanding", "-S",
          str(HERE / "rvv_vec_acc_bench.c"), "-o", "-"],
         capture_output=True, text=True, check=True,

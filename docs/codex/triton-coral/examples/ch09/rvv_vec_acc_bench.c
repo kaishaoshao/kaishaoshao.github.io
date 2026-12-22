@@ -1,4 +1,4 @@
-/* Freestanding RV32V (rv32imf_zve32x_zvl128b) 归约代码生成对比基准。
+/* Freestanding RV32V (rv32imf_zve32f_zvl128b) 归约代码生成对比基准。
  *
  * 对比三种写法在锁定 LLVM 24 下的真实 RV32V 汇编与动态指令数：
  * 1) sum_naive_m1   : LMUL=1，每轮循环都执行横向归约 vredsum.vs + vmv.s.x/vmv.x.s；

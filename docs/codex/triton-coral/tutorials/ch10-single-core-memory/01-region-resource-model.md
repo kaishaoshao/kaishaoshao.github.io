@@ -201,7 +201,7 @@ python3 experiments/multicore/tools/ncoral.py storage --build --test \
 
 2026-11-20 使用匹配历史 SHA256 的仿真器复跑 `smoke_storage_fabric`，25 项通过。2026-11-17 的整机报告还记录了 10 项 HBF/DRAM top 和 9 项旧 SRAM top 兼容用例通过。[版本化报告](https://github.com/Learn-Compiler/coralnpu/blob/f9ab975c/experiments/multicore/docs/hbf_3ddram_validation.json)
 
-## 3.5 在你的 `triton-coral` 仓库中注册 `CoralMem` 方言与区域模型
+## 5. 在你的 `triton-coral` 仓库中注册 `CoralMem` 方言与区域模型
 
 进入第二阶段（片外多级存储）时，`examples/ch10/`（如 [CoralMem.td](../../examples/ch10/CoralMem.td)） 已经给出了完整可编译的 `coral_mem` 方言源码，复制到 `triton-coral` 的映射路径如下：
 

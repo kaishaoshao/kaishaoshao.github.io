@@ -22,28 +22,7 @@
 
 ## 2. 从 Linalg tensor 跑到 MemRef
 
-本节只用锁定 SDK，就能观察 5.4 的输出怎样进入 5.5。先把下方完整输入保存为 `/tmp/coral-ch05/column-bias.mlir`。保存前执行 `mkdir -p /tmp/coral-ch05`。
-
-```mlir
-func.func @column_bias(%x: tensor<2x3xi32>, %bias: tensor<3xi32>,
-                       %out: tensor<2x3xi32>) -> tensor<2x3xi32> {
-  %result = linalg.generic {
-    indexing_maps = [
-      affine_map<(i, j) -> (i, j)>,
-      affine_map<(i, j) -> (j)>,  // 两行共享同一列的 bias。
-      affine_map<(i, j) -> (i, j)>
-    ],
-    iterator_types = ["parallel", "parallel"]
-  } ins(%x, %bias : tensor<2x3xi32>, tensor<3xi32>)
-    outs(%out : tensor<2x3xi32>) {
-  ^bb0(%value: i32, %offset: i32, %old: i32):
-    // 每个逻辑坐标重新计算。%old 不参与这一算子的结果。
-    %sum = arith.addi %value, %offset : i32
-    linalg.yield %sum : i32
-  } -> tensor<2x3xi32>
-  return %result : tensor<2x3xi32>
-}
-```
+本节只用锁定 SDK，就能观察 5.4 的输出怎样进入 5.5。直接复用 [5.4 节第 2 节的 `column-bias.mlir`](04-linalg-tensor.md#2-用索引映射表达列广播) 并保存到 `/tmp/coral-ch05/column-bias.mlir`（保存前执行 `mkdir -p /tmp/coral-ch05`，此处不再重复粘贴 IR）。
 
 从 `triton-coral` 根目录执行。一次只运行一组 pass，将中间结果各自保存。
 

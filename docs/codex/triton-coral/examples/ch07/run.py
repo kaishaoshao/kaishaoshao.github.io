@@ -68,14 +68,15 @@ def main():
         source = run("git", "-C", args.coralnpu, "show", f"{CHIP_COMMIT}:{DEVICE_SOURCE}/{file}",
                      capture_output=True).stdout
         (pinned / file).write_bytes(source)
-    flags = ("--target=riscv32-unknown-elf", "-march=rv32im_zicsr_zve32x_zvl128b",
+    flags = ("--target=riscv32-unknown-elf", "-march=rv32imf_zicsr_zve32f_zvl128b",
              "-mabi=ilp32", "-O2", "-mno-relax", "-ffreestanding", "-fno-stack-protector",
              "-fno-vectorize", "-fno-slp-vectorize", "-msmall-data-limit=0", "-fstack-usage")
     feature_flags = tuple(flag for feature in FEATURES for flag in
                           ("-Xclang", "-target-feature", "-Xclang", feature))
     run(tools / "clang", *flags, *feature_flags, "-Dkernel_entry=coral_zvt_tile_entry",
         "-c", pinned / "zvt.c", "-o", out / "zvt.o")
-    run(tools / "clang", *flags, "-I", DEVICE, "-c", HERE / "matmul.c", "-o", out / "matmul.o")
+    run(tools / "clang", *flags, "-DCORAL_STANDALONE_FIXTURE", "-I", DEVICE,
+        "-c", HERE / "matmul.c", "-o", out / "matmul.o")
     run(tools / "clang", *flags, "-c", DEVICE / "start.S", "-o", out / "start.o")
     elf = out / "matmul-zvt.elf"
     run(tools / "ld.lld", "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined",
@@ -99,7 +100,7 @@ def main():
     print("PASS RV32 index32 MemRef calls linked to INT8 Zvt and FP16 software leaves", flush=True)
 
     listing = run(tools / "llvm-objdump", "-d",
-                  "--mattr=" + ",".join(("+m", "+zve32x", "+zvl128b", *FEATURES)), elf,
+                  "--mattr=" + ",".join(("+m", "+f", "+zve32f", "+zvl128b", *FEATURES)), elf,
                   capture_output=True, text=True).stdout
     (out / "zvt.dis").write_text(listing)
     assert all(re.search(rf"\b{re.escape(op)}\b", listing) for op in

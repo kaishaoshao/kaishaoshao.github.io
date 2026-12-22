@@ -75,7 +75,7 @@ def lower_to_rv32_asm(sdk: Path, mlir_text: str) -> str:
         [
             str(sdk / "bin/llc"),
             "-mtriple=riscv32-unknown-elf",
-            "-mattr=+m,+f,+zve32x,+zvl128b",
+            "-mattr=+m,+f,+zve32f,+zvl128b",
             "-O2",
             "-o",
             "-",
@@ -459,6 +459,7 @@ def lower_to_rvv_o2_asm(sdk: Path, mlir_text: str) -> str:
         [
             str(sdk / "bin/opt"),
             "-mtriple=riscv32-unknown-elf",
+            # 刻意用 zve32x（不含 zve32f）阻止 O2 自动向量化 FP32 循环，以便单独验证标量软件流水 flw/fmul.s。
             "-mattr=+m,+f,+zve32x,+zvl128b",
             "-passes=default<O2>",
             "-S",

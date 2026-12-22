@@ -97,6 +97,10 @@ void _mlir_ciface_coral_zvt_accumulate_i8(const MatrixDescriptor *a_desc,
   }
 }
 
+#ifdef CORAL_STANDALONE_FIXTURE
+/* 仅在独立测试夹具（examples/ch07/run.py）下定义 kernel_entry；
+ * 放进 triton-coral 的 _RUNTIME_EXTRA_SRCS 时不要定义该宏，
+ * 以免与 entry.c 冲突（_mlir_ciface_coral_zvt_accumulate_i8 始终导出）。 */
 void kernel_entry(const void *frame) {
   const NcKernelArgsV3 *args = frame;
   if (args->abi != 3 || args->size != sizeof(*args) ||
@@ -112,4 +116,5 @@ void kernel_entry(const void *frame) {
   __asm__ volatile("fence rw,rw" ::: "memory");
   *(volatile uint32_t *)(uintptr_t)args->done = 1;
 }
+#endif
 #endif

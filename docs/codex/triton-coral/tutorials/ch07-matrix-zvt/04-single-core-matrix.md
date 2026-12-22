@@ -14,7 +14,7 @@
 
 ```bash
 "$(dirname "$CORAL_FILECHECK")/llvm-objdump" -d \
-  --mattr=+m,+zve32x,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm "$elf"
+  --mattr=+m,+f,+zve32f,+zvl128b,+zvtbase,+zvt8e,+zvti8i32mm "$elf"
 ```
 
 每个矩阵 program 的轨迹需要出现 `vtmms.tvv`。校验器把相应 PC 与该次 ELF 的实际指令字和执行区间对应。RVV/Zvt 切换用例按步骤单独检查 opcode。

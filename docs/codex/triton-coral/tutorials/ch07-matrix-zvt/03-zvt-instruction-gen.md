@@ -52,7 +52,7 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
    ```
 2. **`third_party/coral/backend/compiler.py`**：
    - 将 [examples/ch07/matmul.c](../../examples/ch07/matmul.c)、[MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h) 与芯片仓库固定版本的 `zvt.c` 放入 `backend/runtime/`；
-   - 将 `matmul.c` 登记到 `_RUNTIME_EXTRA_SRCS`，将 `MatrixDescriptor.h` 登记到 `_RUNTIME_EXTRA_HEADERS`。按 7.4 的固定 SDK 构建方式生成 `zvt.o`，以 `coral_zvt_tile_entry` 为微内核入口，并将对象登记到 `_RUNTIME_EXTRA_OBJECTS`。这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
+   - 将 `matmul.c`（**默认不定义 `kernel_entry()`**，避免与 `entry.c` 冲突；仅 `examples/ch07/run.py` 独立测试夹具传入 `-DCORAL_STANDALONE_FIXTURE`）登记到 `_RUNTIME_EXTRA_SRCS`，将 `MatrixDescriptor.h` 登记到 `_RUNTIME_EXTRA_HEADERS`。按 7.4 的固定 SDK 构建方式生成 `zvt.o`，以 `coral_zvt_tile_entry` 为微内核入口，并将对象登记到 `_RUNTIME_EXTRA_OBJECTS`。这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
 
 ## 4. 测试与验证代码
 
@@ -78,25 +78,7 @@ python3 experiments/multicore/tools/ncoral.py pipeline --zvt --test --jobs 2
 
 ### `MatrixDescriptor.h`
 
-```cpp
-#ifndef CORAL_TUTORIAL_MATRIX_DESCRIPTOR_H
-#define CORAL_TUTORIAL_MATRIX_DESCRIPTOR_H
-#include <stdint.h>
-
-// Unpacked rank-2 descriptor for the standard index32 Func-to-LLVM C wrapper.
-typedef struct {
-  void *allocated;
-  void *aligned;
-  int32_t offset;
-  int32_t sizes[2];
-  int32_t strides[2];
-} MatrixDescriptor;
-
-#if defined(__riscv) && __riscv_xlen == 32
-_Static_assert(sizeof(MatrixDescriptor) == 28, "RV32 ranked memref ABI");
-#endif
-#endif
-```
+完整头文件内容已在 [7.2 节 `MatrixDescriptor.h`](02-tile-representation.md#matrixdescriptorh) 给出，对应源文件 [examples/ch07/MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h)（此处不再重复粘贴）。
 
 ### `matmul.c`
 
@@ -200,6 +182,10 @@ void _mlir_ciface_coral_zvt_accumulate_i8(const MatrixDescriptor *a_desc,
   }
 }
 
+#ifdef CORAL_STANDALONE_FIXTURE
+/* 仅在独立测试夹具（examples/ch07/run.py）下定义 kernel_entry；
+ * 放进 triton-coral 的 _RUNTIME_EXTRA_SRCS 时不要定义该宏，
+ * 以免与 entry.c 冲突（_mlir_ciface_coral_zvt_accumulate_i8 始终导出）。 */
 void kernel_entry(const void *frame) {
   const NcKernelArgsV3 *args = frame;
   if (args->abi != 3 || args->size != sizeof(*args) ||
@@ -215,6 +201,7 @@ void kernel_entry(const void *frame) {
   __asm__ volatile("fence rw,rw" ::: "memory");
   *(volatile uint32_t *)(uintptr_t)args->done = 1;
 }
+#endif
 #endif
 ```
 

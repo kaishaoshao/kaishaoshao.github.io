@@ -1020,7 +1020,7 @@ std::unique_ptr<Pass> createCoralSoftwarePipeliningPass() {
 
 [CoralLoopInterchangePass.cpp](../../examples/ch08/passes/CoralLoopInterchangePass.cpp) 给每个并行循环维度按“命中输出/输入最内维（stride=1）”打分（输出权重 +2、输入权重 +1），再调用 `linalg::interchangeGenericOp(rewriter, generic, perm)` 把最高分连续维度换到最内层。
 
-### 优化前 / 后 RV32V 实测对照（`32×32×i32` 列主序加法，`-mattr=+m,+f,+zve32x,+zvl128b`）
+### 优化前 / 后 RV32V 实测对照（`32×32×i32` 列主序加法，`-mattr=+m,+f,+zve32f,+zvl128b`）
 
 | 指标 | 优化前（列主序跨步遍历） | 优化后（`interchange [1, 0]` 单位步长） | 实测收益 |
 | --- | :---: | :---: | :---: |

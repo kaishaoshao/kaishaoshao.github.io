@@ -43,7 +43,7 @@ def main():
         triton_build = args.triton_build or args.triton / "build/coral-llvm24"
         run(tools / "clang++", "-std=c++20", "-fsyntax-only", "-I", args.sdk / "include",
             "-I", args.triton / "include", "-I", triton_build / "include",
-            HERE / "DotToLinalg.cpp", HERE / "SelectDeviceMatmul.cpp",
+            HERE / "DotToLinalg.cpp", EXAMPLES / "_legacy/SelectDeviceMatmul.cpp",
             EXAMPLES / "ch08/PortableWorkloadCalls.cpp")
         print("PASS native Coral patterns and workload call builder (C++ syntax)", flush=True)
     ttir = out / "ttir"

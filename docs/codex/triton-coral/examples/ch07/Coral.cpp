@@ -7,6 +7,25 @@
 using namespace mlir;
 using namespace mlir::coral;
 
+namespace {
+
+// 校验二维静态形状 memref 在物理内存中是否为紧凑行主序布局：
+//   - identity layout 天然紧凑；
+//   - 若为 subview/reinterpret_cast 产生的 strided layout，要求 inner stride == 1 且 outer stride == cols。
+bool isContiguousRowMajorTile(MemRefType ty) {
+  if (!ty || ty.getRank() != 2 || !ty.hasStaticShape() || ty.getMemorySpace())
+    return false;
+  if (ty.getLayout().isIdentity())
+    return true;
+  int64_t offset = 0;
+  SmallVector<int64_t, 2> strides;
+  if (failed(ty.getStridesAndOffset(strides, offset)) || strides.size() != 2)
+    return false;
+  return strides[1] == 1 && strides[0] == ty.getDimSize(1);
+}
+
+} // namespace
+
 void CoralDialect::initialize() {
   // 向当前 MLIRContext 注册本方言下的全部 Op（目前为 coral.tile_mma）。
   addOperations<
@@ -20,13 +39,11 @@ LogicalResult TileMmaOp::verify() {
   auto b = dyn_cast<MemRefType>(getRhs().getType());
   auto c = dyn_cast<MemRefType>(getAcc().getType());
 
-  // 1. 三个操作数都必须是二维、静态形状、连续行主序布局的默认空间 memref。
-  auto isValidTile = [](MemRefType ty) {
-    return ty && ty.getRank() == 2 && ty.hasStaticShape() &&
-           ty.getLayout().isIdentity() && !ty.getMemorySpace();
-  };
-  if (!isValidTile(a) || !isValidTile(b) || !isValidTile(c))
-    return emitOpError("requires rank-2 contiguous static-shape memref tiles");
+  // 1. 三个操作数都必须是二维、静态形状、紧凑行主序的默认空间 memref
+  //    （支持 identity 或紧凑 strided 视图；非紧凑跨步视图须先 pack 成连续缓冲）。
+  if (!isContiguousRowMajorTile(a) || !isContiguousRowMajorTile(b) ||
+      !isContiguousRowMajorTile(c))
+    return emitOpError("requires rank-2 contiguous row-major static-shape memref tiles");
 
   // 2. 累加目标缓冲 C 不能与输入 A 或 B 指向同一个 SSA 缓冲，防止原地覆写破坏乘数。
   if (getAcc() == getLhs() || getAcc() == getRhs())

@@ -94,7 +94,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 | 02 Fused Softmax | 长度 1、非 2 的幂、带 padding 的行、多个逻辑 program 处理不同的行 | `expf` 已在 [8.1 节](01-type-op-extension.md) 收口到 `libcoral_math.a`，[8.3 节](03-softmax-dropout-layernorm.md) 提供行归约与验证闭环；宿主的 SM/warp/寄存器估算由本节 `flaggems_adapter.py` 替换为 Coral DTCM 配置。 |
 | 03 Matrix Multiplication | FP16 输入、FP32 累加、FP16 输出、融合激活及 M/N/K 尾块 | INT8 Zvt 不能替代 FP16 签核；[8.5 节](04-fp16-dot-and-attention.md) 已给出 `HalfMatmul.c` FP16 软件路径并接入 `coral.tile_mma`，待补设备端全量 RTL 回归与 FP8 契约登记。 |
 | 04 Low-memory Dropout | 显式 mask、Philox seeded dropout、不同 block 划分下同 seed 的一致性 | 需要 FP32 除法、比较/select、32 位乘积的高位和随机数转换；核对同一 seed/offset 的输出。 |
-| 05 Layer Norm | 前向 mean/rstd/输出、列尾部和常量输入；后向分段归约 | 9 指针超 v3 上限问题已在本节 [ABI v4 变长参数表](#6-对接-flagtree--flaggems-算子库) 解决（或拆分为两阶段无锁规约）；仍需补齐跨核原子 CAS/exchange 与两个反向 kernel 的真实设备回归。 |
+| 05 Layer Norm | 前向 mean/rstd/输出、列尾部和常量输入；后向分段归约 | 9 指针超 v3 上限问题已在本节 [ABI v4 变长参数表](02a-abi-v4-and-flaggems.md#完整的-abi-v4-设备头文件) 解决（或拆分为两阶段无锁规约）；仍需补齐跨核原子 CAS/exchange 与两个反向 kernel 的真实设备回归。 |
 | 06 Fused Attention | 先用 FP16、普通指针创建 descriptor、关闭 warp specialization、核对在线 softmax；可独立测反向预处理 | 扩展 FP16 dot、descriptor 的 stride/padding 和 DTCM 分块，分别测 causal、非 causal 与完整反向。FP8 输出及专用 warp 路径单独登记。 |
 | 07 Extern Functions | 用 Coral 数学库实现 `asin`，验证符号解析、定义域和误差 | 按 [8.1 节](01-type-op-extension.md) 接入 `libdevice.py`（`asin -> asinf`）+ `ExternElementwiseLowering` + `libcoral_math.a`（`--gc-sections`）。 |
 | 08 Grouped GEMM | 普通指针表分支，支持不同问题尺寸与 leading dimension | 把指针表内容转换成合法设备地址，验证端序、位宽与范围；FP16 dot 和 TMA 各自验证。 |
@@ -132,115 +132,15 @@ examples="$PWD/docs/codex/triton-coral/examples"
 
 这些报告用于构建后续正式验收用例。推进时按 `FP32 add → softmax/dropout → LayerNorm fwd → FP16 dot → attention/grouped/persistent` 的依赖顺序补实现，对同一源 kernel 保存真实设备的 LLVM IR、ELF、AOT/JIT 读回和地址范围。对 backward 原子和厂商专用分支单独添加诊断及设备检验。第 10 章还要验证同一已验收 kernel 在不同位置的搬运和回写。
 
-## 6. 对接 FlagTree / FlagGems 算子库
+## 6. ABI v4 变长参数表、FlagGems 适配与 ITCM 预算（已拆出）
 
-对接算子库时，先固定算子库版本与算子清单。按算子、dtype、形状布局和前向或反向登记，运行设备回归后再用实际通过数计算覆盖率。
-
-### A. 三项软件侧适配补齐（均已验证）
-
-1. **ABI v4 变长参数表（突破 v3 的 8 指针 / 12 标量上限）**：
-   - 完整头文件见 [examples/ch08/abi_v4_table.h](../../examples/ch08/abi_v4_table.h)（已通过 RV32 `clang -Wall -Wextra -Werror` 9 指针入口编译验证）。
-   - `NcKernelArgsV4`（56 字节定长头）保持 `program_id[0..2]`（字节偏移 8）、`grid[0..2]`（字节偏移 20）和 `done`（字节偏移 44）与 v2/v3 完全一致，使 Ch03 的 `ContextFieldLowering` **零修改直接复用**；同时以 `bindings_ptr` / `scalars_ptr` 指向连续参数表，彻底解除 9 指针 LayerNorm backward 等算子的形参个数限制。
-2. **DTCM 感知的调优配置与 ABI 自动选择（[examples/ch08/flaggems_adapter.py](../../examples/ch08/flaggems_adapter.py)）**：
-   - FlagGems 默认 autotune 表面向大显存 GPU（如 `BLOCK_SIZE=4096`、`num_warps=4/8`），直接跑在 32 KiB DTCM 上会溢出。
-   - `flaggems_adapter.py` 提供 `CoralTargetConfig`、`clamp_block_size()`（按 32 KiB DTCM 可用预算自动裁剪为最大合法 2 的幂并固定 `num_warps=1`）和 `select_abi_version()`（自动在 v2 → v3 → v4 间切换）。
-3. **PyTorch / FlagTree 后端分发层**：
-   - 复用 [4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 的 `CoralDriver` 与 `CoralBackend`，将 `get_active_torch_device()` 与设备张量封装接到 FlagTree 的插件注册规范，即可把上层 FlagGems Python 算子直接分发到 Coral 编译与执行链路。
-
-```bash
-# 运行 FlagGems 适配器自检（验证 ABI v2/v3/v4 自动选择与 32 KiB DTCM 块裁剪）
-python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
-```
-
-### B. 固定硬件边界下的纯软件应对策略汇总
-
-| 固定硬件边界 | 编译器与运行时侧纯软件应对方式 |
-| --- | --- |
-| **ITCM 8 KiB** | `make_elf()` 对 `libcoral_math.a` 开启 `-ffunction-sections` + `ld.lld --gc-sections`，仅链接本次 kernel 实际调用的函数，并控制循环展开；若仍吃紧，可按 [8.5 节](05-single-core-optimizations.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp) 启用 IR 级 `CoralKernelEntryPass`（或按 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 开启 ThinLTO）。 |
-| **DTCM 32 KiB** | 用 `clamp_block_size()` 缩小单块尺寸，大张量交由 [第 10 章 `coral_mem`](../ch10-single-core-memory/03-dma-ordering-visibility.md) 显式 DMA 切块进出 DTCM。 |
-| **无原生 FP16/超越指令** | 超越函数经 `ConvertMathToLibmPass` + `libdevice.py` 收口到 [8.1 节 `libcoral_math.a`](01-type-op-extension.md)；FP16 点积经 [7.2 节 `coral.tile_mma`](../ch07-matrix-zvt/02-tile-representation.md) 路由到 `HalfMatmul.c` 软件基线。 |
-| **9+ 指针形参算子** | `select_abi_version()` 自动切入 `NcKernelArgsV4` 变长参数表；锁式反向若目标不支持跨核原子则拆分为两阶段无锁规约。 |
-
-### C. 8 KiB ITCM 实测 `.text` 体积预算表（锁定 LLVM 24 RV32IMF）
-
-很多开发者担心 8 KiB ITCM 装不下数学库和融合算子。下面是用锁定 LLVM 24 工具链（`--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax`，含 `start.S`、`link.ld` 的 256B 对齐以及 [coral_libm.c](../../examples/ch08/coral_libm.c) + [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c)）实测 `llvm-size` 得到的 `.text` 字节数对照：
-
-| 代表算子 | `-O2` + `--gc-sections`（推荐） | `-O2` 不带 `--gc-sections` | `-Os` 不带 `--gc-sections` | 占 8 KiB ITCM 比例（推荐配置） |
-| --- | :---: | :---: | :---: | :---: |
-| `scalar_add` | **256 B** | 5120 B（62.5%） | 3584 B | **3.1%** |
-| `fp32_vector_add` | **256 B** | 5120 B（62.5%） | 3584 B | **3.1%** |
-| `layernorm`（2-pass + `sqrtf`） | **512 B** | 5376 B（65.6%） | 3840 B | **6.3%** |
-| `fused_softmax`（调 `expf`） | **768 B** | 5376 B（65.6%） | 3584 B | **9.4%** |
-| `gelu`（调 `erff`） | **768 B** | 5120 B（62.5%） | 3584 B | **9.4%** |
-| `fp16_matmul`（调 `coral_dot_f16_f32`） | **768 B** | 5120 B（62.5%） | 3584 B | **9.4%** |
-
-> **关键结论**：
-> 1. **必须开启 `-ffunction-sections` + 静态库归档 + `ld.lld --gc-sections`**：如果不裁剪，整包链接 `coral_libm.o` + `PortableWorkloadLeaves.o` 就会直接吃掉 **5.1–5.4 KiB（>65% ITCM）**，稍加循环展开就会报 `section '.text' will not fit in region 'ITCM'`。
-> 2. **开启裁剪后空间极其充裕**：单个融合算子（含 `expf`/`erff`/`sqrtf` 或 FP16 点积叶函数）仅占 **512–768 B（<10% ITCM）**；若超复杂算子仍逼近 8 KiB，可依次启用 `-Os`、`-fno-unroll-loops`，以及 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md#6-进阶优化入口层内联与-ir-级包装thinlto-与-coralkernelentrypass) 的 ThinLTO / `CoralKernelEntryPass`。
-
-下一节在 FP32 路线接入 Softmax、Dropout 与 LayerNorm：[8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md)。
-
-## 完整的 ABI v4 设备头文件
-
-在设备 runtime 中加入这份头文件。设备入口只在版本、大小和记录类型通过检查后读取变长参数表。第 4 章的 v2/v3 路径保留各自的入口与验证用例。
-
-```c
-#ifndef CORAL_ABI_V4_TABLE_H
-#define CORAL_ABI_V4_TABLE_H
-
-#include <stddef.h>
-#include <stdint.h>
-
-/* ABI v4（可扩展参数表协议）：
- * 解决 FlagGems / 官方教程中超过 v3 容量上限（8 指针 + 12 标量）的多参数算子
- * （例如 05-layer-norm.py 锁式反向需要 9 个指针形参）。
- *
- * 布局兼容约定：
- * - word 0..7 (byte 0..31)：与 ABI v2/v3 完全一致！
- *     abi (0), size (4), program_id[0..2] (8..16), grid[0..2] (20..28)
- *   因此 Ch03 的 ContextFieldLowering（offset word 2 / word 5）零修改直接复用！
- * - bindings_ptr / scalars_ptr 指向紧随其后（例如 DTCM 0x10040 起）或共享 SRAM 中的
- *   连续 uint32_t 数组，支持任意数量的指针与标量形参。
- */
-#define NC_KERNEL_ABI_V4 4u
-
-typedef struct {
-  uint32_t abi;           /* 固定为 NC_KERNEL_ABI_V4 (4) */
-  uint32_t size;          /* 固定为 sizeof(NcKernelArgsV4) == 56 */
-  uint32_t program_id[3]; /* byte 8..16（与 v2/v3 偏移完全一致） */
-  uint32_t grid[3];       /* byte 20..28（与 v2/v3 偏移完全一致） */
-  uint32_t core_id;       /* byte 32 */
-  uint32_t binding_count; /* byte 36：实际指针参数个数（无 8 上限） */
-  uint32_t scalar_count;  /* byte 40：实际 32 位标量参数个数（无 12 上限） */
-  uint32_t done;          /* byte 44：完成槽设备地址（与 v3 偏移一致） */
-  uint32_t bindings_ptr;  /* byte 48：uint32_t[binding_count] 设备地址 */
-  uint32_t scalars_ptr;   /* byte 52：uint32_t[scalar_count] 设备地址 */
-} NcKernelArgsV4;
-
-_Static_assert(sizeof(NcKernelArgsV4) == 56, "unexpected v4 header size");
-_Static_assert(offsetof(NcKernelArgsV4, program_id) == 8, "v4 program_id offset drift");
-_Static_assert(offsetof(NcKernelArgsV4, grid) == 20, "v4 grid offset drift");
-_Static_assert(offsetof(NcKernelArgsV4, done) == 44, "v4 done offset drift");
-
-/* 辅助读取函数：供 entry_codegen.py 在 ABI v4 下生成的 kernel_entry() 使用。 */
-static inline uint32_t coral_v4_binding(const NcKernelArgsV4 *args, uint32_t index) {
-  const uint32_t *table = (const uint32_t *)(uintptr_t)args->bindings_ptr;
-  return table[index];
-}
-
-static inline uint32_t coral_v4_scalar(const NcKernelArgsV4 *args, uint32_t index) {
-  const uint32_t *table = (const uint32_t *)(uintptr_t)args->scalars_ptr;
-  return table[index];
-}
-
-#endif /* CORAL_ABI_V4_TABLE_H */
-```
+为保持本节聚焦于 **G9 单核总验收、覆盖表与官方教程盘点**，原第 6 节（`ABI v4` 56 B 变长参数表头、FlagGems `flaggems_adapter.py`、8 KiB ITCM `.text` 实测预算表）已独立拆至 **[8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](02a-abi-v4-and-flaggems.md)**。
 
 ---
 
 ## 导航
 
 - 上一节：[8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](01-type-op-extension.md)
-- 下一节：[8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md)
+- 下一节：[8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](02a-abi-v4-and-flaggems.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

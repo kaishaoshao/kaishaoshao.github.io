@@ -263,7 +263,7 @@ run(clang, *target, "-O2", "-flto=thin", "-ffreestanding", "-fno-stack-protector
 
 ### 台阶 2：成熟编译器终极标准——IR 级 `CoralKernelEntryPass`（零 `entry.c`）
 
-> **完整可编译实现与实测数据已落地**：见 [examples/ch08/passes/CoralKernelEntryPass.cpp](../../examples/ch08/passes/CoralKernelEntryPass.cpp) 与 [8.5 节第 8 节](../ch08-single-core-coverage/05-single-core-optimizations.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp)（实测原始 `.text` 从 `144 B → 100 B`（−30.6%），指令数 `37 → 26`（−29.7%），0 次 `call`）。
+> **完整可编译实现与实测数据已落地**：见 [examples/ch08/passes/CoralKernelEntryPass.cpp](../../examples/ch08/passes/CoralKernelEntryPass.cpp) 与 [8.5 节第 8 节](../ch08-single-core-coverage/05c-opt-entry-and-qdq.md#8-优化七零-entryc-的-ir-级裸机入口包装与内联coralkernelentrypasscpp)（实测原始 `.text` 从 `144 B → 100 B`（−30.6%），指令数 `37 → 26`（−29.7%），0 次 `call`）。
 
 如果希望同时**彻底去掉临时 `entry.c` 和第二次 `clang` 进程调用**（降低 JIT 编译延迟），可在 `make_llir()` 末尾（LLVM Dialect / LLVM IR 层）新增一个 `CoralKernelEntryPass`：
 

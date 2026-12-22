@@ -13,10 +13,14 @@
 ## 本章小节目录
 
 - [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](01-type-op-extension.md) `[待工程落地]`：覆盖浮点特殊值、gather/scatter、sort、scan、histogram、descriptor 与原子操作。
-- [8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](02-single-core-acceptance.md) `[待工程落地]`：盘点固定 Triton 版本 API 与官方 `python/tutorials`，逐项核销 G9 覆盖表。
+- [8.2 节：单核累计验收与官方教程盘点](02-single-core-acceptance.md) `[待工程落地]`：盘点固定 Triton 版本 API 与官方 `python/tutorials`，逐项核销 G9 覆盖表。
+  - [8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](02a-abi-v4-and-flaggems.md) `[本地已验证]`：56 B 定长头变长参数表、`flaggems_adapter.py` 与 8 KiB ITCM 字节预算表。
 - [8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md) `[待工程落地]`：构建可移植 FP32 设备数学、Philox 随机数与归一化叶函数参考。
 - [8.4 节：补齐 FP16 点积与官方矩阵工作负载](04-fp16-dot-and-attention.md) `[待工程落地]`：扩展前端 FP16 dot 选项并建立 FP16 软件基线与矩阵/Attention 扩展路线。
-- [8.5 节：单核编译器进阶优化总览与 IR 级入口内联](05-single-core-optimizations.md) `[本地已验证]`：汇总拆分到 Ch05–07 的 6 个优化 Pass 并落地 IR 级 `CoralKernelEntryPass`（零 `entry.c`，`.text` −30.6%），在最后 3 章多核之前完成单核编译器全栈闭环。
+- [8.5 节：单核编译器进阶优化总览与实测门禁](05-single-core-optimizations.md) `[本地已验证]`：8 大单核 MLIR 优化 Pass 收益汇总与统一验证入口，已按主题拆分为：
+  - [8.5a 节：算子融合、DTCM 自动 Tiling 与静态内存复用（Pass 1–3）](05a-opt-fusion-tiling-memory.md)
+  - [8.5b 节：Layout/Packing 外提、软件流水与 RVV 循环交换（Pass 4–6）](05b-opt-layout-pipelining-interchange.md)
+  - [8.5c 节：零 `entry.c` IR 级入口包装与 INT8 QDQ 融合（Pass 7–8）](05c-opt-entry-and-qdq.md)
 
 ## 导航
 

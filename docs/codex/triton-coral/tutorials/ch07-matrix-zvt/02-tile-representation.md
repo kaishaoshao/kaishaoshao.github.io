@@ -19,7 +19,7 @@ TTIR: tt.dot %a, %b, %c
 - [examples/ch07/DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp)：前置 `tt.dot → linalg.matmul` 转换；
 - [examples/ch07/check_coral_dialect.py](../../examples/ch07/check_coral_dialect.py)：一键执行 TableGen 生成与 C++ 编译校验。
 
-> **单轨收口说明**：`LowerCoralTile.cpp` 已经同时覆盖本章 INT8 `coral_zvt_accumulate_i8` 与 [8.4 节](../ch08-single-core-coverage/04-fp16-dot-and-attention.md) FP16 `coral_accumulate_f16` 两条路径，正式后端统一走 `linalg.matmul -> coral.tile_mma -> func.call`；旧的跳过方言直降原型 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 仅作对照参考保留，不再混用双轨实现。
+> **单轨收口说明**：`LowerCoralTile.cpp` 已经同时覆盖本章 INT8 `coral_zvt_accumulate_i8` 与 [8.4 节](../ch08-single-core-coverage/04-fp16-dot-and-attention.md) FP16 `coral_accumulate_f16` 两条路径，正式后端统一走 `linalg.matmul -> coral.tile_mma -> func.call`；旧的跳过方言直降原型 已归档至 [`examples/_legacy/SelectDeviceMatmul.cpp`](../../examples/_legacy/SelectDeviceMatmul.cpp)，正式主线只保留 `LowerCoralTile.cpp`。
 
 ## 2. 从零定义 `coral` 方言（附逐行注释）
 
@@ -101,8 +101,27 @@ def Coral_TileMmaOp : Op<Coral_Dialect, "tile_mma"> {
 using namespace mlir;
 using namespace mlir::coral;
 
+namespace {
+
+// 校验二维静态形状 memref 在物理内存中是否为紧凑行主序布局：
+//   - identity layout 天然紧凑；
+//   - 若为 subview/reinterpret_cast 产生的 strided layout，要求 inner stride == 1 且 outer stride == cols。
+bool isContiguousRowMajorTile(MemRefType ty) {
+  if (!ty || ty.getRank() != 2 || !ty.hasStaticShape() || ty.getMemorySpace())
+    return false;
+  if (ty.getLayout().isIdentity())
+    return true;
+  int64_t offset = 0;
+  SmallVector<int64_t, 2> strides;
+  if (failed(ty.getStridesAndOffset(strides, offset)) || strides.size() != 2)
+    return false;
+  return strides[1] == 1 && strides[0] == ty.getDimSize(1);
+}
+
+} // namespace
+
 void CoralDialect::initialize() {
-  // 把 TableGen 生成的全部 Op（此处为 TileMmaOp）注册进当前 MLIRContext。
+  // 向当前 MLIRContext 注册本方言下的全部 Op（目前为 coral.tile_mma）。
   addOperations<
 #define GET_OP_LIST
 #include "CoralOps.cpp.inc"
@@ -114,26 +133,27 @@ LogicalResult TileMmaOp::verify() {
   auto b = dyn_cast<MemRefType>(getRhs().getType());
   auto c = dyn_cast<MemRefType>(getAcc().getType());
 
-  // 1. 三个操作数都必须是二维、静态形状、连续行主序布局的默认空间 memref。
-  auto isValidTile = [](MemRefType ty) {
-    return ty && ty.getRank() == 2 && ty.hasStaticShape() &&
-           ty.getLayout().isIdentity() && !ty.getMemorySpace();
-  };
-  if (!isValidTile(a) || !isValidTile(b) || !isValidTile(c))
-    return emitOpError("requires rank-2 contiguous static-shape memref tiles");
+  // 1. 三个操作数都必须是二维、静态形状、紧凑行主序的默认空间 memref
+  //    （支持 identity 或紧凑 strided 视图；非紧凑跨步视图须先 pack 成连续缓冲）。
+  if (!isContiguousRowMajorTile(a) || !isContiguousRowMajorTile(b) ||
+      !isContiguousRowMajorTile(c))
+    return emitOpError("requires rank-2 contiguous row-major static-shape memref tiles");
 
-  // 2. 禁止累加目标 C 与乘数 A/B 是同一个 SSA 值，避免写回覆盖尚未读完的输入；
-  //    subview/offset 部分重叠不在 verifier 的可见范围内。
+  // 2. 累加目标缓冲 C 不能与输入 A 或 B 指向同一个 SSA 缓冲，防止原地覆写破坏乘数。
   if (getAcc() == getLhs() || getAcc() == getRhs())
     return emitOpError("accumulator memref must not alias input operands");
 
-  // 3. 核对矩阵维度：A[M, K] * B[K, N] -> C[M, N]。
+  // 3. 核对矩阵维度契约：A[M, K] * B[K, N] -> C[M, N]。
   int64_t m = a.getDimSize(0), k = a.getDimSize(1), n = b.getDimSize(1);
   if (b.getDimSize(0) != k || c.getDimSize(0) != m || c.getDimSize(1) != n)
     return emitOpError("mismatched matrix tile dimensions");
 
-  // 4. 核对 Coral 合法 tile 组合：Zvt 有符号 INT8 (16x16x32) 与 FP16 基线 (16x16x16)。
-  Type lhsTy = a.getElementType(), rhsTy = b.getElementType(), accTy = c.getElementType();
+  // 4. 核对 Coral 支持的硬件/软件 tile 组合：
+  //    - Zvt 有符号 INT8：16x16x32，累加器 INT32；
+  //    - FP16 扩展基线：16x16x16，累加器 FP32。
+  Type lhsTy = a.getElementType();
+  Type rhsTy = b.getElementType();
+  Type accTy = c.getElementType();
   bool isZvtI8 = lhsTy.isSignlessInteger(8) && rhsTy.isSignlessInteger(8) &&
                  accTy.isSignlessInteger(32) && m == 16 && n == 16 && k == 32 &&
                  getLhsSigned() && getRhsSigned();
@@ -244,7 +264,7 @@ sdk="${CORAL_WORKSPACE:-$HOME/work/coral}/coralnpu-compiler/out/llvm-zvt/install
 python3 -B docs/codex/triton-coral/examples/ch07/check_coral_dialect.py   --sdk "$sdk" --out "$(mktemp -d /tmp/coral-tile-dialect-XXXXXX)"
 ```
 
-预期输出：`PASS coral compute dialect and tile_mma lowering (TableGen + C++ objects)`。
+预期输出：`PASS coral compute dialect and tile_mma lowering (TableGen + C++ -Werror + matmul leaf)`。
 
 同时继续用 [7.4 的脚本](04-single-core-matrix.md#3-运行参考代码与设备验收) 核对 `16×16×32`、`17×19×35` 打包与 Zvt 指令生成。下一节查看设备微内核如何封装 Zvt 汇编并避开 `vsetvli` 状态重置：[7.3 按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md)。
 
@@ -252,87 +272,9 @@ python3 -B docs/codex/triton-coral/examples/ch07/check_coral_dialect.py   --sdk 
 
 在转换目标中按下列文件名添加实现和头文件。选择 pass 先处理符合形状、元素类型及布局契约的 Linalg matmul，之后 Tile 降级 pass 生成有 MemRef 签名的内部设备调用。运行顺序和模块注册见上文。7.4 的 `--triton` 验证编译器组件及与 RV32 叶函数链接。
 
-### `SelectDeviceMatmul.cpp`
+### 历史原型说明
 
-```cpp
-// Apply after one-shot bufferization and before convert-linalg-to-loops.
-#include "mlir/Dialect/Func/IR/FuncOps.h"
-#include "mlir/Dialect/Linalg/IR/Linalg.h"
-#include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/PatternMatch.h"
-#include "llvm/ADT/ArrayRef.h"
-
-namespace {
-struct DeviceMatmul : mlir::OpRewritePattern<mlir::linalg::MatmulOp> {
-  using OpRewritePattern::OpRewritePattern;
-
-  mlir::LogicalResult matchAndRewrite(
-      mlir::linalg::MatmulOp op, mlir::PatternRewriter &rewriter) const override {
-    auto inputs = op.getInputs();
-    auto outputs = op.getOutputs();
-    if (!op.hasPureBufferSemantics() || inputs.size() != 2 || outputs.size() != 1 ||
-        !mlir::linalg::MatmulOp::isDefaultIndexingMaps(op.getIndexingMaps()) ||
-        op.getCast() != mlir::linalg::TypeFn::cast_signed)
-      return mlir::failure();
-
-    auto contiguous = [](mlir::Value value, llvm::ArrayRef<int64_t> shape,
-                         mlir::Type element) {
-      auto type = mlir::dyn_cast<mlir::MemRefType>(value.getType());
-      return type && type.getShape() == shape && type.getLayout().isIdentity() &&
-             !type.getMemorySpace() && type.getElementType() == element;
-    };
-    mlir::Value a = inputs[0], b = inputs[1], c = outputs[0];
-    auto i8 = rewriter.getIntegerType(8);
-    auto i32 = rewriter.getI32Type();
-    auto f16 = rewriter.getF16Type();
-    auto f32 = rewriter.getF32Type();
-    bool useZvt = contiguous(a, {16, 32}, i8) && contiguous(b, {32, 16}, i8) &&
-                  contiguous(c, {16, 16}, i32);
-    bool useHalfLeaf = contiguous(a, {16, 16}, f16) && contiguous(b, {16, 16}, f16) &&
-                       contiguous(c, {16, 16}, f32);
-    if (!useZvt && !useHalfLeaf)
-      return mlir::failure();
-
-    // Keep the regular lowering for subviews, arguments and unknown aliases.
-    // Three distinct direct allocations establish disjoint storage here.
-    auto allocated = [](mlir::Value value) {
-      return mlir::isa_and_nonnull<mlir::memref::AllocOp, mlir::memref::AllocaOp>(
-          value.getDefiningOp());
-    };
-    if (a == b || a == c || b == c || !allocated(a) || !allocated(b) || !allocated(c))
-      return rewriter.notifyMatchFailure(op, "device call requires disjoint explicit tiles");
-
-    llvm::StringRef name = useZvt ? "coral_zvt_accumulate_i8" : "coral_accumulate_f16";
-    auto module = op->getParentOfType<mlir::ModuleOp>();
-    auto loc = op.getLoc();
-    auto type = rewriter.getFunctionType({a.getType(), b.getType(), c.getType()}, {});
-    auto existing = module.lookupSymbol(name);
-    if (existing) {
-      auto declaration = mlir::dyn_cast<mlir::func::FuncOp>(existing);
-      if (!declaration || !declaration.isExternal() ||
-          declaration.getFunctionType() != type ||
-          !declaration->hasAttr("llvm.emit_c_interface"))
-        return rewriter.notifyMatchFailure(op, "device symbol conflicts with existing declaration");
-    } else {
-      mlir::OpBuilder::InsertionGuard guard(rewriter);
-      rewriter.setInsertionPointToStart(module.getBody());
-      auto declaration = mlir::func::FuncOp::create(rewriter, loc, name, type);
-      declaration.setPrivate();
-      declaration->setAttr("llvm.emit_c_interface", rewriter.getUnitAttr());
-    }
-    mlir::func::CallOp::create(rewriter, loc, name, mlir::TypeRange{},
-                               mlir::ValueRange{a, b, c});
-    rewriter.eraseOp(op);
-    return mlir::success();
-  }
-};
-} // namespace
-
-void addCoralDeviceMatmulPattern(mlir::RewritePatternSet &patterns) {
-  patterns.add<DeviceMatmul>(patterns.getContext());
-}
-```
+早期跳过方言直降的 `SelectDeviceMatmul.cpp` 已归档至 [`examples/_legacy/SelectDeviceMatmul.cpp`](../../examples/_legacy/SelectDeviceMatmul.cpp)，此处不再内嵌重复代码。
 
 ### `MatrixDescriptor.h`
 
@@ -393,13 +335,65 @@ using namespace mlir::coral;
 
 namespace {
 
-// 判断一个 memref 是否是独立的局部临时分配，确保三个 tile 缓冲互不相交。
-bool isDistinctAllocation(Value value) {
-  return isa_and_nonnull<memref::AllocOp, memref::AllocaOp>(value.getDefiningOp());
+// 穿透常见只读/视图包装（subview / cast / reinterpret_cast / shape reshape），
+// 还原出底层根缓冲（alloc / alloca 或函数 BlockArgument），用于安全的别名判定。
+Value unwrapMemRefOrigin(Value value) {
+  while (Operation *def = value.getDefiningOp()) {
+    if (auto op = dyn_cast<memref::SubViewOp>(def)) {
+      value = op.getSource();
+    } else if (auto op = dyn_cast<memref::CastOp>(def)) {
+      value = op.getSource();
+    } else if (auto op = dyn_cast<memref::ReinterpretCastOp>(def)) {
+      value = op.getSource();
+    } else if (auto op = dyn_cast<memref::ExpandShapeOp>(def)) {
+      value = op.getSrc();
+    } else if (auto op = dyn_cast<memref::CollapseShapeOp>(def)) {
+      value = op.getSrc();
+    } else {
+      break;
+    }
+  }
+  return value;
+}
+
+// 判定根缓冲是否属于可明确区分的独立来源（局部 alloc/alloca 或独立函数形参）。
+bool isKnownOrigin(Value root) {
+  if (isa<BlockArgument>(root))
+    return true;
+  return isa_and_nonnull<memref::AllocOp, memref::AllocaOp>(root.getDefiningOp());
+}
+
+// 确认输出累加缓冲 C 的根来源不与 A 或 B 别名（允许 A==B 做自乘 A*A，但禁止 C 覆写输入）。
+bool hasSafeNonAliasingAcc(Value a, Value b, Value c) {
+  Value rootA = unwrapMemRefOrigin(a);
+  Value rootB = unwrapMemRefOrigin(b);
+  Value rootC = unwrapMemRefOrigin(c);
+  if (!isKnownOrigin(rootA) || !isKnownOrigin(rootB) || !isKnownOrigin(rootC))
+    return false;
+  // 若任一输入与 C 共享底层缓冲（即便经过不同 subview/cast），一律拒绝进入 tile_mma。
+  if (rootC == rootA || rootC == rootB)
+    return false;
+  return true;
+}
+
+// 校验二维静态形状 memref 是否为紧凑行主序布局（identity 或紧凑 strided 视图）。
+bool matchesContiguousTile(Value v, ArrayRef<int64_t> shape, Type elem) {
+  auto ty = dyn_cast<MemRefType>(v.getType());
+  if (!ty || ty.getShape() != shape || ty.getMemorySpace() || ty.getElementType() != elem)
+    return false;
+  if (ty.getLayout().isIdentity())
+    return true;
+  int64_t offset = 0;
+  SmallVector<int64_t, 2> strides;
+  if (failed(ty.getStridesAndOffset(strides, offset)) || strides.size() != 2)
+    return false;
+  return strides[1] == 1 && strides[0] == shape[1];
 }
 
 // 阶段 1 Pattern：bufferized linalg.matmul -> coral.tile_mma。
-// 把硬件约束显式固化进 coral.tile_mma，便于在降级前统一做 Verifier 核对与指令调度分析。
+// 优化后支持：
+//   1) 独立 alloc/alloca、函数参数以及穿透 subview/cast/reshape 的紧凑行主序 tile；
+//   2) 允许 A * A 自乘，但通过根缓冲别名分析严格禁止 C 与 A/B 共享底层缓冲。
 struct LinalgMatmulToCoralTile : OpRewritePattern<linalg::MatmulOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -413,27 +407,22 @@ struct LinalgMatmulToCoralTile : OpRewritePattern<linalg::MatmulOp> {
       return failure();
 
     Value a = inputs[0], b = inputs[1], c = outputs[0];
-    auto matches = [](Value v, ArrayRef<int64_t> shape, Type elem) {
-      auto ty = dyn_cast<MemRefType>(v.getType());
-      return ty && ty.getShape() == shape && ty.getLayout().isIdentity() &&
-             !ty.getMemorySpace() && ty.getElementType() == elem;
-    };
-
     auto i8 = rewriter.getIntegerType(8);
     auto i32 = rewriter.getI32Type();
     auto f16 = rewriter.getF16Type();
     auto f32 = rewriter.getF32Type();
-    bool isZvtI8 = matches(a, {16, 32}, i8) && matches(b, {32, 16}, i8) &&
-                   matches(c, {16, 16}, i32);
-    bool isHalfF16 = matches(a, {16, 16}, f16) && matches(b, {16, 16}, f16) &&
-                     matches(c, {16, 16}, f32);
+    bool isZvtI8 = matchesContiguousTile(a, {16, 32}, i8) &&
+                   matchesContiguousTile(b, {32, 16}, i8) &&
+                   matchesContiguousTile(c, {16, 16}, i32);
+    bool isHalfF16 = matchesContiguousTile(a, {16, 16}, f16) &&
+                     matchesContiguousTile(b, {16, 16}, f16) &&
+                     matchesContiguousTile(c, {16, 16}, f32);
     if (!isZvtI8 && !isHalfF16)
       return failure();
 
-    // 只有确认三块缓冲来自不同的显式分配，才进入目标矩阵路径；其余保留通用循环降级。
-    if (a == b || a == c || b == c ||
-        !isDistinctAllocation(a) || !isDistinctAllocation(b) || !isDistinctAllocation(c))
-      return rewriter.notifyMatchFailure(op, "coral.tile_mma requires disjoint tile buffers");
+    if (!hasSafeNonAliasingAcc(a, b, c))
+      return rewriter.notifyMatchFailure(
+          op, "coral.tile_mma requires known non-aliasing accumulator origin");
 
     // 构造 coral.tile_mma，保留有符号乘法属性供下游校验与代码生成读取。
     rewriter.replaceOpWithNewOp<TileMmaOp>(
@@ -493,7 +482,7 @@ void mlir::coral::populateCoralTileToDeviceCallPatterns(RewritePatternSet &patte
 
 为了避免每次遍历 M-tile 都重复把权重 `B` 打包成 Zvt `16×16×4` K-major 布局，可在 Bufferization 前挂接 [CoralZvtPackingPass.cpp](../../examples/ch08/passes/CoralZvtPackingPass.cpp)（调用 `linalg::pack(matmul, {16, 16, 4})` + `LICM`）：
 - 实测 `64×64×64` INT8 Matmul 中不依赖 `%m` 的 `linalg.pack %B` 会被自动外提到 `scf.for` 之外，**权重打包次数从 `4 次 → 1 次`（−75.0%）**；
-- 配合 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp) 的 `tileConsumerAndFuseProducersUsingSCF`，还可把下游 `bias + relu` 直接融进 `16×16` 输出块内，详见 [8.5 节第 5 节](../ch08-single-core-coverage/05-single-core-optimizations.md#5-优化四layout-优化transpose-折叠与-zvt-linalgpack-外提coralzvtpackingpasscpp)。
+- 配合 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp) 的 `tileConsumerAndFuseProducersUsingSCF`，还可把下游 `bias + relu` 直接融进 `16×16` 输出块内，详见 [8.5 节第 5 节](../ch08-single-core-coverage/05b-opt-layout-pipelining-interchange.md#5-优化四layout-优化transpose-折叠与-zvt-linalgpack-外提coralzvtpackingpasscpp)。
 
 ---
 

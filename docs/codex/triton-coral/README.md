@@ -32,7 +32,7 @@
 
 | 你的目标 | 建议怎么做 | 第一步打开哪里 |
 | --- | --- | --- |
-| **只想先体验、5 分钟跑通宿主与参考验证**（零编译等待） | 直接运行下方 `verify_all_standalone.py --host-only`，验证全书 76 篇文档、44 项单测与 Roofline 剪枝 | 见下方 [一键全书参考实现验证](#全书目录导航) |
+| **只想先体验、5 分钟跑通宿主与参考验证**（零编译等待） | 直接运行下方 `verify_all_standalone.py --host-only`，验证全书 80 篇文档、44 项单测与 Roofline 剪枝 | 见下方 [一键全书参考实现验证](#全书目录导航) |
 | **面向官方单核 CoralNPU 从零动手写完整后端**（最推荐） | 先按环境清单切到干净基线 `4f045a9d77` 建练习分支，顺序完成 **第 0 章 → 第 1–9 章** 即可 100% 闭环 | [环境搭建与验收清单](setup.md) → [0.1 节](tutorials/ch00-triton-ir/01-triton-ir-basics.md) |
 | **顺便探索自定义魔改多核 / HBF 分层 DMA 实验** | 完成第 1–9 章官方单核后，再按需推进可选实验篇 **第 10–12 章** | [第 10 章导读](tutorials/ch10-single-core-memory/README.md) |
 
@@ -130,10 +130,12 @@
 
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/README.md)（阶段 S9）
 - [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待工程落地]`
-- [8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待工程落地]`
+- [8.2 节：单核累计验收与官方教程盘点](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待工程落地]`
+  - [8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](tutorials/ch08-single-core-coverage/02a-abi-v4-and-flaggems.md) `[本地已验证]`
 - [8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/03-softmax-dropout-layernorm.md) `[待工程落地]`
 - [8.4 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/04-fp16-dot-and-attention.md) `[待工程落地]`
-- [8.5 节：单核编译器进阶优化总览与 IR 级入口内联](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md) `[本地已验证]`
+- [8.5 节：单核编译器进阶优化总览与实测门禁](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md) `[本地已验证]`
+  - [8.5a 节：融合 / Tiling / 内存复用（Pass 1–3）](tutorials/ch08-single-core-coverage/05a-opt-fusion-tiling-memory.md) · [8.5b 节：Layout / 流水 / 循环交换（Pass 4–6）](tutorials/ch08-single-core-coverage/05b-opt-layout-pipelining-interchange.md) · [8.5c 节：IR 入口内联 / QDQ（Pass 7–8）](tutorials/ch08-single-core-coverage/05c-opt-entry-and-qdq.md)
 
 ### [第 9 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](tutorials/ch09-industrial-opt-patterns/README.md)（官方单核深度优化收官 · 对标 FlagTree & Triton-Ascend）
 - [9.1 节：生产级 Triton→Linalg 中端避坑与规整 Pass](tutorials/ch09-industrial-opt-patterns/01-production-pipeline-and-loop-opt.md) `[本地已验证]`

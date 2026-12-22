@@ -11,13 +11,65 @@ using namespace mlir::coral;
 
 namespace {
 
-// 判断一个 memref 是否是独立的局部临时分配，确保三个 tile 缓冲互不相交。
-bool isDistinctAllocation(Value value) {
-  return isa_and_nonnull<memref::AllocOp, memref::AllocaOp>(value.getDefiningOp());
+// 穿透常见只读/视图包装（subview / cast / reinterpret_cast / shape reshape），
+// 还原出底层根缓冲（alloc / alloca 或函数 BlockArgument），用于安全的别名判定。
+Value unwrapMemRefOrigin(Value value) {
+  while (Operation *def = value.getDefiningOp()) {
+    if (auto op = dyn_cast<memref::SubViewOp>(def)) {
+      value = op.getSource();
+    } else if (auto op = dyn_cast<memref::CastOp>(def)) {
+      value = op.getSource();
+    } else if (auto op = dyn_cast<memref::ReinterpretCastOp>(def)) {
+      value = op.getSource();
+    } else if (auto op = dyn_cast<memref::ExpandShapeOp>(def)) {
+      value = op.getSrc();
+    } else if (auto op = dyn_cast<memref::CollapseShapeOp>(def)) {
+      value = op.getSrc();
+    } else {
+      break;
+    }
+  }
+  return value;
+}
+
+// 判定根缓冲是否属于可明确区分的独立来源（局部 alloc/alloca 或独立函数形参）。
+bool isKnownOrigin(Value root) {
+  if (isa<BlockArgument>(root))
+    return true;
+  return isa_and_nonnull<memref::AllocOp, memref::AllocaOp>(root.getDefiningOp());
+}
+
+// 确认输出累加缓冲 C 的根来源不与 A 或 B 别名（允许 A==B 做自乘 A*A，但禁止 C 覆写输入）。
+bool hasSafeNonAliasingAcc(Value a, Value b, Value c) {
+  Value rootA = unwrapMemRefOrigin(a);
+  Value rootB = unwrapMemRefOrigin(b);
+  Value rootC = unwrapMemRefOrigin(c);
+  if (!isKnownOrigin(rootA) || !isKnownOrigin(rootB) || !isKnownOrigin(rootC))
+    return false;
+  // 若任一输入与 C 共享底层缓冲（即便经过不同 subview/cast），一律拒绝进入 tile_mma。
+  if (rootC == rootA || rootC == rootB)
+    return false;
+  return true;
+}
+
+// 校验二维静态形状 memref 是否为紧凑行主序布局（identity 或紧凑 strided 视图）。
+bool matchesContiguousTile(Value v, ArrayRef<int64_t> shape, Type elem) {
+  auto ty = dyn_cast<MemRefType>(v.getType());
+  if (!ty || ty.getShape() != shape || ty.getMemorySpace() || ty.getElementType() != elem)
+    return false;
+  if (ty.getLayout().isIdentity())
+    return true;
+  int64_t offset = 0;
+  SmallVector<int64_t, 2> strides;
+  if (failed(ty.getStridesAndOffset(strides, offset)) || strides.size() != 2)
+    return false;
+  return strides[1] == 1 && strides[0] == shape[1];
 }
 
 // 阶段 1 Pattern：bufferized linalg.matmul -> coral.tile_mma。
-// 把硬件约束显式固化进 coral.tile_mma，便于在降级前统一做 Verifier 核对与指令调度分析。
+// 优化后支持：
+//   1) 独立 alloc/alloca、函数参数以及穿透 subview/cast/reshape 的紧凑行主序 tile；
+//   2) 允许 A * A 自乘，但通过根缓冲别名分析严格禁止 C 与 A/B 共享底层缓冲。
 struct LinalgMatmulToCoralTile : OpRewritePattern<linalg::MatmulOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -31,27 +83,22 @@ struct LinalgMatmulToCoralTile : OpRewritePattern<linalg::MatmulOp> {
       return failure();
 
     Value a = inputs[0], b = inputs[1], c = outputs[0];
-    auto matches = [](Value v, ArrayRef<int64_t> shape, Type elem) {
-      auto ty = dyn_cast<MemRefType>(v.getType());
-      return ty && ty.getShape() == shape && ty.getLayout().isIdentity() &&
-             !ty.getMemorySpace() && ty.getElementType() == elem;
-    };
-
     auto i8 = rewriter.getIntegerType(8);
     auto i32 = rewriter.getI32Type();
     auto f16 = rewriter.getF16Type();
     auto f32 = rewriter.getF32Type();
-    bool isZvtI8 = matches(a, {16, 32}, i8) && matches(b, {32, 16}, i8) &&
-                   matches(c, {16, 16}, i32);
-    bool isHalfF16 = matches(a, {16, 16}, f16) && matches(b, {16, 16}, f16) &&
-                     matches(c, {16, 16}, f32);
+    bool isZvtI8 = matchesContiguousTile(a, {16, 32}, i8) &&
+                   matchesContiguousTile(b, {32, 16}, i8) &&
+                   matchesContiguousTile(c, {16, 16}, i32);
+    bool isHalfF16 = matchesContiguousTile(a, {16, 16}, f16) &&
+                     matchesContiguousTile(b, {16, 16}, f16) &&
+                     matchesContiguousTile(c, {16, 16}, f32);
     if (!isZvtI8 && !isHalfF16)
       return failure();
 
-    // 只有确认三块缓冲来自不同的显式分配，才进入目标矩阵路径；其余保留通用循环降级。
-    if (a == b || a == c || b == c ||
-        !isDistinctAllocation(a) || !isDistinctAllocation(b) || !isDistinctAllocation(c))
-      return rewriter.notifyMatchFailure(op, "coral.tile_mma requires disjoint tile buffers");
+    if (!hasSafeNonAliasingAcc(a, b, c))
+      return rewriter.notifyMatchFailure(
+          op, "coral.tile_mma requires known non-aliasing accumulator origin");
 
     // 构造 coral.tile_mma，保留有符号乘法属性供下游校验与代码生成读取。
     rewriter.replaceOpWithNewOp<TileMmaOp>(

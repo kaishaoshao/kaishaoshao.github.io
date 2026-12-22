@@ -63,7 +63,7 @@ docs="$(dirname "${CORAL_TUTORIAL:?set CORAL_TUTORIAL to docs/codex/triton-coral
   --out "$(mktemp -d /tmp/coral-core0-gallery-XXXXXX)/report"
 ```
 
-预期正例覆盖官方 FP32 向量加法（`--case vector.add.b64 --case vector.add.b128`，原 8.3 节合并至此）、显式 mask Dropout 和关闭 GDC 的 PDL，每个组合测试六种长度并保存 Coral ELF 与回读报告。 [完整测试](../../examples/ch08/core0_gallery.py)（早期隔离 FP32 原型 `examples/ch08/upstream_vector.py` 仅作历史对照保留，正式后端直接走主线即可。）
+预期正例覆盖官方 FP32 向量加法（`--case vector.add.b64 --case vector.add.b128`，原 8.3 节合并至此）、显式 mask Dropout 和关闭 GDC 的 PDL，每个组合测试六种长度并保存 Coral ELF 与回读报告。 [完整测试](../../examples/ch08/core0_gallery.py)（早期隔离 FP32 原型已归档至 [`examples/_legacy/upstream_vector.py`](../../examples/_legacy/upstream_vector.py)，正式后端直接走主线即可。）
 
 ## 2. 把叶函数接到转换组件
 

@@ -1,8 +1,8 @@
-# 8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm
+# 8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm
 
 ## 1. 这节课做什么
 
-在 [8.3](03-official-fp32-vector-add.md) 的浮点有掩码访存基础上，引入归约、数学函数和随机数。先用 RV32 设备叶函数核对语义，之后在 Linalg/Vector 保留归约结构，按目标能力做 fusion、分块和 RVV 降级。
+在 [6.4 节官方 Vector Add（标量/RVV）](../ch06-vector-rvv/04-official-vector-add-rvv.md) 的浮点有掩码访存基础上，引入归约、数学函数和随机数。先用 RV32 设备叶函数核对语义，之后在 Linalg/Vector 保留归约结构，按目标能力做 fusion、分块和 RVV 降级。
 
 | 官方源码 | 首版工作 |
 | --- | --- |
@@ -63,7 +63,7 @@ docs="$(dirname "${CORAL_TUTORIAL:?set CORAL_TUTORIAL to docs/codex/triton-coral
   --out "$(mktemp -d /tmp/coral-core0-gallery-XXXXXX)/report"
 ```
 
-预期正例覆盖官方 FP32 向量加法（BLOCK 64、128）、显式 mask Dropout 和关闭 GDC 的 PDL，每个组合测试六种长度并保存 Coral ELF 与回读报告。 [完整测试](../../examples/ch08/core0_gallery.py)
+预期正例覆盖官方 FP32 向量加法（`--case vector.add.b64 --case vector.add.b128`，原 8.3 节合并至此）、显式 mask Dropout 和关闭 GDC 的 PDL，每个组合测试六种长度并保存 Coral ELF 与回读报告。 [完整测试](../../examples/ch08/core0_gallery.py)（早期隔离 FP32 原型 `examples/ch08/upstream_vector.py` 仅作历史对照保留，正式后端直接走主线即可。）
 
 ## 2. 把叶函数接到转换组件
 
@@ -105,9 +105,9 @@ python3 -B docs/codex/triton-coral/examples/ch08/check_workload_leaves.py \
   --sdk "$sdk" --out /tmp/coral-workload-leaves
 ```
 
-预期 `PASS 26 portable leaf checks`。本节包含 6 个 Softmax、4 个 Philox/Dropout、4 个 LayerNorm 检查，其余检查由 8.5 使用。RV32 对象无未解析符号，反汇编包含 `mulhu`、`fdiv.s`、`fsqrt.s`。数值在宿主上用同一 C 源码与独立参考核对，真实源 kernel 另跑 [官方测试](02-single-core-acceptance.md#运行新增的官方源码测试)。正式 backend 还要把实际 TTIR 的调用、ELF 与设备读回对应起来。
+预期 `PASS 26 portable leaf checks`。本节包含 6 个 Softmax、4 个 Philox/Dropout、4 个 LayerNorm 检查，其余检查由 8.4 使用。RV32 对象无未解析符号，反汇编包含 `mulhu`、`fdiv.s`、`fsqrt.s`。数值在宿主上用同一 C 源码与独立参考核对，真实源 kernel 另跑 [官方测试](02-single-core-acceptance.md#运行新增的官方源码测试)。正式 backend 还要把实际 TTIR 的调用、ELF 与设备读回对应起来。
 
-下一节补齐 FP16 点积与官方矩阵工作负载：[8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md)。
+下一节补齐 FP16 点积与官方矩阵工作负载：[8.4 节：补齐 FP16 点积与官方矩阵工作负载](04-fp16-dot-and-attention.md)。
 
 ## 完整的设备叶函数与 LLVM 调用组件
 
@@ -334,7 +334,7 @@ void coral_dot_f16_f32(const uint16_t *a, const uint16_t *b, float *c,
 
 ## 导航
 
-- 上一节：[8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](03-official-fp32-vector-add.md)
-- 下一节：[8.5 节：补齐 FP16 点积与官方矩阵工作负载](05-fp16-dot-and-attention.md)
+- 上一节：[8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](02-single-core-acceptance.md)
+- 下一节：[8.4 节：补齐 FP16 点积与官方矩阵工作负载](04-fp16-dot-and-attention.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

@@ -156,9 +156,9 @@ def validate(tasks):
         produced[dst] = task.signal
 ```
 
-## 与上游编译器（Ch05.5 / 8.6）的衔接与尾块对齐清单
+## 与上游编译器（Ch05.5 / 8.5）的衔接与尾块对齐清单
 
-在 [5.5 节](../ch05-structured-tts/05-bufferization-llvm.md) / [8.6 节](../ch08-single-core-coverage/06-single-core-optimizations.md) 中，`CoralDTCMTilingPass` 已经按 32 KiB DTCM 预算求出了合法块尺寸 `BLOCK`。本节的 `plan.py` 承接该分块决策，将每个逻辑 `pid` 的有效范围转为物理 DMA 描述：
+在 [5.5 节](../ch05-structured-tts/05-bufferization-llvm.md) / [8.5 节](../ch08-single-core-coverage/05-single-core-optimizations.md) 中，`CoralDTCMTilingPass` 已经按 32 KiB DTCM 预算求出了合法块尺寸 `BLOCK`。本节的 `plan.py` 承接该分块决策，将每个逻辑 `pid` 的有效范围转为物理 DMA 描述：
 
 | 边界场景 | 合法/拒绝规则 | 典型样例 |
 | --- | --- | --- |

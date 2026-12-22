@@ -256,7 +256,7 @@ def lower_transpose(path, *, buffer_form=False):
 - **逐元素融合**：Softmax 核心链（`sub → exp → mul`，256×f32）`memref.alloc` 从 `3 → 1`（DTCM `3,072 B → 1,024 B`，**−66.7%**），RV32 指令 `87 → 66`（**−24.1%**）；
 - **零拷贝 Transpose 折叠**：`linalg.transpose + add`（`32×32×f32`）直接将 `(d0, d1) -> (d1, d0)` 吸收进下游 `indexing_maps`，消除转置中间缓冲（DTCM `8,192 B → 4,096 B`，RV32 指令 `103 → 80`）。
 
-完整前后 IR 对照与一键复现见 [8.6 节：单核编译器进阶优化总览](../ch08-single-core-coverage/06-single-core-optimizations.md)。
+完整前后 IR 对照与一键复现见 [8.5 节：单核编译器进阶优化总览](../ch08-single-core-coverage/05-single-core-optimizations.md)。
 
 ---
 

@@ -1,6 +1,6 @@
 """Coral 单核 RTL 统一传输层与 AOT/JIT 执行器（直接复用 2.5 裸机 ELF）。
 
-全书第 2.6、3.2、4.1–4.4、5.6、8.3 节共用这一份模块，零重复启动脚本：
+全书第 2.6、3.2、4.1–4.4、5.6、6.4 节共用这一份模块，零重复启动脚本：
 1. `run_abi_v2_elf(...)`：供第 2.6 / 3.2 节 AOT 回归直接调用（不依赖第 4 章的 `abi.py`）；
 2. `Core0RtlTransport`：供第 4 章起的 `CoralDriver` 标准 `kernel[grid](...)` JIT 复用，
    同时兼容 68B ABI v2 与 128B ABI v3，并通过 `last_cycles()` 返回真实 RTL `core_cycles`；

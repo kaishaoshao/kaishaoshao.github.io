@@ -1,4 +1,4 @@
-# 8.5 节：补齐 FP16 点积与官方矩阵工作负载
+# 8.4 节：补齐 FP16 点积与官方矩阵工作负载
 
 ## 1. 这节课做什么
 
@@ -63,7 +63,7 @@ c[row * sc + col] = acc;
 | FP16 Attention | 先关闭 warp specialization 与 FP8。普通指针构造 descriptor，保留 shape/stride/padding。测 causal、非 causal、多 head、K/V 尾部、在线归一化，再验收完整反向。 |
 | 厂商专用和低精度分支 | FP8、`dot_scaled`、Gluon layout、TMA、GDC 单独登记能力与诊断。 |
 
-复用 [8.4 构建脚本](04-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 10 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
+复用 [8.3 构建脚本](03-softmax-dropout-layernorm.md#3-编译与测试)。矩阵部分检查 10 种 binary16 位模式和 `16×16×32`、`17×19×35` 两组分段点积。继续跑 [官方 Gallery](02-single-core-acceptance.md#运行新增的官方源码测试) 的 TTIR 和 CPU 参考。正式 Coral 设备以对应的 AOT/JIT、ELF、读回和资源跟踪验收。第 10 章再验证这些已经通过的 kernel 经外存搬运后结果一致。
 
 ### 实战拼装：FP16 Dot + `libcoral_math.a` 在线 Softmax 与 8 KiB ITCM 实测
 
@@ -88,7 +88,7 @@ PASS ch08 libcoral_math.a + ABI v4: ITCM --gc-sections (softmax=512B, gelu=768B,
 
 ## 完整的 FP16 矩阵调用包装
 
-将文件加入第 7 章的设备 runtime，并和 [8.4](04-softmax-dropout-layernorm.md) 的叶函数一起链接。先验证定形 dot 在 core0 的累加和写回，再扩展 attention 的 mask、归一化和尾块。
+将文件加入第 7 章的设备 runtime，并和 [8.3](03-softmax-dropout-layernorm.md) 的叶函数一起链接。先验证定形 dot 在 core0 的累加和写回，再扩展 attention 的 mask、归一化和尾块。
 
 ### `HalfMatmul.c`
 
@@ -111,13 +111,13 @@ void _mlir_ciface_coral_accumulate_f16(const MatrixDescriptor *a_desc,
 }
 ```
 
-完成单核全部算子与官方工作负载后，进入单核编译器进阶优化总收口（8 大 MLIR 优化 Pass 与零 `entry.c` IR 级入口内联）：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)。
+完成单核全部算子与官方工作负载后，进入单核编译器进阶优化总收口（8 大 MLIR 优化 Pass 与零 `entry.c` IR 级入口内联）：[8.5 节：单核编译器进阶优化总览与 IR 级入口内联](05-single-core-optimizations.md)。
 
 ---
 
 ## 导航
 
-- 上一节：[8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](04-softmax-dropout-layernorm.md)
-- 下一节：[8.6 节：单核编译器进阶优化总览与 IR 级入口内联](06-single-core-optimizations.md)
+- 上一节：[8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md)
+- 下一节：[8.5 节：单核编译器进阶优化总览与 IR 级入口内联](05-single-core-optimizations.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

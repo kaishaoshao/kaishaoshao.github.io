@@ -346,7 +346,7 @@ rg 'llvm\.intr\.masked\.(load|store)' "$CORAL_TEST_OUT/masked-copy-llvm.mlir"
 
 ## 可选进阶优化：面向 RVV 单位步长的循环交换（Pass 6）
 
-在进入 `CoralLinalgVectorizePass` 之前，若 2D `linalg.generic` 沿列遍历行主序张量，RVV 后端只能发射低效跨步加载 `vlse32.v`。挂接 [CoralLoopInterchangePass.cpp](../../examples/ch08/passes/CoralLoopInterchangePass.cpp) 按 stride-1 打分并调用 `linalg::interchangeGenericOp()` 后，实测 `32×32×i32` 列主序加法 **`vlse32.v` 从 `2 → 0`（−100%）、转为连续 `vle32.v`（`0 → 2`）**，RV32V 指令数从 `70 → 60`（**−14.3%**），详见 [8.6 节第 7 节](../ch08-single-core-coverage/06-single-core-optimizations.md#7-优化六面向-rvv-单位步长的循环交换coralloopinterchangepasscpp)。
+在进入 `CoralLinalgVectorizePass` 之前，若 2D `linalg.generic` 沿列遍历行主序张量，RVV 后端只能发射低效跨步加载 `vlse32.v`。挂接 [CoralLoopInterchangePass.cpp](../../examples/ch08/passes/CoralLoopInterchangePass.cpp) 按 stride-1 打分并调用 `linalg::interchangeGenericOp()` 后，实测 `32×32×i32` 列主序加法 **`vlse32.v` 从 `2 → 0`（−100%）、转为连续 `vle32.v`（`0 → 2`）**，RV32V 指令数从 `70 → 60`（**−14.3%**），详见 [8.5 节第 7 节](../ch08-single-core-coverage/05-single-core-optimizations.md#7-优化六面向-rvv-单位步长的循环交换coralloopinterchangepasscpp)。
 
 ---
 

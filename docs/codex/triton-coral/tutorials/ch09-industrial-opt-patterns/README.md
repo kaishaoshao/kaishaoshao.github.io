@@ -5,7 +5,7 @@
 本章**独立成章**，深度剖析两大真实开源工业后端——**FlagTree（SpacemiT 进迭时空 RISC-V AI 后端 + TLE）**与 **Triton-Ascend（华为昇腾 NPU 后端）**——将它们在生产环境踩坑总结出的核心架构模式与底层优化，拆解为 4 节带有**完整无删减 C++/C/Python 源码**、**优化前后 MLIR IR / 真实 RV32V 汇编对照**与**锁定 LLVM 24 实测门禁**的深度工程指南。
 
 > **可运行性与阅读时机**：
-> - **官方单核主线收官**：本章紧接 [8.6 节](../ch08-single-core-coverage/06-single-core-optimizations.md)，把官方单核 CoralNPU 所需的生产管线避坑、RVV/Zvt 深度代码生成、DTCM 压峰与静态 Roofline 模型一次打透；如果你只面向官方单核 CoralNPU，完成第 1–9 章即已闭环，后续第 10–12 章（魔改片外分层存储与多核实验）可按需延后。
+> - **官方单核主线收官**：本章紧接 [8.5 节](../ch08-single-core-coverage/05-single-core-optimizations.md)，把官方单核 CoralNPU 所需的生产管线避坑、RVV/Zvt 深度代码生成、DTCM 压峰与静态 Roofline 模型一次打透；如果你只面向官方单核 CoralNPU，完成第 1–9 章即已闭环，后续第 10–12 章（魔改片外分层存储与多核实验）可按需延后。
 > - **全部代码可编译可验证**：本章展示的 4 个新增 MLIR C++ Pass（`CoralLoopPtrCarryPass`、`CoralSinkI1ProducersPass`、`CoralAutoBlockifyPass`、`CoralAllocMultiCachePass`）、RVV 归约代码生成基准（`rvv_vec_acc_bench.c` + `check_ch09_rvv.py`）以及静态 Roofline 代价模型（`coral_costmodel.py`）均已通过锁定 LLVM 24 `-std=c++20 -Wall -Wextra -Werror` 与自动化脚本实测。
 
 ## 三大 NPU / RISC-V 架构横向对标

@@ -300,7 +300,7 @@ class CoralDriver(DriverBase):
         return GPUTarget("coral", "coral-rv32", 1)
 
     def map_python_to_cpp_type(self, ty):
-        # 覆盖 2.4–8.5 全类型标量与指针，确保 FP32/FP16/BF16/I8 等内核无需再改 Driver。
+        # 覆盖 2.4–8.4 全类型标量与指针，确保 FP32/FP16/BF16/I8 等内核无需再改 Driver。
         base = {
             "i1": "uint8_t", "i8": "int8_t", "i16": "int16_t",
             "i32": "int32_t", "i64": "int64_t",

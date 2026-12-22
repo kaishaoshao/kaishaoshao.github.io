@@ -597,7 +597,7 @@ cmake --build build/coral-llvm24 --target triton --parallel 4
 
 ## 可选进阶优化：2 级循环软件流水（Pass 5）
 
-结构化主线经 `ConvertLinalgToLoopsPass` 生成最内层 `scf.for` 后，可在 `SCFToControlFlow` 之前挂接 [CoralSoftwarePipeliningPass.cpp](../../examples/ch08/passes/CoralSoftwarePipeliningPass.cpp)，利用 LLVM 24 `scf::pipelineForLoop()` 将串行 `load → compute → store` 自动拆成 **Prologue → Steady-State → Epilogue**，在稳态循环中提前发射下一拍预取、解开 Load-to-Use 停顿（完整汇编对照见 [8.6 节第 6 节](../ch08-single-core-coverage/06-single-core-optimizations.md#6-优化五2-级循环软件流水coralsoftwarepipeliningpasscpp)）。
+结构化主线经 `ConvertLinalgToLoopsPass` 生成最内层 `scf.for` 后，可在 `SCFToControlFlow` 之前挂接 [CoralSoftwarePipeliningPass.cpp](../../examples/ch08/passes/CoralSoftwarePipeliningPass.cpp)，利用 LLVM 24 `scf::pipelineForLoop()` 将串行 `load → compute → store` 自动拆成 **Prologue → Steady-State → Epilogue**，在稳态循环中提前发射下一拍预取、解开 Load-to-Use 停顿（完整汇编对照见 [8.5 节第 6 节](../ch08-single-core-coverage/05-single-core-optimizations.md#6-优化五2-级循环软件流水coralsoftwarepipeliningpasscpp)）。
 
 ---
 

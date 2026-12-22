@@ -43,7 +43,7 @@ Triton 后端生成的不是在 Linux 进程里跑的普通程序，而是直接
 _start:
   lui sp, 0x18        # 设置栈顶 sp = 0x00018000
   lui a0, 0x10        # 将 DTCM 固定 ABI 帧地址 0x00010000 放入第 1 参数寄存器 a0
-  # 若 kernel 使用 RV32F 浮点指令（如第 8.3 节），还需开启 mstatus.FS 并清空 fcsr：
+  # 若 kernel 使用 RV32F 浮点指令（如第 6.4 节），还需开启 mstatus.FS 并清空 fcsr：
   # li t0, 0x6000
   # csrs mstatus, t0
   # fscsr zero

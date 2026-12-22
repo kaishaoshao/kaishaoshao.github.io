@@ -6,7 +6,7 @@
 
 ## 2. 接入前端与后端 verifier
 
-先在 `third_party/coral/backend/compiler.py` 的 `CoralOptions`（保留第 2–5 章已有字段）中一次性补齐 Triton `tl.dot` 前端会读取的目标能力字段（[8.5 节](../ch08-single-core-coverage/05-fp16-dot-and-attention.md) 扩展 FP16 时直接沿用，无需再改 `CoralOptions`）：
+先在 `third_party/coral/backend/compiler.py` 的 `CoralOptions`（保留第 2–5 章已有字段）中一次性补齐 Triton `tl.dot` 前端会读取的目标能力字段（[8.4 节](../ch08-single-core-coverage/04-fp16-dot-and-attention.md) 扩展 FP16 时直接沿用，无需再改 `CoralOptions`）：
 
 ```python
   # [7.1 新增] Triton tl.dot 前端契约字段（锁定 IEEE 精度，禁用隐式低精度/FP8）
@@ -18,7 +18,7 @@
   deprecated_fp8_dot_operand_dtypes: tuple[str, ...] = ()
 ```
 
-再把下面与 [dot_contract.py](../../examples/ch07/dot_contract.py) 对应的回调放到 `backend/compiler.py` 的模块级作用域（统一命名为 `coral_min_dot_size`；8.5 节只需在此函数里追加 `tl.float16` 分支）：
+再把下面与 [dot_contract.py](../../examples/ch07/dot_contract.py) 对应的回调放到 `backend/compiler.py` 的模块级作用域（统一命名为 `coral_min_dot_size`；8.4 节只需在此函数里追加 `tl.float16` 分支）：
 
 ```python
 import triton.language as tl
@@ -61,7 +61,7 @@ target.addIllegalOp<mlir::triton::DotOp>();
 addCoralDotPatterns(converter, patterns);
 ```
 
-`DotToLinalg` 读取 `tt.dot` 的 A、B、C 三个 SSA operand。第一批接受 `16×16×32` 的有符号 INT8 累加到 I32。返回的 tensor 以输入的 C 为 destination，循环第二次执行时继续加到旧值。编译器只在明确匹配的输入类型和形状上启用这条路径。8.5 复用这里的转换接 FP16。
+`DotToLinalg` 读取 `tt.dot` 的 A、B、C 三个 SSA operand。第一批接受 `16×16×32` 的有符号 INT8 累加到 I32。返回的 tensor 以输入的 C 为 destination，循环第二次执行时继续加到旧值。编译器只在明确匹配的输入类型和形状上启用这条路径。8.4 复用这里的转换接 FP16。
 
 ## 3. 验证
 

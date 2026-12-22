@@ -23,7 +23,7 @@
 | **SCF** | Structured Control Flow 方言（`scf.for`、`scf.if`、`scf.while`），比底层跳转 `cf.br` 更利于循环分块、软件流水与向量化。 | [0.3 节](tutorials/ch00-triton-ir/03-structured-ir-linalg-bufferization.md)、[2.4 节](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md) |
 | **DPS** | Destination-Passing Style（目标传递风格）。`linalg.generic` / `linalg.matmul` 等操作把输出缓冲作为 `outs(...)` 显式传入，方便后续就地复用内存（零额外拷贝）。 | [5.4 节](tutorials/ch05-structured-tts/04-linalg-tensor.md)、[9.1 节](tutorials/ch09-industrial-opt-patterns/01-production-pipeline-and-loop-opt.md) |
 | **One-Shot Bufferization** | MLIR 标准缓冲化 Pass，把不可变的值语义 `tensor<...>` 一次性转换为可读写内存语义 `memref<...>`，同时最小化中间拷贝。 | [0.3 节](tutorials/ch00-triton-ir/03-structured-ir-linalg-bufferization.md)、[5.5 节](tutorials/ch05-structured-tts/05-bufferization-llvm.md) |
-| **LICM** | Loop-Invariant Code Motion（循环不变量外提），把循环中每轮值都不变的计算（如常量 `linalg.pack` 或固定 `vsetvli`）提到循环体外只执行 1 次。 | [8.6 节](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
+| **LICM** | Loop-Invariant Code Motion（循环不变量外提），把循环中每轮值都不变的计算（如常量 `linalg.pack` 或固定 `vsetvli`）提到循环体外只执行 1 次。 | [8.5 节](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
 | **AutoBlockify** | 借鉴 `triton-ascend` 的持久化核（Persistent Kernel）变换：用外层步进循环 `scf.for %pid = %core_id to %total step %num_cores` 包裹核体，大幅减少大 Grid 的任务启动次数。 | [9.3 节](tutorials/ch09-industrial-opt-patterns/03-npu-dtcm-blockify-multibuffer.md) |
 
 ## 三、RV32 裸机 ABI、链接与 ELF
@@ -44,7 +44,7 @@
 | **VLEN / SEW / LMUL / VLMAX** | RVV 四大核心参数：`VLEN` 单个向量寄存器位宽（128 bit）；`SEW` 单元素位宽（8/16/32 bit）；`LMUL` 寄存器分组倍数（1/2/4/8）；`VLMAX = (VLEN / SEW) × LMUL` 即每轮最多处理的并发元素数。 | [6.1 节](tutorials/ch06-vector-rvv/01-vlen-vectorization.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
 | **`ta` / `tu` / `ma`** | RVV 尾/掩码策略：`ta`（tail agnostic，允许硬件覆盖尾元素）、`tu`（tail undisturbed，严格保留尾元素旧值——向量累加器必开！）、`ma`（mask agnostic）。 | [9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
 | **Zvt / `coral.tile_mma`** | CoralNPU 专用矩阵乘扩展（INT8 `16×16×32`、FP16 `16×16×16`），在 MLIR 中以自定义 `coral.tile_mma` Op 表达，经锁定 LLVM 24 补丁降级到 `vtmms.tvv` 等机器码。 | [7.2 节](tutorials/ch07-matrix-zvt/02-tile-representation.md)、[7.3 节](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) |
-| **`linalg.mmt4d`** | 4 维预打包矩阵乘（外层 tile 索引 + 内层连续微块 `[M_tile, K_tile]`），可将权重重排移到离线完成，消除设备端在线重排开销。 | [8.6 节](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
+| **`linalg.mmt4d`** | 4 维预打包矩阵乘（外层 tile 索引 + 内层连续微块 `[M_tile, K_tile]`），可将权重重排移到离线完成，消除设备端在线重排开销。 | [8.5 节](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
 | **Roofline / 屋脊点** | 用算术强度（Ops/Byte）判断算子受限于内存带宽（`memory-bound`）还是算力（`compute-bound`）的性能模型；CoralNPU 4 核 INT8 屋脊点为 128 Ops/Byte。 | [9.4 节](tutorials/ch09-industrial-opt-patterns/04-roofline-costmodel-and-escape-hatch.md) |
 
 ## 五、实验篇：魔改分层存储与多核（第 10–12 章）

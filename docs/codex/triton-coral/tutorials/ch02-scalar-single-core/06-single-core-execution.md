@@ -59,12 +59,12 @@ bash ./build-sim.sh --target rtl
 
 ## 4. 编写统一 RTL 传输层：`third_party/coral/backend/rtl_transport.py`
 
-将下面完整代码保存为 `third_party/coral/backend/rtl_transport.py`（与教程参考版 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py) 完全一致）。全书第 2.6、3.2、4.1–4.4、5.6、8.3 节全部复用这一份文件，不需要再写任何重复的仿真或启动脚本。
+将下面完整代码保存为 `third_party/coral/backend/rtl_transport.py`（与教程参考版 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py) 完全一致）。全书第 2.6、3.2、4.1–4.4、5.6、6.4 节全部复用这一份文件，不需要再写任何重复的仿真或启动脚本。
 
 ```python
 """Coral 单核 RTL 统一传输层与 AOT/JIT 执行器（直接复用 2.5 裸机 ELF）。
 
-全书第 2.6、3.2、4.1–4.4、5.6、8.3 节共用这一份模块，零重复启动脚本：
+全书第 2.6、3.2、4.1–4.4、5.6、6.4 节共用这一份模块，零重复启动脚本：
 1. `run_abi_v2_elf(...)`：供第 2.6 / 3.2 节 AOT 回归直接调用（不依赖第 4 章的 `abi.py`）；
 2. `Core0RtlTransport`：供第 4 章起的 `CoralDriver` 标准 `kernel[grid](...)` JIT 复用，
    同时兼容 68B ABI v2 与 128B ABI v3，并通过 `last_cycles()` 返回真实 RTL `core_cycles`；

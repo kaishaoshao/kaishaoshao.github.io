@@ -19,7 +19,7 @@ TTIR: tt.dot %a, %b, %c
 - [examples/ch07/DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp)：前置 `tt.dot → linalg.matmul` 转换；
 - [examples/ch07/check_coral_dialect.py](../../examples/ch07/check_coral_dialect.py)：一键执行 TableGen 生成与 C++ 编译校验。
 
-> **单轨收口说明**：`LowerCoralTile.cpp` 已经同时覆盖本章 INT8 `coral_zvt_accumulate_i8` 与 [8.5 节](../ch08-single-core-coverage/05-fp16-dot-and-attention.md) FP16 `coral_accumulate_f16` 两条路径，正式后端统一走 `linalg.matmul -> coral.tile_mma -> func.call`；旧的跳过方言直降原型 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 仅作对照参考保留，不再混用双轨实现。
+> **单轨收口说明**：`LowerCoralTile.cpp` 已经同时覆盖本章 INT8 `coral_zvt_accumulate_i8` 与 [8.4 节](../ch08-single-core-coverage/04-fp16-dot-and-attention.md) FP16 `coral_accumulate_f16` 两条路径，正式后端统一走 `linalg.matmul -> coral.tile_mma -> func.call`；旧的跳过方言直降原型 [SelectDeviceMatmul.cpp](../../examples/ch07/SelectDeviceMatmul.cpp) 仅作对照参考保留，不再混用双轨实现。
 
 ## 2. 从零定义 `coral` 方言（附逐行注释）
 
@@ -191,7 +191,7 @@ def load_dialects(self, context):
 
 ## 3. 两阶段 Lowering、流水线挂接与硬件微内核打包
 
-[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 把矩阵降级清晰拆成两步（同时支持 INT8 `16×16×32`（按 `M×N×K` 记号，即操作数 `A[16×32] × B[32×16] → C[16×16]`）与 8.5 节 FP16 `16×16×16`）：
+[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 把矩阵降级清晰拆成两步（同时支持 INT8 `16×16×32`（按 `M×N×K` 记号，即操作数 `A[16×32] × B[32×16] → C[16×16]`）与 8.4 节 FP16 `16×16×16`）：
 
 用 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp) 将 5.6 的标准下降链接入 C++ 后，在 `addCoralStandardLLVM()` 的最开头（**位于 `OneShotBufferize` 之后、`createConvertLinalgToLoopsPass()` 之前**）插入两阶段改写 Pass，即可让匹配的 `linalg.matmul` 先收口为 `coral.tile_mma`（接受 `TileMmaOp::verify()` 核对）再降为 `func.call`，其余通用算子继续走原有循环/向量路径：
 
@@ -493,7 +493,7 @@ void mlir::coral::populateCoralTileToDeviceCallPatterns(RewritePatternSet &patte
 
 为了避免每次遍历 M-tile 都重复把权重 `B` 打包成 Zvt `16×16×4` K-major 布局，可在 Bufferization 前挂接 [CoralZvtPackingPass.cpp](../../examples/ch08/passes/CoralZvtPackingPass.cpp)（调用 `linalg::pack(matmul, {16, 16, 4})` + `LICM`）：
 - 实测 `64×64×64` INT8 Matmul 中不依赖 `%m` 的 `linalg.pack %B` 会被自动外提到 `scf.for` 之外，**权重打包次数从 `4 次 → 1 次`（−75.0%）**；
-- 配合 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp) 的 `tileConsumerAndFuseProducersUsingSCF`，还可把下游 `bias + relu` 直接融进 `16×16` 输出块内，详见 [8.6 节第 5 节](../ch08-single-core-coverage/06-single-core-optimizations.md#5-优化四layout-优化transpose-折叠与-zvt-linalgpack-外提coralzvtpackingpasscpp)。
+- 配合 [CoralElementwiseFusion.cpp](../../examples/ch08/passes/CoralElementwiseFusion.cpp) 的 `tileConsumerAndFuseProducersUsingSCF`，还可把下游 `bias + relu` 直接融进 `16×16` 输出块内，详见 [8.5 节第 5 节](../ch08-single-core-coverage/05-single-core-optimizations.md#5-优化四layout-优化transpose-折叠与-zvt-linalgpack-外提coralzvtpackingpasscpp)。
 
 ---
 

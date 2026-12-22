@@ -32,7 +32,7 @@ CoralNPU 的 RVV 配置为 `rv32imf_zve32f`（VLEN=128 bit，共 32 个 128-bit 
 
 ### 优化 4：量化算子善用 `vwmul` / `vwmacc` 扩位与 `vnclip` 窄化指令
 
-- 在 INT8 激活 / 量化反量化（QDQ，见 [8.6 节](../ch08-single-core-coverage/06-single-core-optimizations.md)）和 FP16→FP32 混合精度场景下，朴素 LLVM IR 会先 `sext i8 -> i32`（占 4 倍寄存器，LMUL 被迫缩小），再做 `mul i32`：
+- 在 INT8 激活 / 量化反量化（QDQ，见 [8.5 节](../ch08-single-core-coverage/05-single-core-optimizations.md)）和 FP16→FP32 混合精度场景下，朴素 LLVM IR 会先 `sext i8 -> i32`（占 4 倍寄存器，LMUL 被迫缩小），再做 `mul i32`：
   - **扩位指令**：用 `vwmul.vv` / `vwmacc.vv`（`e8, m1` 直接乘累加到 `e16, m2`，再 `vwadd.wv` 到 `e32, m4`），寄存器吞吐翻倍；
   - **饱和窄化**：量化回 INT8 时，把 `clamp(round(x * scale), -128, 127)` 模式匹配为 RVV 单指令 **`vnclip.wi`**（自带舍入模式 `vxrm` 与有符号饱和钳位），一条指令顶替 `vmax` + `vmin` + `vnsra` 三条。
 

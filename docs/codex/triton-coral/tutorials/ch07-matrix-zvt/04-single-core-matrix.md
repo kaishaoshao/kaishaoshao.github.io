@@ -67,7 +67,7 @@ third_party/coral/
 
 接入检查清单：
 1. **`triton_coral.cc` 注册方言与 Pass**：在 `coral.load_dialects(context)` 中加载 `mlir::coral::CoralDialect`（并在 `CoralBackend.load_dialects(context)` 中调用它），再暴露 `coral.passes.add_coral_tile_lowering(pm)`。
-2. **静态叶函数链接**：将 `examples/ch07/MatrixDescriptor.h`、`examples/ch07/matmul.c` 与 [8.5 节](../ch08-single-core-coverage/05-fp16-dot-and-attention.md) 的 `HalfMatmul.c` 放入 `backend/runtime/`，按目标精度链接 `_mlir_ciface_coral_accumulate_i8`（Zvt INT8 `16×16×32`）或 `_mlir_ciface_coral_accumulate_f16`（FP16 `16×16×16`）。
+2. **静态叶函数链接**：将 `examples/ch07/MatrixDescriptor.h`、`examples/ch07/matmul.c` 与 [8.4 节](../ch08-single-core-coverage/04-fp16-dot-and-attention.md) 的 `HalfMatmul.c` 放入 `backend/runtime/`，按目标精度链接 `_mlir_ciface_coral_accumulate_i8`（Zvt INT8 `16×16×32`）或 `_mlir_ciface_coral_accumulate_f16`（FP16 `16×16×16`）。
 3. **零依赖方言自检（不依赖 `triton-coral` 编译状态）**：直接运行 [examples/ch07/check_coral_dialect.py](../../examples/ch07/check_coral_dialect.py)，验证 `mlir-tblgen` 生成 `.inc` 与全部 C++ 文件零报错编译：
 
 ```bash

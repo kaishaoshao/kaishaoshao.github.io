@@ -1,18 +1,30 @@
 # 《Triton Coral 后端开发实战：从编译器骨架到硬件执行》全书目录
 
-更新日期：2026-12-19（Asia/Shanghai）。
+更新日期：2026-12-22（Asia/Shanghai）。
 
 这是一套面向边缘 NPU / AI 芯片编译器开发者的实战教程，系统记录并演示如何在 OpenAI Triton 编译器体系下，从零实现开源 RISC-V **Google Coral NPU（RV32IMF_Zve32x + Zvt 矩阵加速扩展）** 的专用计算后端与执行运行时。
 
 全书采用**“大课（章节）包含小课（小节）”**的书籍化结构，包含 **第 0 章前置知识（8 节）** 与 **12 章、50 节实施课**。每节聚焦一个可验证的增量目标，包含目标与约束、核心代码实现、原理说明及验证步骤。
 
-> **完成度快照（2026-12-19）**：50 节实施课中，18 节已有非待定状态（1.1、1.2、2.1–2.6、3.0–3.2 为 `[已验证]`，其中 2.6 与 3.0–3.2 已在真实 `coral-rvv-sim` RTL 跑通；1.3、8.6 与 9.1–9.4 为 `[本地已验证]`；4.1 为 `[当前实施]`），其余 **32 节**标 `[待工程落地]`。
+## 教程目的与核心定位
+
+- **为什么要写这套教程**：开源 AI 编译器资料多停留在 GPU 或高层 IR 演示，很少有人把 **“Triton Python `@triton.jit` → MLIR 方言/优化 Pass → 静态 RV32 ELF → 真实芯片 RTL 仿真执行与硬件周期读回”** 这条全链路从零打通。本教程旨在帮助编译器工程师与 NPU 开发者，在**不魔改硬件**的前提下，亲手在官方开源单核 **Google CoralNPU**（`RV32IMF_Zve32f + Zvt`，8 KiB ITCM / 32 KiB DTCM）上完整实现一个可编译、可验证、可扩展的 Triton 后端。
+- **三个仓库各司其职（初学者务必分清）**：
+  1. **本教程文档（`docs/codex/triton-coral/tutorials/`）**：设计原理、逐节改动说明与可复制代码；
+  2. **你的动手实践仓（`triton-coral`）**：你真正敲代码、改 C++ Pass、跑 `coral-rvv-sim` RTL 的工作区；
+  3. **独立参考与校验套件（`examples/`）**：零修改即可自检的宿主/LLVM 24/RVV/Zvt/RTL 参考实现，用来对账而非直接照搬成唯一主线。
+- **两条清晰的学习路径**：
+  - **主线（第 1–9 章 · 官方单核）**：从后端骨架、标量、Block/Mask、JIT、结构化 `tts`/`linalg`、RVV 向量（以官方 `01-vector-add.py` 收官）、Zvt 矩阵到单核算子覆盖与工业级优化（第 9 章），学完即可完整收口官方单核 CoralNPU；
+  - **可选实验篇（第 10–12 章 · 魔改多核与片外分层存储）**：仅在你想探索 HBF/3D DRAM 显式 DMA（`coral_mem`）和 4 核物理集群调度（`coral_rt`）时按需推进。
+
+
+> **完成度快照（2026-12-22）**：50 节实施课中，18 节已有非待定状态（1.1、1.2、2.1–2.6、3.0–3.2 为 `[已验证]`，其中 2.6 与 3.0–3.2 已在真实 `coral-rvv-sim` RTL 跑通；1.3、8.5 与 9.1–9.4 为 `[本地已验证]`；4.1 为 `[当前实施]`），其余 **32 节**标 `[待工程落地]`。
 >
 > `examples/` 的主机自检与 ch04–ch10 参考套件现在就能跑，不依赖 Coral 硬件（实测 44 个 unittest、ch04 11 项、ch05 7 项、ch06 22 项、ch07 方言编译、ch08 19 项、ch09 RVV/Roofline 与 12 Pass、ch10 68 项全部通过）。第 3 章起的阶段门禁（G2–G10）需要真实执行适配器与 Coral 设备/RTL；教程提供 [adapter_stub.py](examples/adapter_stub.py) 验证调用链，但它不会让门禁通过。环境从零搭建见 [环境搭建与验收清单](setup.md)。
 >
 > **关于阶段代号与实现形态**：
 > - **阶段号对照**：为优先在单核上收口全部 Triton 可移植语义，第 7–11 章调整了学习与实施顺序，但沿用 `run_stage.py --stage` 中已固定的阶段编号：`第 7 章 = S8`、`第 8 章 = S9`、`第 9 章 = 官方单核工业优化收官`、`第 10 章 = S7（实验）`、`第 11 章 = S6（实验）`、`第 12 章 = S10（实验）`。
-> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（8.3 直接复用 2.4–3.1 主线验证官方 FP32 Vector Add）；第 2.6–5 章的正式后端裸机 ELF 统一运行在 Coral 单核 Verilator RTL（`coral-rvv-sim`），无需 Linux/QEMU 双套启动脚本（仅第 6 / 8 章独立 C 叶函数参考基准在宿主侧可选借用 `qemu-riscv32` 快速验数值）；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch10`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
+> - **主线实现与参考原型**：第 1–3 章直接给出可编译的 `triton-coral` 工程主线修改步骤（6.4 直接复用主线验证官方 FP32 `01-vector-add.py` 的标量基线与 RVV `vfadd.vv` 版本）；第 2.6–5 章的正式后端裸机 ELF 统一运行在 Coral 单核 Verilator RTL（`coral-rvv-sim`），无需 Linux/QEMU 双套启动脚本（仅第 6 / 8 章独立 C 叶函数参考基准在宿主侧可选借用 `qemu-riscv32` 快速验数值）；`examples/ch04`（Python 受限 TTIR→C 原型）与 `examples/ch06–ch10`（独立 C/RVV/Zvt 与 DMA 原型）用于提前校验 ABI、指令、数值与 DMA 计划，正式门禁仍以主线 MLIR 流水线与设备适配器为准。
 
 ---
 
@@ -107,7 +119,8 @@
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) `[待工程落地]`
 - [6.2 节：实现 sum/max、并列 argmax 与整数扫描](tutorials/ch06-vector-rvv/02-reduce-scan.md) `[待工程落地]`
-- [6.3 节：把设备指令证据纳入向量阶段的累计验收](tutorials/ch06-vector-rvv/03-rvv-instructions.md) `[待工程落地]`
+- [6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](tutorials/ch06-vector-rvv/03-rvv-instructions.md) `[待工程落地]`
+- [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](tutorials/ch06-vector-rvv/04-official-vector-add-rvv.md) `[待工程落地]`
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
 - [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[待工程落地]`
@@ -118,10 +131,9 @@
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/README.md)（阶段 S9）
 - [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待工程落地]`
 - [8.2 节：单核累计验收、ABI v4 变长参数与 FlagGems 算子适配](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待工程落地]`
-- [8.3 节：在 Coral 计算核运行官方 FP32 Vector Add](tutorials/ch08-single-core-coverage/03-official-fp32-vector-add.md) `[待工程落地]`
-- [8.4 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/04-softmax-dropout-layernorm.md) `[待工程落地]`
-- [8.5 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/05-fp16-dot-and-attention.md) `[待工程落地]`
-- [8.6 节：单核编译器进阶优化总览与 IR 级入口内联](tutorials/ch08-single-core-coverage/06-single-core-optimizations.md) `[本地已验证]`
+- [8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/03-softmax-dropout-layernorm.md) `[待工程落地]`
+- [8.4 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/04-fp16-dot-and-attention.md) `[待工程落地]`
+- [8.5 节：单核编译器进阶优化总览与 IR 级入口内联](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md) `[本地已验证]`
 
 ### [第 9 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](tutorials/ch09-industrial-opt-patterns/README.md)（官方单核深度优化收官 · 对标 FlagTree & Triton-Ascend）
 - [9.1 节：生产级 Triton→Linalg 中端避坑与规整 Pass](tutorials/ch09-industrial-opt-patterns/01-production-pipeline-and-loop-opt.md) `[本地已验证]`

@@ -1,8 +1,8 @@
-# 8.6 节：单核编译器进阶优化总览与 IR 级入口内联
+# 8.5 节：单核编译器进阶优化总览与 IR 级入口内联
 
 ## 1. 这节课做什么
 
-在第 1–8.5 节完整跑通单核 Triton 语法、RVV 向量、Zvt 矩阵与 ABI v2/v3/v4 之后、进入最后 3 章（第 10–12 章片外 DMA 与物理多核）之前，本节作为**单核编译器优化总收口**，把拆散挂接在第 5、6、7 章以及本节的 针对 CoralNPU 边缘硬件最痛的四道红线（**32 KiB DTCM 容量、8 KiB ITCM 体积、128-bit RVV 访存效率、Zvt `16×16×4` K-major 布局**），落地 **8 个完整可编译的 LLVM 24 MLIR C++ Pass**（含 INT8 QDQ 量化融合）（覆盖图融合、DTCM Tiling、静态内存复用、Zvt Layout Packing、循环软件流水、RVV 单位步长循环交换、IR 级入口内联，均位于 `examples/ch08/passes/`，全部通过锁定 LLVM 24 `clang++ -std=c++20 -Wall -Wextra -Werror` 编译校验），并给出 `mlir-opt` + `llc` 实测的优化前/后 IR、DTCM 字节数与 RV32 机器指令数对照。
+在第 1–8.4 节完整跑通单核 Triton 语法、RVV 向量、Zvt 矩阵与 ABI v2/v3/v4 之后、进入最后 3 章（第 10–12 章片外 DMA 与物理多核）之前，本节作为**单核编译器优化总收口**，把拆散挂接在第 5、6、7 章以及本节的 针对 CoralNPU 边缘硬件最痛的四道红线（**32 KiB DTCM 容量、8 KiB ITCM 体积、128-bit RVV 访存效率、Zvt `16×16×4` K-major 布局**），落地 **8 个完整可编译的 LLVM 24 MLIR C++ Pass**（含 INT8 QDQ 量化融合）（覆盖图融合、DTCM Tiling、静态内存复用、Zvt Layout Packing、循环软件流水、RVV 单位步长循环交换、IR 级入口内联，均位于 `examples/ch08/passes/`，全部通过锁定 LLVM 24 `clang++ -std=c++20 -Wall -Wextra -Werror` 编译校验），并给出 `mlir-opt` + `llc` 实测的优化前/后 IR、DTCM 字节数与 RV32 机器指令数对照。
 
 ```text
 第 5 章结构化 Linalg (Tensor 级)

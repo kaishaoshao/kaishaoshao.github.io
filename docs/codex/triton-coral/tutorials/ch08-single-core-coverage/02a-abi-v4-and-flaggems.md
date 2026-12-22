@@ -31,6 +31,21 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 | **无原生 FP16/超越指令** | 超越函数经 `ConvertMathToLibmPass` + `libdevice.py` 收口到 [8.1 节 `libcoral_math.a`](01-type-op-extension.md)；FP16 点积经 [7.2 节 `coral.tile_mma`](../ch07-matrix-zvt/02-tile-representation.md) 路由到 `HalfMatmul.c` 软件基线。 |
 | **9+ 指针形参算子** | `select_abi_version()` 自动切入 `NcKernelArgsV4` 变长参数表；锁式反向若目标不支持跨核原子则拆分为两阶段无锁规约。 |
 
+### B2. 真实上游 `FlagOpen/FlagGems`（`1636f35`）Live RTL 实测表
+
+在 `compiler-1` 浅克隆上游 `FlagOpen/FlagGems`（`src/flag_gems/ops/`）后，直接抽取原始 `@triton.jit` 源码通过 `triton-coral` 编译并在 `coral-rvv-sim` 上实测（见远程 `third_party/coral/unittest/L08/test_upstream_flaggems_rtl.py`）：
+
+| 上游算子 | 规模 / 协议 | ELF 体积 | `max_err` | `core_cycles` | `retired_insns` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `relu.py::relu_forward` | `N=32`, ABI v2 | `5480 B` | `9.54e-08` | `475` | `281` |
+| `gelu.py::gelu_none` | `N=32`, ABI v2 | `10128 B` | `1.69e-07` | `13800` | `9434` |
+| `add.py::add_func` | `N=32`, ABI v2 | `5480 B` | `1.91e-07` | `543` | `299` |
+| `rms_norm.py::rms_norm_kernel` | `2×16`, ABI v3 | `7432 B` | `8.88e-08` | `12449` | `9356` |
+| `layernorm.py::layer_norm_persistent_kernel` | `2×16`, ABI v3 | `7700 B` | `1.26e-07` | `14520` | `10322` |
+| `softmax.py::softmax_kernel_inner` | `2×17`, ABI v2 | `9988 B` | `1.03e-07` | `14550` | `9886` |
+
+> **当前仍未覆盖的上游 `FlagGems` 类别**：9+ 指针反向算子（待接 ABI v4）、`fp16`/`bf16`/`fp8`/`fp64` 算术、2D `reduce(axis=0/1)`/`trans`/`reshape`、`gather`/`scatter`/原子操作、以及其余冷门 `libdevice` 函数。
+
 ### C. 8 KiB ITCM 实测 `.text` 体积预算表（锁定 LLVM 24 RV32IMF）
 
 很多开发者担心 8 KiB ITCM 装不下数学库和融合算子。下面是用锁定 LLVM 24 工具链（`--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax`，含 `start.S`、`link.ld` 的 256B 对齐以及 [coral_libm.c](../../examples/ch08/coral_libm.c) + [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c)）实测 `llvm-size` 得到的 `.text` 字节数对照：

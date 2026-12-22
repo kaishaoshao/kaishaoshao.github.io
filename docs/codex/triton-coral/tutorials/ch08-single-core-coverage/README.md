@@ -12,17 +12,25 @@
 
 ## 官方 Triton 算子实测矩阵（`compiler-1` + `coral-rvv-sim` RTL）
 
-在独立验证环境 `compiler-1:/home/compiler-1/work/coral-tutorial-verify/` 将 Ch01–Ch06 主线与 Ch08 修复接入 `triton-coral` 后的真实状态：
+在远程独立验证环境 `compiler-1:/home/compiler-1/work/coral-tutorial-verify/triton-coral`（本地分支 `tutorial-verify`，提交 `37c20f9010`）上的真实端到端实测状态：
 
-| 官方教程算子 | 编译 / RTL 状态 | 实测结果与精确缺口 |
+| 官方教程算子 | 编译 / RTL 状态 | 实测结果（`elf / max_err / cycles / insns`） |
 | --- | --- | --- |
-| `01-vector-add.py`（`add_kernel`） | **PASS（Live RTL）** | Scalar 与 RVV（`vfadd.vv`）全通过，最高 **5.82×** 周期加速（详见 6.4 节） |
-| `04-low-memory-dropout.py`（`_dropout`） | **PASS（Live RTL）** | `ch08/core0_gallery.py` 4/4 全绿（`vector.add.b64/b128`、`dropout.mask`、`pdl.disabled`）；需 `i8`、`tt.bitcast` 指针透传与 `runtime_abi.py` `canonical_arg_kind` |
-| `04-low-memory-dropout.py`（`_seeded_dropout`） | **PASS（RV32 ELF）** | 补齐 `tt.mulhiui`（64 位无符号乘高 32 位）与整数转换后编译出 `6152 B` RV32IMF ELF（Philox 10 轮 RNG） |
-| `02-fused-softmax.py`（`softmax_kernel`） | 待接入循环/归约/libm | 修复 `BlockLowering.cpp` 崩溃 bug 后干净报错；需接入 `scf.for` 块降级、`tt.reduce(maxnumf/addf)` 与 `coral_libm.c` `expf` |
-| `03-matrix-multiplication.py`（`matmul_kernel`） | 待接入 dot 契约 | `CoralOptions` 补 `allowed_dot_input_precisions` 后推进至前端提示 `target doesn't provide lower shape bounds for dot.`（对应 7.1 节） |
-| `05-layer-norm.py`（`_layer_norm_fwd_fused`） | 待接入循环/归约/sqrt | 需接入 `scf.for iter_args(tensor<64xf32>)` 块降级与 `tt.reduce(addf)`（对应 5/6/8.3 节） |
-| `07-extern-functions.py`（`asin_kernel`） | 待接入 `libdevice` | 前端提示 `NameError('libdevice is not defined')`，需接入 8.1 节 `examples/ch08/libdevice.py` |
+| `01-vector-add.py`（`add_kernel`） | **PASS（Live RTL, RVV）** | `N=37`: `5484 B` / `0` / **`439` cycles** / `315` insns（相对 scalar 最高 **5.82×**，见 6.4 节） |
+| `02-fused-softmax.py`（`softmax_kernel`） | **PASS（Live RTL）** | `3×17`: `10240 B` / **`1.03e-07`** / `21874` cycles / `14155` insns（接 `coral_libm.c` + 1D `scf.for`/`tt.reduce`） |
+| `03-matrix-multiplication.py`（`matmul_kernel`） | **PASS（Live RTL）** | `16×16×16`: `14844 B`（`.text=5888 B <= 8 KiB`, `.bss=9096 B`） / **`0.00e+00`** / `114051` cycles / `72366` insns（需 `-Oz -fno-unroll-loops`，IO 基址 `0x14000`） |
+| `04-low-memory-dropout.py`（`_dropout`） | **PASS（Live RTL, RVV）** | `ch08/core0_gallery.py` 4/4 全绿（`vector.add.b64/b128`、`dropout.mask`、`pdl.disabled`） |
+| `04-low-memory-dropout.py`（`_seeded_dropout`） | **PASS（RV32 ELF）** | `6256 B` RV32IMF ELF（Philox 10 轮 RNG，`tt.mulhiui` → 64 位无符号乘高 32 位） |
+| `05-layer-norm.py`（`_layer_norm_fwd_fused`） | **PASS（Live RTL, ABI v3）** | `2×16`: `9484 B` / **`1.69e-07`** / `27045` cycles / `19300` insns（需 `freestanding_mem.c` `memset`/`memcpy`） |
+| `07-extern-functions.py`（`asin_kernel`） | **PASS（Live RTL）** | `N=37`: `9468 B` / **`6.76e-05`** / `8511` cycles / `4946` insns（接 `libdevice.py` + `coral_libm.c`） |
+| `06-fused-attention.py` | **不支持** | 依赖 `make_tensor_descriptor`（TMA）、`float8`、2D online softmax（`reduce(axis=1)` + `exp2` + `dot`）及超 32 KiB DTCM 工作集 |
+| `08-grouped-gemm.py` | **不支持** | 依赖 TMA descriptor、`float8`、动态分组指针 |
+| `09-persistent-matmul.py` | **不支持** | 依赖 TMA descriptor、`float8`、持久化 `tl.range` 循环 |
+| `10-block-scaled-matmul.py` | **不支持** | 依赖 `tl.dot_scaled`（FP4/FP8 微缩放）与 TMA |
+| `11-programmatic-dependent-launch.py` | **不支持（硬件限制）** | 依赖 NVIDIA Hopper PDL 异步栅栏指令（仅支持禁用 PDL 路径） |
+
+> **为什么 `02/03/05/07` 和 FlagGems 目前仍是标量循环回退，没有直接跑 RVV/Zvt？**
+> 教程 **第 6 章**（`RVVVectorizePipeline.cpp`、`CoralReduceToRvvPass.cpp`）、**第 7 章**（`Coral.td`、`LowerCoralTile.cpp`、`matmul.c` Zvt 叶）、**第 8.5 节**（8 个单核优化 Pass）与 **第 9 章**（RVV/Zvt 深度优化）均已给出完整代码和独立校验脚本，它们在 `examples/` 下通过 `mlir-opt`/Clang/`coral-rvv-sim` 分阶段验收。而在 `compiler-1` 上为尽快打通官方算子端到端正确性，`BlockLowering.cpp`（`Structured1DLowerer`）与 `Block2DDotLowering.cpp`（`Dot2DLowerer`）先采用 **标量循环 + 栈槽/`.bss` 正确性基线**（仅 `01-vector-add` 和 `04-_dropout` 直通 1D 算子走了 `BlockRvvLowering` 向量路径）。后续将已验收的 `CoralReduceToRvvPass` / `RVVVectorizePipeline` / `LowerCoralTile` 接到 `ConvertTritonCoralToLLVM` 主线即可把 `02/03/05` 周期再压低 4–8×。
 
 ## 本章小节目录
 

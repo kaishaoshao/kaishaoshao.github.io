@@ -407,6 +407,6 @@ Python @triton.jit
 ## 导航
 
 - 上一节：[0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](06-coral-memory-dma-multicore.md)
-- 下一章：[第 1 章：验证 Triton 后端发现与 C++ 插件骨架](../ch01-skeleton/README.md)
+- 下一节：[0.8 节：ABI、调用约定、栈帧与跨端参数帧基础概念](08-abi-stack-frame-basics.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

@@ -1,6 +1,6 @@
 # 第 0 章：前置知识全景与学习路线
 
-开始动手写 Triton Coral 后端之前，本章把第 1–12 章反复用到的**编译器基础、MLIR/TableGen、结构化 IR、RISC-V RV32 ABI/ELF、RVV/Zvt 硬件扩展以及分层存储/DMA/多核模型**集中整理为 7 节前置知识课。
+开始动手写 Triton Coral 后端之前，本章把第 1–12 章反复用到的**编译器基础、MLIR/TableGen、结构化 IR、RISC-V RV32 ABI/ELF、RVV/Zvt 硬件扩展以及分层存储/DMA/多核模型**集中整理为 8 节前置知识课。
 
 不必一次性背完再开工：先通读 [0.1 节](01-triton-ir-basics.md) 学会看 TTIR 与调试产物，其余各节按下面对照表在进入对应章节前查阅即可。环境获取与工具链构建不在本章范围，见 [环境搭建与验收清单](../../setup.md)。
 
@@ -15,6 +15,7 @@
 | [0.5 节：RVV 1.0 向量扩展、Zvt 矩阵扩展与数值语义基础](05-rvv-zvt-and-numerics.md) | `VLEN`/`VLMAX`/`vsetvli` VLA 模型、RVV 归约与前缀扫描、Zvt `16×16×4` 与 `vsetvli` 状态冲突、IEEE-754 FP32/FP16 与 Philox RNG | **第 6–8 章**（RVV、Zvt 矩阵与单核算子扩展） |
 | [0.6 节：Coral NPU 分层存储、显式 DMA 与多核控制面](06-coral-memory-dma-multicore.md) | 设备局部地址与系统总线窗口、ITCM/DTCM/SRAM/3D DRAM/HBF 权限、显式 DMA 依赖链、有界队列/generation token、跨核双缓冲与 `mcycle` 剖析 | **第 10–12 章**（单核 DMA、多核调度与双缓冲优化） |
 | [0.7 节：Triton 常用算子降级全景与 MLIR C++ Pass API 速查](07-api-lowering-cheatsheet.md) | `tl.*` → TTIR → 标量/Linalg/RVV/Zvt 完整降级对照表，以及锁定 LLVM 24 的 MLIR C++ Pass 常用 API 与避坑速查 | **全书常备**（写第 2–9 章 C++ Pass 时随时查阅） |
+| [0.8 节：ABI、调用约定、栈帧与跨端参数帧基础概念](08-abi-stack-frame-basics.md) | 区分 API/ISA/ABI、ILP32 寄存器分工、真实 RV32 叶子/非叶子函数栈帧图解、ABI v2/v3 字节布局与演进原因、Python/Clang 双端 `_Static_assert` 对账脚本 | **第 1–4 章**（理解调用约定、栈帧与 ABI 演进必读） |
 
 ## 端到端技术链路总览
 

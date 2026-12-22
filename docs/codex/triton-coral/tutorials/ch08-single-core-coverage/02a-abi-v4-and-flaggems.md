@@ -48,6 +48,14 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 | `sin.py::sin_func` | `N=32`, v2 | `4352 B / 0 B` | `1.04e-04` | `8971 / 6412` | `vle32.v, vle8.v, vse32.v` + `f*.s`（`sinf` 标量） |
 | `cos.py::cos_func` | `N=32`, v2 | `4352 B / 0 B` | `1.57e-04` | `9238 / 6482` | `vle32.v, vle8.v, vse32.v` + `f*.s`（`cosf` 标量） |
 
+> **39 算子 Live RTL 自动普查汇总**（脚本：[examples/ch08/run_operator_census_rtl.py](../../examples/ch08/run_operator_census_rtl.py)，远程提交 `59881b1913`）：
+> - `official`（官方 Triton `01/02/03/04(_dropout+_seeded)/05/07`）：**7 / 7 PASS（100.0%）**
+> - `flaggems_1u`（上游单目浮点）：**16 / 19 PASS（84.2%）**
+> - `flaggems_2f`（上游双目浮点）：**4 / 6 PASS（66.7%）**
+> - `flaggems_i32`（上游整数位运算）：**4 / 4 PASS（100.0%）**
+> - `flaggems_row`（上游 `rms_norm` / `layernorm` / `softmax`）：**3 / 3 PASS（100.0%）**
+> - **总计：34 / 39 PASS（87.2%）**（其中 5 个 `FAIL` 多为脚本包装/函数名匹配问题：`sub_func` 缺 `alpha`、`silu` 命中 Python `lambda` 版 `div_rn`、`mul.py` 误抓 `_widen_fp8`，其余为 `neg`/`tanh`）。
+>
 > **当前仍未覆盖的上游 `FlagGems` 类别**：9+ 指针反向算子（待接 ABI v4）、`fp16`/`bf16`/`fp8`/`fp64` 算术、2D `reduce(axis=0/1)`/`trans`/`reshape`、`gather`/`scatter`/原子操作、以及其余冷门 `libdevice` 函数。
 
 ### C. 8 KiB ITCM 实测 `.text` 体积预算表（锁定 LLVM 24 RV32IMF）

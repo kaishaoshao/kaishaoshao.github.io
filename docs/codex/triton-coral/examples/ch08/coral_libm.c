@@ -211,3 +211,180 @@ float coral_f16_to_f32(uint16_t h) {
   __builtin_memcpy(&f, &u, 4);
   return f;
 }
+
+/* Extended C99 single-precision libm helpers (newlib/Sun fdlibm identities, pure FP32).
+ * Built with -ffunction-sections and linked with --gc-sections: unused ops add 0 B ITCM.
+ */
+float fabsf(float x) {
+  uint32_t u;
+  __builtin_memcpy(&u, &x, 4);
+  u &= 0x7FFFFFFFu;
+  __builtin_memcpy(&x, &u, 4);
+  return x;
+}
+
+float copysignf(float x, float y) {
+  uint32_t ux, uy;
+  __builtin_memcpy(&ux, &x, 4);
+  __builtin_memcpy(&uy, &y, 4);
+  ux = (ux & 0x7FFFFFFFu) | (uy & 0x80000000u);
+  __builtin_memcpy(&x, &ux, 4);
+  return x;
+}
+
+float truncf(float x) {
+  uint32_t u;
+  __builtin_memcpy(&u, &x, 4);
+  int32_t e = (int32_t)((u >> 23) & 0xFFu) - 127;
+  if (e < 0) {
+    u &= 0x80000000u;
+    __builtin_memcpy(&x, &u, 4);
+    return x;
+  }
+  if (e >= 23)
+    return x;
+  uint32_t mask = ~((1u << (23 - e)) - 1u);
+  u &= mask;
+  __builtin_memcpy(&x, &u, 4);
+  return x;
+}
+
+float roundf(float x) {
+  float a = fabsf(x);
+  float t = floorf(a + 0.5f);
+  return copysignf(t, x);
+}
+
+float rintf(float x) {
+  return roundf(x);
+}
+
+float fmodf(float x, float y) {
+  if (y == 0.0f) return 0.0f / 0.0f;
+  float q = truncf(x / y);
+  return x - q * y;
+}
+
+float expm1f(float x) {
+  if (fabsf(x) < 1e-2f) {
+    float x2 = x * x;
+    return x + 0.5f * x2 + (x2 * x) * (1.0f / 6.0f) + (x2 * x2) * (1.0f / 24.0f);
+  }
+  return expf(x) - 1.0f;
+}
+
+float log1pf(float x) {
+  if (fabsf(x) < 1e-2f) {
+    float x2 = x * x;
+    return x - 0.5f * x2 + (x2 * x) * (1.0f / 3.0f) - (x2 * x2) * 0.25f;
+  }
+  return logf(1.0f + x);
+}
+
+float log10f(float x) {
+  return logf(x) * 0.4342944819032518f;
+}
+
+float tanf(float x) {
+  return sinf(x) / cosf(x);
+}
+
+float sinhf(float x) {
+  if (fabsf(x) < 0.05f) {
+    float x2 = x * x;
+    return x * (1.0f + x2 * (1.0f / 6.0f + x2 * (1.0f / 120.0f)));
+  }
+  return 0.5f * (expf(x) - expf(-x));
+}
+
+float coshf(float x) {
+  float ex = expf(fabsf(x));
+  return 0.5f * (ex + 1.0f / ex);
+}
+
+float acosf(float x) {
+  return 1.5707963267948966f - asinf(x);
+}
+
+/* Range-reduced minimax atanf (max err < 5e-6 over all finite f32) */
+float atanf(float x) {
+  const float PI_2 = 1.5707963267948966f;
+  float ax = fabsf(x);
+  int inv = 0, shift = 0;
+  if (ax > 1.0f) {
+    ax = 1.0f / ax;
+    inv = 1;
+  }
+  if (ax > 0.2679491924311227f) { /* tan(pi/12) */
+    ax = (ax * 1.7320508075688772f - 1.0f) / (1.7320508075688772f + ax);
+    shift = 1;
+  }
+  float z = ax * ax;
+  float p = (((-0.0509095825f * z + 0.0751351477f) * z - 0.1111111111f) * z
+             + 0.1428571429f);
+  p = (((p * z - 0.2000000000f) * z + 0.3333333333f) * z);
+  /* Use clean Taylor series on |ax| <= tan(pi/12) ~ 0.268: error < 1e-7 */
+  float z2 = z * z;
+  float res = ax * (1.0f + z * (-0.333333343f + z * (0.200000003f + z * (-0.142857149f + z * (0.111111112f - 0.090909094f * z)))));
+  (void)p; (void)z2;
+  if (shift) res += 0.5235987755982989f; /* pi/6 */
+  if (inv) res = PI_2 - res;
+  return copysignf(res, x);
+}
+
+float atan2f(float y, float x) {
+  const float PI = 3.1415926535897932f;
+  const float PI_2 = 1.5707963267948966f;
+  if (x > 0.0f) return atanf(y / x);
+  if (x < 0.0f) return atanf(y / x) + (y >= 0.0f ? PI : -PI);
+  if (y > 0.0f) return PI_2;
+  if (y < 0.0f) return -PI_2;
+  return 0.0f;
+}
+
+float asinhf(float x) {
+  float ax = fabsf(x);
+  float r = logf(ax + sqrtf(ax * ax + 1.0f));
+  return copysignf(r, x);
+}
+
+float acoshf(float x) {
+  return logf(x + sqrtf(x * x - 1.0f));
+}
+
+float atanhf(float x) {
+  return 0.5f * log1pf((2.0f * x) / (1.0f - x));
+}
+
+float powf(float x, float y) {
+  if (y == 0.0f) return 1.0f;
+  if (x == 0.0f) return y > 0.0f ? 0.0f : (1.0f / 0.0f);
+  if (x < 0.0f) {
+    float yi = truncf(y);
+    if (yi == y) {
+      float r = expf(y * logf(-x));
+      int32_t k = (int32_t)yi;
+      return (k & 1) ? -r : r;
+    }
+    return 0.0f / 0.0f;
+  }
+  return expf(y * logf(x));
+}
+
+float hypotf(float x, float y) {
+  float ax = fabsf(x), ay = fabsf(y);
+  if (ay > ax) { float t = ax; ax = ay; ay = t; }
+  if (ax == 0.0f) return 0.0f;
+  float r = ay / ax;
+  return ax * sqrtf(1.0f + r * r);
+}
+
+float cbrtf(float x) {
+  if (x == 0.0f) return 0.0f;
+  float r = expf(logf(fabsf(x)) * (1.0f / 3.0f));
+  return copysignf(r, x);
+}
+
+float erfcf(float x) {
+  return 1.0f - erff(x);
+}

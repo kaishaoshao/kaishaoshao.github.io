@@ -72,23 +72,24 @@ Value next = LLVM::FMAOp::create(b, loc, aSplat, bVec, acc);
 
 ## 5. 推荐的 `third_party/coral/lib/` 分层结构
 
-不要把所有 Pass 全堆在一个 `lib/TritonCoralToLLVM/` 目录里，推荐按标准 Triton / MLIR 后端职责拆分（已在 `compiler-1` 提交 `8c28b3b095` 落地并通过编译）：
+不要把所有 Pass 全堆在一个 `lib/TritonCoralToLLVM/` 目录里，应按标准 Triton / MLIR 后端职责拆分。下方明确标注**远程 `compiler-1` 已落地目录**与**仍位于本仓 `examples/` 待合入的目标目录**：
 
 ```text
 third_party/coral/lib/
-├── Dialect/
-│   ├── TritonStructured/      # Ch05: tts 6-Op 方言
-│   └── Coral/                 # Ch07: coral.tile_mma 方言
-├── Analysis/                  # Ch05: PtrAnalysis / StructuredState
+├── Dialect/                        # [待合入] 源码目前在 examples/
+│   ├── TritonStructured/           #   ← examples/ch05/TritonStructured.cpp
+│   └── Coral/                      #   ← examples/ch07/Coral.cpp
+├── Analysis/                       # [待合入] ← examples/ch05/PtrAnalysis.cpp
 ├── Conversion/
-│   ├── TritonToStructured/    # Ch05: TTIR -> tts
-│   ├── StructuredToMemref/    # Ch05: tts -> linalg/memref/scf
-│   └── TritonCoralToLLVM/     # 最终 LLVM/RV32 降级 + libm/extern/双向 ptr 桥接
+│   ├── TritonToStructured/         # [待合入] ← examples/ch05/
+│   ├── StructuredToMemref/         # [待合入] ← examples/ch05/StructuredToMemref.cpp
+│   ├── DotToLinalg/                # [待合入] ← examples/ch07/DotToLinalg.cpp
+│   └── TritonCoralToLLVM/          # [已落地 compiler-1] TritonCoralToLLVM.cpp
 └── Transforms/
-    ├── Vectorize/             # Ch06: BlockLowering, BlockRvvLowering,
-    │                          #       RVVVectorizePipeline, CoralReduceToRvvPass
-    ├── Tile/                  # Ch07: Block2DDotLowering, LowerCoralTile
-    └── CoralOpt/              # Ch08.5: 8 个单核优化 Pass
+    ├── Vectorize/                  # [已落地 compiler-1] BlockLowering, BlockRvvLowering,
+    │                               #                    RVVVectorizePipeline, CoralReduceToRvvPass
+    ├── Tile/                       # [已落地] Block2DDotLowering; [待合入] LowerCoralTile.cpp
+    └── CoralOpt/                   # [待合入] ← examples/ch08/passes/ (8 个单核优化 Pass)
 ```
 
 > **`driver.py` 防撞提示**：对于静态 `.bss` 较大的内核（如 `03-matmul` 的 `9096 B`），`load_binary()` 必须扫描 ELF 中 `[0x10100, 0x17000)` 段的结束地址，将 `session.free_windows[0]` 的起始地址抬高到 `max(DTCM_IO_BASE, align_up(dtcm_end, 64))`，避免默认 `0x12000` 输入缓冲踩坏 `.bss`（已同步到 [examples/ch04/driver.py](../../examples/ch04/driver.py)）。
@@ -106,6 +107,8 @@ third_party/coral/lib/
 | [ch08/Structured1DBlockLowering.cpp](../../examples/ch08/Structured1DBlockLowering.cpp) | `lib/Transforms/Vectorize/BlockLowering.cpp` | 路径 C + `scf.for`/`tt.reduce`/`math.*`/`tt.extern` 结构化 1D 降级 |
 | [ch08/coral_libm.c](../../examples/ch08/coral_libm.c) | `backend/runtime/coral_libm.c` | 13 个 `f32` 数学函数 + IEEE-754 `f32↔f16` 转换 |
 | [ch08/freestanding_mem.c](../../examples/ch08/freestanding_mem.c) | `backend/runtime/freestanding_mem.c` | 裸机 `memset` / `memcpy`（`05-layer-norm` 必需） |
+| [ch08/softfp_builtins.c](../../examples/ch08/softfp_builtins.c) | `backend/runtime/softfp_builtins.c` | LLVM `compiler-rt` 算法纯整数 `u64↔f32`（`__fixunssfdi` / `__floatundisf`） |
+| [ch08/libdevice.py](../../examples/ch08/libdevice.py) | `backend/libdevice.py` | 35 个 `triton.language.extra.libdevice` C99 函数映射 |
 | [ch08/test_official_and_flaggems_rtl.py](../../examples/ch08/test_official_and_flaggems_rtl.py) | `unittest/L08/test_official_and_flaggems_rtl.py` | 官方 `01/02/04/05/07` + 5 个 FlagGems 风格算子 Live RTL 测试 |
 | [ch08/test_upstream_flaggems_rtl.py](../../examples/ch08/test_upstream_flaggems_rtl.py) | `unittest/L08/test_upstream_flaggems_rtl.py` | 真实上游 `FlagOpen/FlagGems` Live RTL 测试 |
 

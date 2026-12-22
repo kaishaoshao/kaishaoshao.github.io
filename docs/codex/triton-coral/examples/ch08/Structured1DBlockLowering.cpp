@@ -43,10 +43,14 @@ static bool isSupportedScalarElem(Type t) {
 static bool isSupportedElementwiseScalarOrTensorOp(Operation *op) {
   if (isa<tt::BitcastOp, tt::MulhiUIOp, tt::ExternElementwiseOp>(op))
     return true;
-  if (isa<math::ExpOp, math::Exp2Op, math::LogOp, math::Log2Op,
-          math::TanhOp, math::ErfOp, math::SinOp, math::CosOp,
-          math::SqrtOp, math::RsqrtOp, math::AbsFOp, math::AbsIOp,
-          math::FloorOp, math::CeilOp, math::CopySignOp, math::FmaOp>(op))
+  if (isa<math::ExpOp, math::Exp2Op, math::ExpM1Op, math::LogOp, math::Log2Op,
+          math::Log10Op, math::Log1pOp, math::TanhOp, math::SinhOp, math::CoshOp,
+          math::ErfOp, math::ErfcOp, math::SinOp, math::CosOp, math::TanOp,
+          math::AsinOp, math::AcosOp, math::AtanOp, math::Atan2Op,
+          math::AsinhOp, math::AcoshOp, math::AtanhOp,
+          math::SqrtOp, math::RsqrtOp, math::CbrtOp, math::PowFOp,
+          math::AbsFOp, math::AbsIOp, math::FloorOp, math::CeilOp,
+          math::TruncOp, math::RoundOp, math::CopySignOp, math::FmaOp>(op))
     return true;
   return isa<arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivSIOp,
              arith::RemSIOp, arith::AndIOp, arith::OrIOp, arith::XOrIOp,

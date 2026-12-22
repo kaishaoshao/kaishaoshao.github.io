@@ -92,6 +92,19 @@ static LogicalResult scalarizeFunc(tt::FuncOp func) {
   if (tensorOps.empty())
     return success();
 
+  // 防护：若顶层张量 Op 被 scf.for / scf.if 等嵌套区域引用（如 02-fused-softmax.py 的
+  // `arith.constant dense<-inf>`），必须先报错退出，严禁直接 erase() 触发
+  // `LLVM ERROR: operation destroyed but still has uses`。
+  for (Operation *op : tensorOps) {
+    for (Operation *user : op->getUsers()) {
+      if (user->getBlock() != &entry) {
+        return op->emitOpError("tensor value is used inside a nested region; "
+                               "loop/reduction lowering is required"),
+               failure();
+      }
+    }
+  }
+
   // 在最后一条张量操作（通常是 tt.store）的位置构造有界循环：
   //   scf.for %lane = 0 to BLOCK step 1 : i32 { ... }
   // 循环体代表任意一个 lane 的标量执行逻辑，编译期只需构造一次。

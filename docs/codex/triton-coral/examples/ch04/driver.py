@@ -77,7 +77,8 @@ class CoralLauncher:
                         for x in range(nx):
                             frame = pack_frame(
                                 self.abi, bindings, scalars, program_id=(x, y, z),
-                                grid=grid, core_id=0, done=_DONE)
+                                grid=grid, core_id=0,
+                                done=getattr(self.session.transport, "done_addr", _DONE))
                             session.transport.run_core0(entry, frame)
             except Exception:
                 # 传输异常可能留下部分写入。新会话应在硬件恢复后另行建立。
@@ -97,7 +98,9 @@ class Core0Session:
         self.last_elf_sha256 = None
         self.allocations = {}
         # 避开 0xc00 的 done、观测区和其他固件保留区。窗口由实际平台配置。
-        self.free_windows = [(0x20000000, 0x20000C00), (0x20002000, 0x20004000)]
+        self.free_windows = list(getattr(
+            transport, "free_windows", [(0x20000000, 0x20000C00), (0x20002000, 0x20004000)]
+        ))
 
 
 def activate_coral(transport):

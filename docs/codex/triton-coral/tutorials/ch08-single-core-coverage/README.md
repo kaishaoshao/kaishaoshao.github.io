@@ -10,6 +10,20 @@
 > - **你要写进 `triton-coral/` 的主线代码**：`libcoral_math.a`（8.1/8.3）、ABI v4 参数帧、`flaggems_adapter.py` 与 `examples/ch08/passes/` 下 8 个单核 MLIR 优化 Pass（8.5）；
 > - **仅供对照/独立验证的 `examples/ch08/`**：`extended.c`/`run.py`（19 项 QEMU/RV32 数值参考）与 `check_optimizations.py`（LLVM 24 零警告编译 + `FileCheck` 门禁）。
 
+## 官方 Triton 算子实测矩阵（`compiler-1` + `coral-rvv-sim` RTL）
+
+在独立验证环境 `compiler-1:/home/compiler-1/work/coral-tutorial-verify/` 将 Ch01–Ch06 主线与 Ch08 修复接入 `triton-coral` 后的真实状态：
+
+| 官方教程算子 | 编译 / RTL 状态 | 实测结果与精确缺口 |
+| --- | --- | --- |
+| `01-vector-add.py`（`add_kernel`） | **PASS（Live RTL）** | Scalar 与 RVV（`vfadd.vv`）全通过，最高 **5.82×** 周期加速（详见 6.4 节） |
+| `04-low-memory-dropout.py`（`_dropout`） | **PASS（Live RTL）** | `ch08/core0_gallery.py` 4/4 全绿（`vector.add.b64/b128`、`dropout.mask`、`pdl.disabled`）；需 `i8`、`tt.bitcast` 指针透传与 `runtime_abi.py` `canonical_arg_kind` |
+| `04-low-memory-dropout.py`（`_seeded_dropout`） | **PASS（RV32 ELF）** | 补齐 `tt.mulhiui`（64 位无符号乘高 32 位）与整数转换后编译出 `6152 B` RV32IMF ELF（Philox 10 轮 RNG） |
+| `02-fused-softmax.py`（`softmax_kernel`） | 待接入循环/归约/libm | 修复 `BlockLowering.cpp` 崩溃 bug 后干净报错；需接入 `scf.for` 块降级、`tt.reduce(maxnumf/addf)` 与 `coral_libm.c` `expf` |
+| `03-matrix-multiplication.py`（`matmul_kernel`） | 待接入 dot 契约 | `CoralOptions` 补 `allowed_dot_input_precisions` 后推进至前端提示 `target doesn't provide lower shape bounds for dot.`（对应 7.1 节） |
+| `05-layer-norm.py`（`_layer_norm_fwd_fused`） | 待接入循环/归约/sqrt | 需接入 `scf.for iter_args(tensor<64xf32>)` 块降级与 `tt.reduce(addf)`（对应 5/6/8.3 节） |
+| `07-extern-functions.py`（`asin_kernel`） | 待接入 `libdevice` | 前端提示 `NameError('libdevice is not defined')`，需接入 8.1 节 `examples/ch08/libdevice.py` |
+
 ## 本章小节目录
 
 - [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](01-type-op-extension.md) `[待工程落地]`：覆盖浮点特殊值、gather/scatter、sort、scan、histogram、descriptor 与原子操作。

@@ -218,6 +218,20 @@ TRITON_ALWAYS_COMPILE=1 .venv/bin/python -B \
 | **数值与尾哨兵** | `BLOCK_SIZE=64/128`、`N=37/100` 下全部输出精确匹配，末尾 4 个 `-9999.0` 哨兵未被覆盖 |
 | **性能对照** | 对比同一份 `01-vector-add.py` 在 `scalar` vs `rvv` 模式下的 `total_cycles` 与 `total_insns` |
 
+### 实测基线（`compiler-1` + `coral-rvv-sim` Verilator RTL，VLEN=128 / Zve32f）
+
+| 配置 | Scalar (`fadd.s`) `cycles / insns` | RVV (`vfadd.vv`) `cycles / insns` | 周期加速比 | 指令缩减 |
+| --- | ---: | ---: | ---: | ---: |
+| `BLOCK_SIZE=64, N=37, grid=1` | `1868 / 1612` | **`439 / 315`** | **4.26×** | **5.12×** |
+| `BLOCK_SIZE=64, N=100, grid=2` | `4853 / 4056` | **`900 / 630`** | **5.39×** | **6.44×** |
+| `BLOCK_SIZE=128, N=37, grid=1` | `2060 / 1996` | **`759 / 587`** | **2.71×** | **3.40×** |
+| `BLOCK_SIZE=128, N=100, grid=1` | `4769 / 4012` | **`819 / 587`** | **5.82×** | **6.83×** |
+
+- ELF 体积同步由 `5636 B` 降至 **`5380 B`**（`-256 B`）；
+- 标准 `kernel[grid](...)` JIT（`L04/test_jit_rtl.py`）开启 `CORAL_ENABLE_RVV=1` 后同样 4/4 全通过（`add_kernel[(1,)]`: `1867 → 439` cycles；`abi_v3_kernel`: `773 → 209` cycles）；
+- `examples/ch06/collectives.c` 的 **14 个 `coral_rvv_*` 归约/扫描/最值索引函数**在 `coral-rvv-sim` 真实 RTL 上一次通过全部 16 项数值与边界断言（`done=1, core_cycles=991, retired_instructions=550`，零非法指令异常）。
+- **LLVM 24 实现提示**：在 `BlockRvvLowering` 中构造 `vector<4xT>` 广播应使用 `LLVM::PoisonOp + InsertElementOp + ShuffleVectorOp`（LLVM 24 已移除 `mlir::LLVM::SplatOp`），并在 `ConvertTritonCoralToLLVM` 放行 1D `vector<4xT>` 与 `!tt.ptr -> !llvm.ptr` 桥接消解（`BridgeCastLowering`）。
+
 > **历史参考备注**：原 `8.3` 节（已合并到本节并删除冗余页面）提及的 `examples/ch08/core0_gallery.py` 汇总回归已并入 [8.3 节（原 8.4）：Softmax、Dropout 与 LayerNorm](../ch08-single-core-coverage/03-softmax-dropout-layernorm.md)。
 
 ---

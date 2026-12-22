@@ -210,3 +210,9 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 - **`NameError: name 'true' is not defined`**：`CoralOptions` 的默认值要用 Python 的 `True`/`False`，见 README 的常见问题。
 - **LLVM 链接被 OOM 杀死**：降低 `--parallel`，或把链接并行度单独压到 1–2。
 - **找不到 `coral-rvv-sim` / `coral-rtl-sim`**：按本页第 5.5 节在 `coralnpu`（`feat/coralnpu-sim` 分支）运行 `bash ./build-sim.sh --target rtl` 构建单核 RTL 仿真器；若编译报缺少 `lz4.h`，安装 `liblz4-dev` 后重跑。更多编译与仿真排障见 [调试实战速查手册](debugging.md)。
+- **干净 Ubuntu 24.04 主机（`compiler-1` 实测）CMake 配置与 `triton.pth` 常见坑**：
+  - 链接 LLD 24 需安装 `libzstd-dev`（缺少则报 `zstd::libzstd_shared not found`）；
+  - 独立调用 CMake 构建 `libtriton.so` 时需显式传入 `-DTRITON_CACHE_PATH=$HOME/.triton/cache -DTRITON_BUILD_PROTON=OFF -DTRITON_BUILD_UT=OFF -DTRITON_WHEEL_DIR=$PWD/build/coral-llvm24/wheel`；
+  - 修改 `CMakeLists.txt` 触发重配时，为避免重复下载 `amd-codegen`/NVIDIA 工具包，传入 `-DTRITON_OFFLINE_BUILD=ON -DJSON_SYSPATH=$HOME/.triton/cache/json -DTRITON_AMD_CODEGEN_PATH=$PWD/third_party/amd/backend/lib/libtriton_amd_codegen.so`（以及已落盘的 `third_party/nvidia/backend/` 路径）；
+  - 使用 `triton.pth` 开发模式运行前，需确认 `python/triton/backends/coral` 软链指向 `third_party/coral/backend`，并把 `build/coral-llvm24/libtriton.so` 复制到 `python/triton/_C/libtriton.so`（否则 `available_backends` 为空）。
+  - 升级第 4 章 ABI v3 / JIT 时，除了复制 `driver.py`/`entry_codegen.py`/`runtime_abi.py`，还必须在 `compiler.py` 的 `make_ttir` 写入 `metadata["shared"] = 0` 与 `metadata["warp_size"] = 1`，并同步把 `runtime/entry.c.in`、`runtime/task_abi.h` 升至 `examples/ch04/device/` 版本（避免 `NcKernelArgs *` 与 `NcKernelArgsV3 *` 冲突）。

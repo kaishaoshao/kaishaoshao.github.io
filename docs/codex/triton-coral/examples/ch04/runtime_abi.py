@@ -85,6 +85,7 @@ _SCALAR_KINDS = {"i1", "i8", "i16", "i32", "f32", "fp32"}
 
 
 def select_abi(kinds, requested=0):
+    kinds = [canonical_arg_kind(kind) for kind in kinds]
     if any(kind not in _PTR_KINDS and kind not in _SCALAR_KINDS for kind in kinds):
         raise ValueError("NC_UNSUPPORTED_ARG")
     np = sum(1 for kind in kinds if kind in _PTR_KINDS)

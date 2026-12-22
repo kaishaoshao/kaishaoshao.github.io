@@ -4,7 +4,11 @@ from string import Template
 
 from runtime_abi import select_abi
 
-_ENTRY_TEMPLATE = Path(__file__).with_name("device") / "entry.c.in"
+_ENTRY_TEMPLATE = (
+    Path(__file__).with_name("device") / "entry.c.in"
+    if (Path(__file__).with_name("device") / "entry.c.in").is_file()
+    else Path(__file__).with_name("runtime") / "entry.c.in"
+)
 
 # [沿用 2.5] 同时兼容 MLIR get_function_signature() 拼写（*f32）与 Triton ASTSource 拼写（*fp32）。
 _PTR_C_TYPES = {

@@ -358,6 +358,14 @@ K 循环内 2×2 微核展开（指令级交错，隐藏 load-to-use 延迟）�
 
 - 在 CoralNPU 的 LLVM 后端调度器中，把 Zvt `tile_mma` 的真实流水线延迟（约 16 cycles）与 RVV load 延迟（DTCM 2–3 cycles）填入 TableGen `SchedMachineModel`（参考同文档站的 `llvm-coral-zvt` 教程），使 LLVM MachineScheduler 自动把下一轮 `A`/`B` tile 的加载指令穿插进当前 `tile_mma` 的空泡周期中，彻底隐藏访存延迟。
 
+### 实测证据：`rvv_vec_acc_bench.c`（`N=1024, VLEN=128`，`coral-rvv-sim` RTL）
+
+| 归约实现 | `sum` 校验 | `core_cycles` | `retired_instructions` | 相对 `m1_naive` 周期加速 | 指令缩减 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `sum_naive_m1`（循环内 `vredsum.vs`） | `-5` | `4410` | `3102` | `1.00×` | `—` |
+| `sum_vec_acc_m2`（`LMUL=2`，`tu` 常驻） | `-5` | **`963`** | **`1186`** | **4.58×** | **-61.8%** |
+| `sum_vec_acc_m4`（`LMUL=4`，`tu` 常驻） | `-5` | **`583`** | **`610`** | **7.56×** | **-80.3%** |
+
 ---
 
 ## 导航

@@ -6,6 +6,54 @@
 >
 > **本章定位**：正式结构化编译主线设计 + 独立参考实验：`examples/ch05/` 包含结构化 MLIR 管道、C++ 构造片段和 Coral 单核 RTL 二维回读测试。
 
+## 初学者导读：`tts` 方言到底是干什么用的？
+
+一句话总结：**`tts`（`TritonStructured`）方言是把 Triton 里“一团散装的指针张量”翻译成 MLIR 标准 `memref` / `linalg` 的“中间翻译官”。**
+
+### 1. 没有 `tts` 会遇到什么问题？
+
+第 3 章处理的是一维连续 `vector_add`（`X + offs`），但真实二维 Triton 算子（Matmul、广播、跨步切片、循环步进 `ptrs += stride`）生成的 TTIR 长这样：
+
+```mlir
+// 每个元素都是一个独立的 !tt.ptr<f32>
+%ptrs = base + row[:, None] * stride_m + col[None, :] * stride_n
+%mask = (row[:, None] < M) & (col[None, :] < N)
+%x    = tt.load %ptrs, %mask, %other : tensor<16x32x!tt.ptr<f32>>
+```
+
+这种表示对 **GPU 逐线程算地址**很自然，但 MLIR 标准栈（`linalg` / `memref` / `vector` / `Zvt`）**不认识 `tensor<16x32x!tt.ptr<f32>>`**，它们只认识“基址 + shape + offset + stride”的矩形视图（`memref.subview`）。如果不先还原出矩形结构，后端只能退化成逐元素算地址 + 逐元素标量 `load`，后续的 RVV 连续加载（`vle32.v`）和 Zvt 矩阵 tile（`16×16`）都无从下手。
+
+### 2. 6 个 `tts` Op 各自扮演什么角色？
+
+| Op | 作用 |
+| --- | --- |
+| `tts.make_tptr` | **还原矩形结构**：把 `base + row*stride_m + col*stride_n` 合并为带 `base / offsets / sizes / strides / order` 的结构化张量指针 |
+| `tts.load` | 按结构化矩形视图读取（把 `mask` 里的连续边界折算成有效矩形尺寸，保留 `other` 填充） |
+| `tts.store` | 按结构化矩形视图写回（只写有效矩形，保护越界 padding） |
+| `tts.get_structured_state` | 当指针在 `scf.for` 中跨迭代步进（如 Matmul 沿 K 维 `a_ptrs += BK`）时，把结构化状态通过 `iter_args` 传下去 |
+| `tts.gather` / `tts.scatter` | 非规则等步长访存（查表、间接索引、带空洞 mask）时的显式兜底通道 |
+
+### 3. 它在编译流水线里站哪一格？
+
+```text
+TTIR (tt.make_range / tt.splat / tt.addptr / tt.load / tt.store)
+   │   [5.1–5.3 PtrAnalysis + MaskAnalysis + 循环状态分析]
+   ▼
+TTS 方言 (tts.make_tptr / tts.load / tts.store / tts.get_structured_state / gather / scatter)
+   │   [5.4 StructuredToMemref]
+   ▼
+标准 MLIR: memref.subview + tensor/linalg (linalg.generic / linalg.reduce / linalg.matmul)
+   │   [5.5 One-Shot Bufferize]
+   ▼
+Bufferized Linalg (全部变成 memref 视图)
+   │
+   ├── 第 6 章：向量化 → MLIR Vector → RVV 1.0 (vle32.v / vredsum.vs / vfadd.vv)
+   ├── 第 7 章：匹配矩阵块 → coral.tile_mma → Zvt (16×16×4)
+   └── 兜底：ConvertLinalgToLoops → 标量 RV32 循环
+```
+
+**为什么要多一层 `tts`，而不是从 TTIR 一步降到 `memref`？** ① **职责解耦**：排查 IR 时一眼就能区分是“指针/mask 没分析出来”还是“lowering 写错了”；② **铺平第 6–9 章的路**：把矩形基址、stride 和有效区显式化后，RVV 连续访存、循环交换（`vlse32.v → vle32.v`）、Zvt `16×16` 矩阵 tile 和 DTCM 24 KiB 预算检查才有抓手；③ **安全兜底**：规则矩形走 `make_tptr`/`load`/`store`，不规则访存走 `gather`/`scatter`，不会卡死整个前端。
+
 ## 两个方言的接入点
 
 | 步骤 | 写在哪 | 通过后看到什么 |

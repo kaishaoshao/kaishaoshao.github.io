@@ -12,6 +12,25 @@
 > - **你要写进 `triton-coral/` 的主线代码**：`third_party/coral/backend/{driver.py, compiler.py, runtime_elf.py, runtime_abi.py, rtl_transport.py}`；
 > - **仅供对照/独立验证的 `examples/ch04/`**：完整可运行的 Python 参照驱动与 `rtl_transport.py`（其中 `run.py` 是提前验证 ABI/缓存的受限原型，无需照抄到 C++ 编译主线）。
 
+## 初学者导读：我们不是生成静态 ELF 吗？为什么还需要 JIT 运行时？
+
+这是一个非常核心的概念问题——**设备端代码本身确实是静态编译出来的裸机 ELF**，但 Triton 在 Python 侧的调用方式是动态的。第 4 章解决的是：**当用户写下 `kernel[grid](...)` 时，宿主 Python 怎么自动完成“编译、缓存、校验装载、传参执行和读回结果”**。
+
+| 层次 | 静态还是动态 | 具体行为 |
+| --- | --- | --- |
+| **单个 kernel 二进制** | **静态编译** | `kernel.o + start.o + entry.o` 链接成一个静态 `kernel.elf`，固定放进 8 KiB ITCM / 32 KiB DTCM |
+| **编译时机** | **JIT（首次调用时触发）** | 装饰 `@triton.jit def vector_add(X, Y, Z, N, BLOCK: tl.constexpr):` 时还不知道 `X` 是 `f32` 还是 `i32`、`BLOCK` 是 `16` 还是 `64`；直到真正调用 `vector_add[(2,)](x, y, z, 20, BLOCK=16)` 才拿签名 + `constexpr` 触发一次静态 ELF 编译 |
+| **每次 Launch** | **动态运行时调度** | 同一个已编译的静态 ELF，下次换**新数据、新 `N=37`、新 `grid=(3,1,1)`** 调用时不再重编，而是：① 查缓存复用 ELF、② 把数据写进 DTCM、③ 按 ABI 填好参数帧、④ 启动执行并读回结果 |
+
+所以 **JIT ≠ 把设备端改成解释器或动态链接**。对比第 2–3 章（需要手写测试脚本手动调 `triton.compile()` 和 `run_abi_v2_elf()`），第 4 章只是把这些胶水逻辑收编进 Triton 标准驱动接口：
+
+- **4.1**：`CoralDriver` / `CoralLauncher` 接管 `kernel[grid](...)`；`runtime_elf.py` 校验 ELF 段范围、不重叠、入口对齐与 `.bss` 清零后交给 `Core0RtlTransport`。
+- **4.2**：`DeviceBuffer` 管理 DTCM I/O 池生命周期（申请/读写/隔离非法句柄），并把 ABI 帧从 v2（68 B：3 指针 + 4 标量）扩到 v3（128 B：8 指针 + 12 标量）。
+- **4.3**：按 `(kernel, dtype, constexpr, 对齐/整除)` 缓存已编译好的静态 ELF，避免重复编译。
+- **4.4**：直接用标准 `kernel[grid](...)` 语法完成单核 G3 验收。
+
+> **什么时候可以不要第 4 章？** 如果只做**离线嵌入式部署**（提前确定所有算子、`dtype` 和 `BLOCK`），确实只需 `triton.compile()` 吐出 `.elf` 交给固件运行；但只要后续要接 **Triton 标准测试、PyTorch `torch.compile` 或 FlagGems**，上层框架都会默认走 `kernel[grid](...)` 与 `driver` 接口。
+
 ## 本章小节目录
 
 - [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[当前实施]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。

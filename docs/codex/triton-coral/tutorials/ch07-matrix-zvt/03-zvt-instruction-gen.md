@@ -52,7 +52,8 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
    ```
 2. **`third_party/coral/backend/compiler.py`**：
    - 将 [examples/ch07/matmul.c](../../examples/ch07/matmul.c)、[MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h) 与芯片仓库固定版本的 `zvt.c` 放入 `backend/runtime/`；
-   - 将 `matmul.c`（**默认不定义 `kernel_entry()`**，避免与 `entry.c` 冲突；仅 `examples/ch07/run.py` 独立测试夹具传入 `-DCORAL_STANDALONE_FIXTURE`）登记到 `_RUNTIME_EXTRA_SRCS`，将 `MatrixDescriptor.h` 登记到 `_RUNTIME_EXTRA_HEADERS`。按 7.4 的固定 SDK 构建方式生成 `zvt.o`，以 `coral_zvt_tile_entry` 为微内核入口，并将对象登记到 `_RUNTIME_EXTRA_OBJECTS`。这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
+   - 将 `matmul.c`（**默认不定义 `kernel_entry()`**，避免与 `entry.c` 冲突；仅 `examples/ch07/run.py` 独立测试夹具传入 `-DCORAL_STANDALONE_FIXTURE`）登记到 `_RUNTIME_EXTRA_SRCS`，将 `MatrixDescriptor.h` 登记到 `_RUNTIME_EXTRA_HEADERS`。编译 `zvt.o` 时必须显式传入 **`-Dkernel_entry=coral_zvt_tile_entry`**（否则会与 `entry.c` 的 `kernel_entry` 冲突！）以及 **`-Xclang -target-feature -Xclang +zvtbase -Xclang -target-feature -Xclang +zvt8e -Xclang -target-feature -Xclang +zvti8i32mm`**（对齐 `examples/ch07/run.py`），并将 `zvt.o` 登记到 `_RUNTIME_EXTRA_OBJECTS`。这样 7.2 生成的 `_mlir_ciface_coral_zvt_accumulate_i8` 就会在静态链接时自动解析，无需修改外部调用接口。
+   - **MVP 边界提示**：[LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 目前要求操作数由 `memref.alloc`/`alloca` 定义且为精确 `{16,32}×{32,16}→{16,16}`（INT8）或 `{16,16}`（FP16）identity 布局；来自函数参数或 `memref.subview` 的输入会回退到通用循环降级，`17×19×35` 尾块打包目前位于 `matmul.c` 夹具路径内；`zvt.c` 仅覆盖 signed INT8 `16×16×4`（不含 `flags.bzl` 中的 BF16 `Zvt` 路径）。
 
 ## 4. 测试与验证代码
 

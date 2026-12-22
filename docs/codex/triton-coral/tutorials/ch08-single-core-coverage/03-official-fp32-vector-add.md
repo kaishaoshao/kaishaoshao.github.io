@@ -4,6 +4,11 @@
 
 `S9-03` 把 Triton 官方 `python/tutorials/01-vector-add.py` 的原版 `add_kernel` 直接编译到 Coral 计算核并跑通数值与保护区验收。
 
+> **与第 2–6 章的分工说明**：
+> - **标量 RV32F 基线**：在 [2.4–3.1 节](../ch03-block-mask/01-vector-add-loop.md) 中已能直接编出标量 `fadd.s` 版 `add_kernel`；
+> - **RVV 向量版（`vfadd.vv`）**：完成第 6 章后，建议优先在 [6.3 节第 4 节](../ch06-vector-rvv/03-rvv-instructions.md#4-第-6-章收官实战用-rvv-跑通官方-01-vector-addpyvfaddvv-端到端闭环) 直接跑通 RVV 版官方 `01-vector-add.py` 并对比周期数与指令数；
+> - 本节（`8.3`）保留标量 RV32F 基线与官方教程汇总回归（`core0_gallery.py`）。注意若与 Ch06/Ch07 共用 `start.S`，应保留 `mstatus = 0x6600`（FS+VS）或 `0x60006600`（FS+VS+Zvt），不要回退成纯 `0x6000`。
+
 > **与第 2–3 章的直接承接（无需重复造轮子）**：
 > 在你已经完成的 [2.4 节](../ch02-scalar-single-core/04-full-scalar-and-scf.md)、[2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[3.0 节](../ch03-block-mask/00-abi-v2-program-context.md) 和 [3.1 节](../ch03-block-mask/01-vector-add-loop.md) 中，**正式后端已经原生具备跑通官方 FP32 `add_kernel` 的全部能力**：
 > - `2.4` 已支持 `*f32` 全局指针、`AddPtrLowering`、`arith.addf` 与带 `scf.if` 保护的 `Load/StoreLowering`；
@@ -84,7 +89,7 @@ report="$(mktemp -d /tmp/coral-fp32-qemu-XXXXXX)/report"
 | 检查项 | 通过条件 |
 | --- | --- |
 | **TTIR / LLIR** | FP32、`arith.addf`、共享 mask、条件跳转保护的 `load float` / `store float`（无越界读）。 |
-| **RV32F 反汇编** | `add_kernel` 可见 `fadd.s`。未证明 4 字节对齐时，LLVM 可以用 `lbu/sb` 拼拆 FP32。入口仍需启用 `mstatus.FS`，`kernel_entry` 在写完成前执行 `fence rw,rw`。 |
+| **RV32F 反汇编** | `add_kernel` 标量基线可见 `fadd.s`（RVV 版见 [6.3 节第 4 节](../ch06-vector-rvv/03-rvv-instructions.md#4-第-6-章收官实战用-rvv-跑通官方-01-vector-addpyvfaddvv-端到端闭环) 验证 `vfadd.vv`）。未证明 4 字节对齐时，LLVM 可以用 `lbu/sb` 拼拆 FP32。入口启用 `mstatus.FS`（合并 RVV/Zvt 后为 `0x6600` / `0x60006600`），`kernel_entry` 在写完成前执行 `fence rw,rw`。 |
 | **数值与边界** | 正式后端经 `Core0RtlTransport`（单核 RTL）核对 `BLOCK_SIZE=64/128` 的零 Grid、完整块、尾块和输出尾部哨兵。第 4 节再对照全假 mask、双侧哨兵、精确原地和错位重叠诊断。 |
 
 ## 4. 独立对照参考脚本（可选）

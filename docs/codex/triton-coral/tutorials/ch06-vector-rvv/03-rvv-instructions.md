@@ -100,6 +100,125 @@ PASS ch06 RVV codegen (18 opcodes, entry.o link OK): vsetvli=16, vle32.v=16, vse
 - 对 `signed sum` / `max` 保存同一装载 ELF 的反汇编和真实指令轨迹：执行 PC 必须落在当前 launch 区间，且能反向映射到 `.text` 可执行段的实际 RVV 机器码（详见 [证据协议](../../README.md#真实执行适配器协议版本2)）。
 - 仅出现 `vsetvli` 配置指令但无实际向量计算指令不予通过。
 
+## 4. 第 6 章收官实战：用 RVV 跑通官方 `01-vector-add.py`（`vfadd.vv` 端到端闭环）
+
+完成 6.1–6.3 后，你可以**不必等到 8.3**，直接拿 Triton 官方 `python/tutorials/01-vector-add.py` 的原版 `add_kernel` 在 `coral-rvv-sim`（`VLEN=128`, `ZVE32F_ON`）上跑一次 **RVV 向量版端到端验收**，并与第 3–4 章的标量 RV32F（`fadd.s`）版本对比周期数和指令数：
+
+> **关键切换检查（避免退回标量！）**：
+> 第 3.1 节的 `BlockLowering.cpp` 会把一维 `tensor<BLOCK x T>` 提前标量化进 `scf.for`。在本节验证 RVV 版 `add_kernel` 时，务必确认：
+> 1. `start.S` 已开启 `mstatus.FS | mstatus.VS`（`0x6600`）；
+> 2. `compiler.py` 已切到 `-march=rv32imf_zicsr_zve32f_zvl128b`；
+> 3. **开启 RVV 管线时跳过 3.1 的标量化 `BlockLowering`**，让 `add_kernel` 走 `Ch05 结构化 → RVVVectorizePipeline → CoralRV32VectorToLLVMPass`，否则反汇编只会看到标量 `fadd.s` 而非 `vfadd.vv`！
+
+将下面脚本保存为 `third_party/coral/unittest/L06/official_vector_add_rvv.py` 并运行：
+
+```python
+import os
+import re
+import struct
+import subprocess
+from pathlib import Path
+
+os.environ.setdefault("TRITON_BACKENDS_IN_TREE", "1")
+
+import triton
+import triton.language as tl
+from triton.backends.compiler import GPUTarget
+from triton.backends.coral.rtl_transport import DTCM_IO_BASE, run_abi_v2_elf
+from triton.compiler import ASTSource
+
+
+# 原版 Triton python/tutorials/01-vector-add.py 计算与访存逻辑（仅固定 n_elements 为运行时参数）。
+@triton.jit(do_not_specialize=("n_elements",))
+def add_kernel(x_ptr, y_ptr, output_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
+    pid = tl.program_id(axis=0)
+    block_start = pid * BLOCK_SIZE
+    offsets = block_start + tl.arange(0, BLOCK_SIZE)
+    mask = offsets < n_elements
+    x = tl.load(x_ptr + offsets, mask=mask)
+    y = tl.load(y_ptr + offsets, mask=mask)
+    output = x + y
+    tl.store(output_ptr + offsets, output, mask=mask)
+
+
+def pack_f32(vals):
+    return struct.pack(f"<{len(vals)}f", *vals)
+
+
+def unpack_f32(raw):
+    return list(struct.unpack(f"<{len(raw) // 4}f", raw))
+
+
+sdk = Path(os.environ.get("CORAL_LLVM_ROOT",
+                          Path.home() / "work/coral/coralnpu-compiler/out/llvm-zvt/install"))
+out_dir = Path("/tmp/coral-ch06-vecadd")
+out_dir.mkdir(parents=True, exist_ok=True)
+target = GPUTarget("coral", "coral-rv32", 1)
+guard_val = -9999.0
+
+for block_size in (64, 128):
+    source = ASTSource(
+        add_kernel,
+        {"x_ptr": "*fp32", "y_ptr": "*fp32", "output_ptr": "*fp32", "n_elements": "i32"},
+        constexprs={"BLOCK_SIZE": block_size},
+    )
+    compiled = triton.compile(source, target=target)
+    elf = compiled.asm["elf"]
+    elf_path = out_dir / f"add_kernel_rvv_b{block_size}.elf"
+    elf_path.write_bytes(elf)
+
+    # 1) 静态证据：确认真正生成 RVV 1.0 (Zve32f) 向量指令，而非标量 fadd.s 回退。
+    dis = subprocess.check_output(
+        [str(sdk / "bin/llvm-objdump"), "-d", "--mattr=+m,+f,+zve32f,+zvl128b", str(elf_path)],
+        text=True,
+    )
+    assert re.search(r"\bvseti?vli\b", dis), "missing vsetvli/vsetivli"
+    assert re.search(r"\bvle32\.v\b", dis), "missing vle32.v"
+    assert re.search(r"\bvfadd\.vv\b", dis), "expected RVV vfadd.vv (check BlockLowering bypass)"
+    assert re.search(r"\bvse32\.v\b", dis), "missing vse32.v"
+
+    # 2) 动态 RTL 实跑（覆盖非整除尾块 + 4 个尾部哨兵保护，远小于 20 KiB DTCM 数据池）。
+    for n in (37, 100):
+        grid_x = (n + block_size - 1) // block_size
+        xs = [float(i) * 0.5 - 3.0 for i in range(n)]
+        ys = [float(i) * 1.25 + 1.0 for i in range(n)]
+        guards = 4
+        init_out = [guard_val] * (n + guards)
+        stride = ((n + guards) * 4 + 15) & ~15
+        x_addr = DTCM_IO_BASE
+        y_addr = x_addr + stride
+        out_addr = y_addr + stride
+        out_off = out_addr - DTCM_IO_BASE
+
+        io_buf = bytearray(out_off + (n + guards) * 4)
+        io_buf[0 : n * 4] = pack_f32(xs)
+        io_buf[stride : stride + n * 4] = pack_f32(ys)
+        io_buf[out_off : out_off + (n + guards) * 4] = pack_f32(init_out)
+
+        for pid_x in range(grid_x):
+            res = run_abi_v2_elf(
+                elf,
+                bindings=[x_addr, y_addr, out_addr],
+                scalars=[n],
+                io_payload=bytes(io_buf),
+                io_base=DTCM_IO_BASE,
+                program_id=(pid_x, 0, 0),
+                num_programs=(grid_x, 1, 1),
+            )
+            assert res.done == 1
+            out_bytes = res.read_bytes(out_addr, (n + guards) * 4)
+            init_out = unpack_f32(out_bytes)
+            io_buf[out_off : out_off + (n + guards) * 4] = out_bytes
+
+        expected = [a + b for a, b in zip(xs, ys)]
+        assert init_out[:n] == expected, (block_size, n, init_out[:5], expected[:5])
+        assert init_out[n:] == [guard_val] * guards, "tail guard corrupted!"
+        print(f"PASS ch06 RVV 01-vector-add: BLOCK={block_size}, N={n}, grid={grid_x}, "
+              f"last_cycles={res.core_cycles}, last_insns={res.retired_instructions}")
+```
+
+> **和 8.3 节的分工**：本节验收的是 **RVV 向量版（`vle32.v` / `vfadd.vv` / `vse32.v`）** `01-vector-add.py`；[8.3 节](../ch08-single-core-coverage/03-official-fp32-vector-add.md) 则保留 **标量 RV32F（`fadd.s`）基线对照** 与官方教程汇总回归（`core0_gallery.py`），你可以直接对比两者的 `core_cycles` / `retired_insns` 看到 RVV 向量化的加速比。
+
 ---
 
 ## 导航

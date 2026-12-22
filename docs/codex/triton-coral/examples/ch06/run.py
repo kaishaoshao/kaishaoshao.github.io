@@ -46,15 +46,17 @@ def main():
         run(tools / "FileCheck", EXAMPLES / "ir_checks.txt", f"--check-prefix={prefix}",
             f"--input-file={ttir / (case + '.0.ttir')}")
     elf = out / "rvv-linux.elf"
-    flags = ("--target=riscv32-unknown-elf", "-march=rv32im_zicsr_zve32x_zvl128b",
+    flags = ("--target=riscv32-unknown-elf", "-march=rv32imf_zicsr_zve32f_zvl128b",
              "-mabi=ilp32", "-O2", "-mno-relax", "-nostdlib", "-ffreestanding",
-             "-fno-stack-protector", "-msmall-data-limit=0", "-I", DEVICE)
+             "-fno-stack-protector", "-msmall-data-limit=0",
+             "-DCORAL_STANDALONE_FIXTURE", "-I", DEVICE)
     run(tools / "clang", *flags, f"--ld-path={tools / 'ld.lld'}", "-Wl,-T," + str(DEVICE / "linux_link.ld"),
         DEVICE / "linux_start.S", DEVICE / "linux_harness.c", HERE / "collectives.c", "-o", elf)
-    listing = run(tools / "llvm-objdump", "-d", "--mattr=+m,+zve32x,+zvl128b", elf,
+    listing = run(tools / "llvm-objdump", "-d", "--mattr=+m,+f,+zve32f,+zvl128b", elf,
                   capture_output=True, text=True).stdout
     (out / "rvv.dis").write_text(listing)
-    required = ("vredsum.vs", "vredmax.vs", "vle32.v", "vslideup.vx", "vse32.v")
+    required = ("vredsum.vs", "vredmax.vs", "vle32.v", "vslideup.vx", "vse32.v",
+                "vmseq.vx", "vfirst.m")
     assert all(re.search(rf"\b{re.escape(op)}\b", listing) for op in required)
 
     results = {}

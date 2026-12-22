@@ -1,20 +1,20 @@
 # 第 6 章：向量归约、前缀扫描与 RVV 指令生成（阶段 S5）
 
-围绕目标物理 VLEN 与动态 VL 建立向量化语义，实现 sum/max、并列 argmax 与整数前缀扫描，并将设备 RVV 指令证据纳入验收。
+围绕目标物理 VLEN 与动态 VL 建立向量化语义，实现 `sum`/`min`/`max`/`umin`/`umax`/`and`/`or`/`xor`、FP32 有序归约、向量化并列 `argmax`/`argmin` 与整数前缀扫描，并将真实设备 RVV 指令证据与 CoralNPU 硬件支持矩阵纳入验收。
 
-> **可运行性**：`examples/ch06/` 的 22 项 RVV 检查可直接运行；在 `VLEN=128` 下可直接用 `check_rvv_codegen.py` + Coral 单核 RTL（`coral-rvv-sim` 本身即支持 RVV 1.0 VLEN=128）验证，无需额外安装 QEMU 7.2。
+> **可运行性**：`examples/ch06/check_rvv_codegen.py` 可直接在锁定 LLVM 24 SDK 下验证 **18 条真实 RVV 1.0（`Zve32f`）指令**、`collectives.o + entry.o` 无冲突静态链接、两份 C++ MLIR Pass（`-std=c++20 -Wall -Wextra -Werror`）以及统一 32-bit `index` 的 MLIR → RV32V 降级；若安装支持 RVV 1.0 的 QEMU 7.2+，还可运行 `examples/ch06/run.py`（`-DCORAL_STANDALONE_FIXTURE`）完成 `VLEN=128/256` 共 22 项检查。
 >
-> **本章定位**：设计规范 + 独立 C/RVV 参考原型：`examples/ch06/` 提供直接用 Clang 编译的 RVV 1.0 参考内核与 `RVVVectorizePipeline.cpp`，可在 Coral 单核 RTL（VLEN=128）或可选多 VLEN 仿真下验证；正式 MLIR→RVV lowering 随后端主线接入。
-
+> **真实 RTL ISA 说明**：虽然 `coralnpu` 仓库顶层 README 仍写着旧的 `Zve32x`，但核对 `hdl/chisel/src/coralnpu/flags.bzl` 后确认 `rvv_core_mini_axi_sim`（`coral-rvv-sim`）实际以 **`-DVLEN_128 -DZVE32F_ON --enableRvv=True --enableFloat=True --enableZfbfmin=True --enableVectorBf16=True`** 构建（支持单精度向量浮点，宽化浮点 `vfw*` 仍在译码期 trap）。完整支持/非法清单见 [6.3 节指令映射表](03-rvv-instructions.md#coralnpu-真实支持-vs-非法-rvv-指令映射总表)。
+>
 > **动手边界（初学者必看）**：
-> - **你要写进 `triton-coral/` 的主线代码**：`start.S`（开启 `mstatus.VS`）、`compiler.py`（追加 `_zve32x_zvl128b`）与 `CoralReduceToRvvPass.cpp`（见 6.1–6.2）；
-> - **仅供对照/独立验证的 `examples/ch06/`**：`collectives.c`（独立 C/RVV 归约与扫描叶函数参考）与 `check_rvv_codegen.py`（RVV 1.0 反汇编验证）。
+> - **你要写进 `triton-coral/` 的主线代码**：`start.S`（开启 `mstatus.VS`，`0x6600`）、`compiler.py`（追加 `_zve32f_zvl128b`）、`RVVVectorizePipeline.cpp`、`CoralReduceToRvvPass.cpp` 与无 `kernel_entry` 冲突的 `collectives.c`（见 6.1–6.2）；
+> - **仅供对照/独立验证的 `examples/ch06/`**：`collectives.c`（纯叶函数库，传 `-DCORAL_STANDALONE_FIXTURE` 时才启用独立测试 `kernel_entry`）与 `check_rvv_codegen.py`（18 指令编码 + C++ 编译 + 链接自检）。
 
 ## 本章小节目录
 
-- [6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md) `[待工程落地]`：区分逻辑 `BLOCK`、物理 `VLEN`、`vl` 与逐 lane 掩码，验证 Vector IR lowering。
-- [6.2 节：实现 sum/max、并列 argmax 与整数扫描](02-reduce-scan.md) `[待工程落地]`：实现连续一维 i32 归约、最左并列 argmax 与分段前缀扫描。
-- [6.3 节：把设备指令证据纳入向量阶段的累计验收](03-rvv-instructions.md) `[待工程落地]`：在 128/256-bit VLEN 下核对反汇编与输出，并通过 G5 指令轨迹门禁。
+- [6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md) `[待工程落地]`：区分逻辑 `BLOCK`、物理 `VLEN`、`vl` 与逐 lane 掩码，修复 LLVM 24 统一 32-bit `index` 的 `CoralRV32VectorToLLVMPass`。
+- [6.2 节：实现归约、向量化并列 argmax/argmin 与整数扫描](02-reduce-scan.md) `[待工程落地]`：提供可安全静态链接的 `collectives.c` 设备叶函数库（`vmseq.vx + vfirst.m`、整数全集 + `zve32f` 浮点归约）与修正版 `CoralReduceToRvvPass.cpp`。
+- [6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](03-rvv-instructions.md) `[待工程落地]`：补齐 CoralNPU 真实支持 vs 非法 RVV 指令映射总表，验证 18 条 RVV 指令、无冲突链接与 G5 指令轨迹门禁。
 
 ## 导航
 

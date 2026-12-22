@@ -29,6 +29,17 @@ class CoralUtils:
         if shared:
             raise ValueError("NC_UNSUPPORTED_SHARED")
         entry, segments = decode_elf(elf)
+        # coral_bss_guard: 若 ELF 静态 .bss 越过默认 IO 起始地址（如 03-matmul 9096 B），
+        # 动态抬高 session.free_windows[0] 下界，避免输入缓冲覆盖 .bss。
+        if self.session is not None and self.session.free_windows:
+            lo, hi = self.session.free_windows[0]
+            dtcm_end = max(
+                (seg["address"] + seg["memsz"] for seg in segments if 0x10100 <= seg["address"] < hi),
+                default=lo,
+            )
+            safe_base = max(lo, (dtcm_end + 63) & ~63)
+            if lo < safe_base < hi:
+                self.session.free_windows[0] = (safe_base, hi)
         image = (self.session, entry, segments, sha256(elf).hexdigest())
         # Triton 此处需要 module、function、n_regs、n_spills、n_max_threads。
         # image 只持有宿主数据。装载留到非空 Grid 的真正启动。

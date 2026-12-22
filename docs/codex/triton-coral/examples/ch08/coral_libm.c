@@ -164,3 +164,50 @@ float asinf(float x) {
   float res = half_pi - s * poly;
   return (x < 0.0f) ? -res : res;
 }
+
+/* Software IEEE-754 binary32 <-> binary16 conversion for 03-matrix-multiplication.py */
+uint16_t coral_f32_to_f16(float x) {
+  uint32_t u;
+  __builtin_memcpy(&u, &x, 4);
+  uint32_t sign = (u >> 16) & 0x8000u;
+  int32_t exp = (int32_t)((u >> 23) & 0xFFu) - 127 + 15;
+  uint32_t mant = u & 0x7FFFFFu;
+  if (exp <= 0) {
+    if (exp < -10) return (uint16_t)sign;
+    mant = (mant | 0x800000u) >> (1 - exp);
+    return (uint16_t)(sign | ((mant + 0x1000u) >> 13));
+  }
+  if (exp >= 31) {
+    if ((u & 0x7FFFFFFFu) > 0x7F800000u) return (uint16_t)(sign | 0x7E00u);
+    return (uint16_t)(sign | 0x7C00u);
+  }
+  uint32_t round_bit = mant & 0x1FFFu;
+  mant >>= 13;
+  if (round_bit > 0x1000u || (round_bit == 0x1000u && (mant & 1u))) {
+    if (++mant == 0x400u) { mant = 0; if (++exp >= 31) return (uint16_t)(sign | 0x7C00u); }
+  }
+  return (uint16_t)(sign | ((uint32_t)exp << 10) | mant);
+}
+
+float coral_f16_to_f32(uint16_t h) {
+  uint32_t sign = ((uint32_t)(h & 0x8000u)) << 16;
+  uint32_t exp = (h >> 10) & 0x1Fu;
+  uint32_t mant = h & 0x3FFu;
+  uint32_t u;
+  if (exp == 0) {
+    if (mant == 0) { u = sign; }
+    else {
+      exp = 1;
+      while (!(mant & 0x400u)) { mant <<= 1; --exp; }
+      mant &= 0x3FFu;
+      u = sign | ((exp + 127 - 15) << 23) | (mant << 13);
+    }
+  } else if (exp == 31) {
+    u = sign | 0x7F800000u | (mant << 13);
+  } else {
+    u = sign | ((exp + 127 - 15) << 23) | (mant << 13);
+  }
+  float f;
+  __builtin_memcpy(&f, &u, 4);
+  return f;
+}

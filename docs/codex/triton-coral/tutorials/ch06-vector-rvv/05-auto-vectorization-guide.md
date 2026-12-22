@@ -91,7 +91,23 @@ third_party/coral/lib/
     └── CoralOpt/              # Ch08.5: 8 个单核优化 Pass
 ```
 
-> **`driver.py` 防撞提示**：对于静态 `.bss` 较大的内核（如 `03-matmul` 的 `9096 B`），`load_binary()` 必须扫描 ELF 中 `[0x10100, 0x17000)` 段的结束地址，将 `session.free_windows[0]` 的起始地址抬高到 `max(DTCM_IO_BASE, align_up(dtcm_end, 64))`，避免默认 `0x12000` 输入缓冲踩坏 `.bss`。
+> **`driver.py` 防撞提示**：对于静态 `.bss` 较大的内核（如 `03-matmul` 的 `9096 B`），`load_binary()` 必须扫描 ELF 中 `[0x10100, 0x17000)` 段的结束地址，将 `session.free_windows[0]` 的起始地址抬高到 `max(DTCM_IO_BASE, align_up(dtcm_end, 64))`，避免默认 `0x12000` 输入缓冲踩坏 `.bss`（已同步到 [examples/ch04/driver.py](../../examples/ch04/driver.py)）。
+
+### 教程 `examples/` ↔ 远程 `compiler-1`（`b8e242b8de`）一一对应表
+
+| 本教程 `docs/codex/triton-coral/examples/` | 远程 `triton-coral/third_party/coral/` | 职责 |
+| --- | --- | --- |
+| [ch04/driver.py](../../examples/ch04/driver.py) | `backend/driver.py` | 含 `coral_bss_guard`（按 `seg["address"] + seg["memsz"]` 防撞） |
+| [ch06/BlockRvvLowering.cpp](../../examples/ch06/BlockRvvLowering.cpp) | `lib/Transforms/Vectorize/BlockRvvLowering.cpp` | 路径 A：1D 连续张量显式 `vector<4×T>` + `MaskedLoad/Store` |
+| [ch06/RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp) | `lib/Transforms/Vectorize/RVVVectorizePipeline.cpp` | 路径 B：Ch06 `Linalg → Vector → RVV` 参考 Pass（已入 CMake） |
+| [ch06/CoralReduceToRvvPass.cpp](../../examples/ch06/CoralReduceToRvvPass.cpp) | `lib/Transforms/Vectorize/CoralReduceToRvvPass.cpp` | 路径 B：Ch06 归约向量化参考 Pass（已入 CMake） |
+| [ch07/Block2DDotLowering.cpp](../../examples/ch07/Block2DDotLowering.cpp) | `lib/Transforms/Tile/Block2DDotLowering.cpp` | 2D Tile + `expand_dims/broadcast` + `tt.dot` RVV `vfmacc.vf` |
+| [ch07/test_official_matmul_rtl.py](../../examples/ch07/test_official_matmul_rtl.py) | `unittest/L07/test_official_matmul_rtl.py` | 官方 `03-matmul` Live RTL 测试 |
+| [ch08/Structured1DBlockLowering.cpp](../../examples/ch08/Structured1DBlockLowering.cpp) | `lib/Transforms/Vectorize/BlockLowering.cpp` | 路径 C + `scf.for`/`tt.reduce`/`math.*`/`tt.extern` 结构化 1D 降级 |
+| [ch08/coral_libm.c](../../examples/ch08/coral_libm.c) | `backend/runtime/coral_libm.c` | 13 个 `f32` 数学函数 + IEEE-754 `f32↔f16` 转换 |
+| [ch08/freestanding_mem.c](../../examples/ch08/freestanding_mem.c) | `backend/runtime/freestanding_mem.c` | 裸机 `memset` / `memcpy`（`05-layer-norm` 必需） |
+| [ch08/test_official_and_flaggems_rtl.py](../../examples/ch08/test_official_and_flaggems_rtl.py) | `unittest/L08/test_official_and_flaggems_rtl.py` | 官方 `01/02/04/05/07` + 5 个 FlagGems 风格算子 Live RTL 测试 |
+| [ch08/test_upstream_flaggems_rtl.py](../../examples/ch08/test_upstream_flaggems_rtl.py) | `unittest/L08/test_upstream_flaggems_rtl.py` | 真实上游 `FlagOpen/FlagGems` Live RTL 测试 |
 
 ---
 

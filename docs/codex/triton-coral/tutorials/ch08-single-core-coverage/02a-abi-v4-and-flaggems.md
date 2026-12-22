@@ -31,18 +31,22 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 | **无原生 FP16/超越指令** | 超越函数经 `ConvertMathToLibmPass` + `libdevice.py` 收口到 [8.1 节 `libcoral_math.a`](01-type-op-extension.md)；FP16 点积经 [7.2 节 `coral.tile_mma`](../ch07-matrix-zvt/02-tile-representation.md) 路由到 `HalfMatmul.c` 软件基线。 |
 | **9+ 指针形参算子** | `select_abi_version()` 自动切入 `NcKernelArgsV4` 变长参数表；锁式反向若目标不支持跨核原子则拆分为两阶段无锁规约。 |
 
-### B2. 真实上游 `FlagOpen/FlagGems`（`1636f35`）Live RTL 实测表
+### B2. 真实上游 `FlagOpen/FlagGems`（`1636f35`）Live RTL 实测表（10/10 全通过）
 
-在 `compiler-1` 浅克隆上游 `FlagOpen/FlagGems`（`src/flag_gems/ops/`）后，直接抽取原始 `@triton.jit` 源码通过 `triton-coral` 编译并在 `coral-rvv-sim` 上实测（见远程 `third_party/coral/unittest/L08/test_upstream_flaggems_rtl.py`）：
+在 `compiler-1`（`b8e242b8de`）浅克隆上游 `FlagOpen/FlagGems`（`src/flag_gems/ops/`）后，直接抽取原始 `@triton.jit` 源码通过 `triton-coral` 编译并在 `coral-rvv-sim` 上实测（对应本仓 [test_upstream_flaggems_rtl.py](../../examples/ch08/test_upstream_flaggems_rtl.py)）：
 
-| 上游算子 | 规模 / 协议 | ELF 体积 | `max_err` | `core_cycles` | `retired_insns` |
-| --- | --- | ---: | ---: | ---: | ---: |
-| `relu.py::relu_forward` | `N=32`, ABI v2 | `5480 B` | `9.54e-08` | `475` | `281` |
-| `gelu.py::gelu_none` | `N=32`, ABI v2 | `10128 B` | `1.69e-07` | `13800` | `9434` |
-| `add.py::add_func` | `N=32`, ABI v2 | `5480 B` | `1.91e-07` | `543` | `299` |
-| `rms_norm.py::rms_norm_kernel` | `2×16`, ABI v3 | `7432 B` | `8.88e-08` | `12449` | `9356` |
-| `layernorm.py::layer_norm_persistent_kernel` | `2×16`, ABI v3 | `7700 B` | `1.26e-07` | `14520` | `10322` |
-| `softmax.py::softmax_kernel_inner` | `2×17`, ABI v2 | `9988 B` | `1.03e-07` | `14550` | `9886` |
+| 上游算子 | 规模 / 协议 | `.text / .bss` | `max_err` | `cycles / insns` | 真实命中的 RVV / RV32 指令 |
+| --- | --- | ---: | ---: | ---: | --- |
+| `relu.py::relu_forward` | `N=32`, v2 | `256 B / 0 B` | `9.54e-08` | `475 / 281` | `vle32.v, vmerge.vvm, vse32.v, vsetivli, vsetvli` |
+| `add.py::add_func` | `N=32`, v2 | `256 B / 0 B` | `1.91e-07` | `543 / 299` | **`vfadd.vv`**, `vle32.v, vse32.v, vsetivli, vsetvli` |
+| `abs.py::abs_func` | `N=32`, v2 | `1024 B / 0 B` | **`0.00e+00`** | `3621 / 2690` | `vle32.v, vle8.v, vse32.v, vsetvli` |
+| `gelu.py::gelu_none` | `N=32`, v2 | `4864 B / 0 B` | `1.69e-07` | `13800 / 9434` | **`vfadd.vv, vfmul.vv`**, `vle32.v, vle8.v, vse32.v` + `f*.s` |
+| `rms_norm.py::rms_norm_kernel` | `2×16`, v3 | `2048 B / 0 B` | `8.88e-08` | `12449 / 9356` | **`vfredosum.vs, vfmul.vv`**, `vle32.v, vle8.v, vse32.v` + `f*.s` |
+| `layernorm.py::layer_norm_persistent_kernel` | `2×16`, v3 | `2304 B / 0 B` | `1.26e-07` | `14520 / 10322` | **`vfredosum.vs, vfadd.vv, vfmul.vv, vfsub.vv`**, `vle32.v, vle8.v, vse32.v` + `f*.s` |
+| `softmax.py::softmax_kernel_inner` | `2×17`, v2 | `4864 B / 0 B` | `1.03e-07` | `14402 / 9868` | **`vfredmax.vs, vfredosum.vs, vfsub.vv, vfdiv.vv, vmerge.vvm`** + `f*.s` |
+| `exp.py::exp_func` | `N=32`, v2 | `4352 B / 0 B` | `1.36e-05` | `9336 / 6682` | `vle32.v, vle8.v, vse32.v` + `f*.s`（`expf` 标量） |
+| `sin.py::sin_func` | `N=32`, v2 | `4352 B / 0 B` | `1.04e-04` | `8971 / 6412` | `vle32.v, vle8.v, vse32.v` + `f*.s`（`sinf` 标量） |
+| `cos.py::cos_func` | `N=32`, v2 | `4352 B / 0 B` | `1.57e-04` | `9238 / 6482` | `vle32.v, vle8.v, vse32.v` + `f*.s`（`cosf` 标量） |
 
 > **当前仍未覆盖的上游 `FlagGems` 类别**：9+ 指针反向算子（待接 ABI v4）、`fp16`/`bf16`/`fp8`/`fp64` 算术、2D `reduce(axis=0/1)`/`trans`/`reshape`、`gather`/`scatter`/原子操作、以及其余冷门 `libdevice` 函数。
 

@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | `01-vector-add.py`（`add_kernel`） | **PASS（Live RTL, RVV）** | `N=37`: `5484 B` / `0` / **`439` cycles** / `315` insns（相对 scalar 最高 **5.82×**，见 6.4 节） |
 | `02-fused-softmax.py`（`softmax_kernel`） | **PASS（Live RTL）** | `3×17`: `10240 B` / **`1.03e-07`** / `21874` cycles / `14155` insns（接 `coral_libm.c` + 1D `scf.for`/`tt.reduce`） |
-| `03-matrix-multiplication.py`（`matmul_kernel`） | **PASS（Live RTL）** | `16×16×16`: `14844 B`（`.text=5888 B <= 8 KiB`, `.bss=9096 B`） / **`0.00e+00`** / `114051` cycles / `72366` insns（需 `-Oz -fno-unroll-loops`，IO 基址 `0x14000`） |
+| `03-matrix-multiplication.py`（`matmul_kernel`） | **PASS（Live RTL）** | `16×16×16`: `14844 B`（`.text=5888 B <= 8 KiB`, `.bss=9096 B`） / **`0.00e+00`** / 标量 `114051` → **RVV `vfmacc.vf` `66522` cycles（1.71×）** / `48193` insns（`-Oz -fno-unroll-loops`） |
 | `04-low-memory-dropout.py`（`_dropout`） | **PASS（Live RTL, RVV）** | `ch08/core0_gallery.py` 4/4 全绿（`vector.add.b64/b128`、`dropout.mask`、`pdl.disabled`） |
 | `04-low-memory-dropout.py`（`_seeded_dropout`） | **PASS（RV32 ELF）** | `6256 B` RV32IMF ELF（Philox 10 轮 RNG，`tt.mulhiui` → 64 位无符号乘高 32 位） |
 | `05-layer-norm.py`（`_layer_norm_fwd_fused`） | **PASS（Live RTL, ABI v3）** | `2×16`: `9484 B` / **`1.69e-07`** / `27045` cycles / `19300` insns（需 `freestanding_mem.c` `memset`/`memcpy`） |

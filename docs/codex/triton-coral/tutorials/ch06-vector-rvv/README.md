@@ -16,6 +16,7 @@
 - [6.2 节：实现归约、向量化并列 argmax/argmin 与整数扫描](02-reduce-scan.md) `[待工程落地]`：提供可安全静态链接的 `collectives.c` 设备叶函数库（`vmseq.vx + vfirst.m`、整数全集 + `zve32f` 浮点归约）与修正版 `CoralReduceToRvvPass.cpp`。
 - [6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](03-rvv-instructions.md) `[待工程落地]`：补齐 CoralNPU 真实支持 vs 非法 RVV 指令映射总表，验证 18 条 RVV 指令、无冲突链接与 G5 指令轨迹门禁。
 - [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](04-official-vector-add-rvv.md) `[待工程落地]`：提供独立脚本 `examples/ch06/official_vector_add_rvv.py`，在 `coral-rvv-sim` 上对照标量 RV32F（`fadd.s`）与 RVV 1.0（`vfadd.vv`）完成官方源码闭环。
+- [6.5 节：自动向量化完全指南（三条路径、目录分层与 `vfmacc.vf` 实战）](05-auto-vectorization-guide.md) `[本地已验证]`：对比 `BlockRvvLowering` / `RVVVectorizePipeline` / LLVM `LoopVectorize` 三条路径，给出 7 个官方算子反汇编画像、`03-matmul` `vfmacc.vf`（**1.71×**）实战与 `third_party/coral/lib/` 推荐分层。
 
 ## 导航
 

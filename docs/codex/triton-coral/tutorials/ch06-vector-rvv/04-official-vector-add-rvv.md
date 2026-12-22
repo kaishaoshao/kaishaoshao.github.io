@@ -239,6 +239,6 @@ TRITON_ALWAYS_COMPILE=1 .venv/bin/python -B \
 ## 导航
 
 - 上一节：[6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](03-rvv-instructions.md)
-- 下一章：[7.1 节：提供 Coral 真实 dot 形状和类型契约](../ch07-matrix-zvt/01-dot-contract.md)
+- 下一节：[6.5 节：自动向量化完全指南（三条路径、目录分层与 `vfmacc.vf` 实战）](05-auto-vectorization-guide.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

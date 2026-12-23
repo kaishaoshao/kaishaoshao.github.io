@@ -43,6 +43,27 @@ TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/te
 
 ---
 
+### 进阶仿真命令（按需执行）
+
+```bash
+# 对比 direct（旧直降 RVV） vs structured（中端 SliceFusion，快 2.14x-2.39x）
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_structured_pipeline_rtl.py
+
+# 跑 Ch08.5 全部 8 项优化 Pass（Opt1-Opt8）成对 Live RTL 性能基准
+.venv/bin/python -u -B third_party/coral/unittest/L08/bench_opt_passes_rtl.py
+
+# 跑 IEEE-754 / FlagGems 数值精度验收（nextafter err=0.0, isnan/isinf 逐位）
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_flaggems_accuracy_and_structured_rtl.py
+
+# 跑官方 03-matrix-multiplication.py（single-tile 57,462 cycles；multi-tile 需放宽超时）
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L07/test_official_matmul_rtl.py
+
+# 手动切换流水线模式
+CORAL_PIPELINE=direct     .venv/bin/python ...   # 强制直降 RVV
+CORAL_PIPELINE=structured .venv/bin/python ...   # 强制结构化中端（仅限 1D 仿射核）
+CORAL_PIPELINE=auto       .venv/bin/python ...   # 默认：自动预检分派，零噪音回退
+```
+
 ## 第 3 步：单核正式版 v1.0 核心实测成绩单（`coral-rvv-sim` Live RTL）
 
 | 测试项 | 标量 / 旧基线 | 默认 `CORAL_PIPELINE=auto` | 提升 / 精度 |

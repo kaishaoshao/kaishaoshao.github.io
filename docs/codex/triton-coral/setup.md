@@ -151,6 +151,47 @@ ls -lh out/coral-sim/bin/coral-rvv-sim
 
 > 首次构建会自动下载 Bazel 并编译 Verilator RTL，约需 5–10 分钟；若报错 `fatal error: lz4.h: No such file or directory`，执行 `sudo apt install -y liblz4-dev zlib1g-dev` 后重跑即可。如果只是先学习第 1.1–2.5 节（纯编译器与 ELF 生成），也可以等到进入 2.6 节前再执行本步。
 
+## 5.6 怎么跑仿真：两种 Verilator RTL 仿真器对照
+
+CoralNPU 官方仓库包含两套**不同构建配置**的 Verilator RTL 仿真器：
+
+| 仿真器 | 构建配置（`flags.bzl`） | 支持指令 | 用途 |
+| --- | --- | --- | --- |
+| **`coral-rvv-sim`**（默认） | `RVV_CORE_MINI_AXI_VOPTS`（`-DVLEN_128 -DZVE32F_ON`） | `RV32IMF_Zicsr_Zve32f`（**不含 `-DZVT_ON`**） | 跑通第 2.6–9 章全部单核 JIT、中端管线、`01–05/07` 与 FlagGems |
+| **`smoke_die_vme`**（Zvt 专用） | `VME_CORE_MINI_AXI_VOPTS`（加 `--enableVme=True -DZVT_ON -DZVTBF16FMM_ON`） | 上述全部 + **真实 Zvt 矩阵指令**（`vtmms.tvv` / `vtfmm.tvv`） | 实跑 `coral_zvt.S` 与官方 `zvt.c`（需装 `bazel` + `verilator` + `java`） |
+
+### 跑单核 RVV 仿真（`coral-rvv-sim`）
+
+```bash
+export TRITON_DEFAULT_BACKEND=coral
+export TRITON_BACKENDS_IN_TREE=1
+export CORAL_LLVM_ROOT=/path/to/llvm-zvt/install
+export CORAL_RTL_SIM=/path/to/coral-sim/bin/coral-rvv-sim
+export CORAL_ENABLE_RVV=1
+# 可选：auto（默认，1D 仿射核走 structured）/ structured / direct
+export CORAL_PIPELINE=auto
+
+# 方式 A：直接跑教程回归脚本
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L04/test_jit_rtl.py
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_official_and_flaggems_rtl.py
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_structured_pipeline_rtl.py
+TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_flaggems_accuracy_and_structured_rtl.py
+
+# 方式 B：直接调用 coral-rvv-sim 跑单个已注入 ABI 帧的裸机 ELF
+"$CORAL_RTL_SIM" /path/to/core0.elf --cycles=200000 --dump_memory=/tmp/memory.bin
+```
+
+### 跑 Zvt 矩阵仿真（`smoke_die_vme`）
+
+```bash
+# 1) 在装有 Bazel 9.1.0 + Verilator + Java 的构建机上（coralnpu 分支 feat/ncoral-dma-events-zvt）
+python3 experiments/multicore/tools/die/build_sim.py --vme --jobs 12
+# 产物：bazel-bin/experiments/multicore/smoke_die_vme
+
+# 2) 在无 Verilator 的机器上验证真实 Zvt ELF 编码与 K-major 参考数值
+.venv/bin/python -u -B third_party/coral/unittest/L07/test_zvt_codegen_e2e.py
+```
+
 ## 6. 环境变量与验收
 
 把下面写入 `~/.coral-env`，每个新终端 `source ~/.coral-env`：
@@ -197,7 +238,7 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 | LLVM | `24.0.0git`（`iree-org/llvm-project` `6cce5bca3b` + Zvt 补丁） | `coralnpu-compiler/third_party/llvm-project` |
 | Triton | 3.9.0 | `-DTRITON_VERSION=3.9.0` |
 | nanobind | 2.10.2 | 由 `python/requirements.txt` 锁定 |
-| triton-coral | `dev/triton-coral`；1.1 基线 `4f045a9d77` | |
+| triton-coral | 练习分支 `dev/triton-coral`（1.1 基线 `4f045a9d77`）；**完整单核 v1.0 分支 `coral-tutorial-v1 @ b98c48a8eb`** | 默认 `CORAL_PIPELINE=auto` |
 | coralnpu | 第 1、7、10–12 章引用 `f9ab975c` | |
 | coralnpu-compiler | `5c68026` | Zvt LLVM 补丁 |
 | QEMU | 7.2.0（静态） | 仅 RVV 测试需要 |

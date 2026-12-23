@@ -163,9 +163,12 @@ def short_err(exc: Exception) -> str:
     txt = str(exc)
     for line in txt.splitlines():
         s = line.strip()
-        if any(k in s for k in ("error:", "NameError", "TypeError", "AttributeError", "undefined symbol", "overflowed", "Unsupported")):
+        if not s or set(s) <= {"^", "~", " "}:
+            continue
+        if any(k in s for k in ("error:", "NameError", "TypeError", "AttributeError", "ValueError", "undefined symbol", "overflowed", "Unsupported", "cannot convert")):
             return s[:140]
-    return f"{type(exc).__name__}: {txt.splitlines()[-1][:110] if txt else ''}"
+    non_caret = [l.strip() for l in txt.splitlines() if l.strip() and not (set(l.strip()) <= {"^", "~", " "})]
+    return f"{type(exc).__name__}: {non_caret[-1][:110] if non_caret else ''}"
 
 
 def run_with_timeout(sec: int, fn):
@@ -181,17 +184,10 @@ def run_with_timeout(sec: int, fn):
 
 
 def load_op_func(path: pathlib.Path, node: ast.FunctionDef, shims):
-    import copy
-    nc = copy.deepcopy(node)
-    strip_non_jit_decorators(nc)
-    # Remove Python type annotations that reference missing imports (torch, etc.)
-    nc.returns = None
-    for a in nc.args.args + nc.args.kwonlyargs:
-        if a.annotation and "constexpr" not in ast.dump(a.annotation):
-            a.annotation = None
+    import copy, math
     ns = {
         "__name__": f"fg_{path.stem}", "__file__": str(path),
-        "triton": triton, "tl": tl, "ext": tl,
+        "triton": triton, "tl": tl, "ext": tl, "math": math,
         "libdevice": libdevice, "tl_extra_shim": libdevice,
         "exp": tl.exp, "exp2": tl.exp2, "log": tl.log, "log2": tl.log2,
         "sqrt": tl.sqrt, "rsqrt": libdevice.rsqrt, "erf": libdevice.erf,
@@ -208,8 +204,51 @@ def load_op_func(path: pathlib.Path, node: ast.FunctionDef, shims):
         "div_rn": shims.div_rn,
         "abs": tl.abs,
         "float32": tl.float32,
+        "int32": tl.int32,
+        "uint32": tl.uint32,
     }
-    mod = ast.Module(body=[nc], type_ignores=[])
+    full_tree = ast.parse(path.read_text(), filename=str(path))
+    body = []
+    # Include simple safe module-level aliases (e.g., _acos = tl_extra_shim.acos, PI = math.pi)
+    for item in full_tree.body:
+        if isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name):
+            src_seg = ast.dump(item.value)
+            if any(k in src_seg for k in ("tl_extra_shim", "libdevice", "tl.", "math.", "Constant(")):
+                if not any(bad in src_seg for bad in ("torch", "logger", "logging", "os.", "sys.")):
+                    body.append(copy.deepcopy(item))
+    # Include all sibling @triton.jit helper functions (excluding node itself until end)
+    for item in full_tree.body:
+        if isinstance(item, ast.FunctionDef) and is_jit_node(item):
+            if item.name == node.name:
+                continue
+            hc = copy.deepcopy(item)
+            strip_non_jit_decorators(hc)
+            hc.returns = None
+            for a in hc.args.args + hc.args.kwonlyargs:
+                if a.annotation and "constexpr" not in ast.dump(a.annotation):
+                    a.annotation = None
+            body.append(hc)
+    nc = copy.deepcopy(node)
+    strip_non_jit_decorators(nc)
+    nc.returns = None
+    for a in nc.args.args + nc.args.kwonlyargs:
+        if a.annotation and "constexpr" not in ast.dump(a.annotation):
+            a.annotation = None
+    body.append(nc)
+    # Exec safe module aliases individually so one unrelated constant cannot break the op
+    exec_body = []
+    for stmt in body[:-1]:
+        if isinstance(stmt, ast.Assign):
+            try:
+                m_one = ast.Module(body=[stmt], type_ignores=[])
+                ast.fix_missing_locations(m_one)
+                exec(compile(m_one, str(path), "exec"), ns)
+            except Exception:
+                pass
+        else:
+            exec_body.append(stmt)
+    exec_body.append(body[-1])
+    mod = ast.Module(body=exec_body, type_ignores=[])
     ast.fix_missing_locations(mod)
     exec(compile(mod, str(path), "exec"), ns)
     return ns[node.name]

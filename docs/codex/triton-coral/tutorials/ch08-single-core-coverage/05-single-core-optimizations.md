@@ -65,7 +65,17 @@ OneShotBufferize (第 5.5 节)
 | **Ch09 `rvv_vec_acc_bench.c`**（`N=1024`） | `m1` → `m2` → `m4` 多向量累加器 | `4410 → 963 → 583` | **4.58× / 7.56×** | `insns 3102→1186→610`（**−80.3%**） |
 | **Ch08 `-ffunction-sections`** | 全量链接 → 按需裁剪（`asin.py` 等） | — | — | ELF 缩减约 **3.4 KiB**（`9788 → 6432 B`） |
 
-> 注：以上全部静态库（`libTritonCoralStructuredDialect.a`、`libTritonCoralComputeDialect.a`、`libTritonCoralAnalysis.a`、`libTritonCoralToStructured.a`、`libTritonCoralStructuredToMemref.a`、`libTritonCoralDotToLinalg.a`、`libTritonCoralTileLower.a`、`libTritonCoralOpt.a`）均已在 `compiler-1`（`tutorial-verify @ 5f57dc00b7`）完成真实 CMake/TableGen 构建并零错误链接；`L04/test_jit_rtl.py`（4/4）与 `L07/test_official_matmul_rtl.py`（single-tile `57,462` cycles）回归通过。
+#### 中端结构化管线（`CORAL_PIPELINE=structured`）Live RTL 实测与 SliceFusion 优化
+
+在 `compiler-1`（`tutorial-verify @ 989fe51d59`）中，[TritonToStructuredPass.cpp](../../examples/ch05/TritonToStructuredPass.cpp) + [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp)（新增 `CoralMidEndSliceFusionPass` 与 `LowerMemRefCopyToLoopsPass`）+ `libTritonCoralOpt.a` 已全部编入 `libtriton.so` 并通过 [test_coral_opt_and_dialects_e2e.py](../../examples/ch08/test_coral_opt_and_dialects_e2e.py)（**6/6 PASS**）与 [test_structured_pipeline_rtl.py](../../examples/ch08/test_structured_pipeline_rtl.py) 真实 `@triton.jit` 对比实测：
+
+| 真实 `@triton.jit` 算子 | `direct`（手写 RVV） | `structured`（未开 SliceFusion） | **`structured`（开 SliceFusion）** | **vs `direct`** | **vs 未优化 `structured`** |
+| --- | --- | --- | --- | --- | --- |
+| **`vec_add_s`**（`N=37, BLOCK=64`） | `448` cyc / `315` ins / `5536 B` | `614` cyc / `455` ins / `6304 B` | **`209` cyc / `119` ins / `5792 B`** | **`2.14×`（−62.2% ins）** | **`2.94×`（−512 B）** |
+| **`vec_add_s`**（`N=100, BLOCK=128`） | `819` cyc / `587` ins / `5536 B` | `1130` cyc / `855` ins / `6304 B` | **`365` cyc / `215` ins / `5792 B`** | **`2.24×`（−63.4% ins）** | **`3.10×`（−512 B）** |
+| **`fused_chain_s`**（`N=100, BLOCK=128`） | `1476` cyc / `852` ins / `5796 B` | `1741` cyc / `1215` ins / `6564 B` | **`618` cyc / `294` ins / `5796 B`** | **`2.39×`（−65.5% ins）** | **`2.82×`（−768 B）** |
+
+> 全部误差 `err=0.0e+00`；`fused_chain_s` 在真实 `TTIR → tts → linalg.generic` 上验证 **`linalg.generic 4 → 1`** 自动融合。`CoralMidEndSliceFusionPass` 将带掩码的 `linalg.fill` + `insert_slice` + `linalg.generic` + `extract_slice` 重写为直接作用在目标 `memref.subview` 上的 buffer-semantics `linalg.generic`，彻底消除临时 `alloca`、`malloc`、`linalg.fill`、`memref.copy` 和无效尾块计算，再由 `LowerMemRefCopyToLoopsPass` + LLVM 24 自动向量化出高效 RVV 循环。
 
 ## 分节目录（按优化主题拆分，每篇约 400–650 行）
 

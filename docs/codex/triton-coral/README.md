@@ -18,7 +18,7 @@
   - **可选实验篇（第 10–12 章 · 魔改多核与片外分层存储）**：仅在你想探索 HBF/3D DRAM 显式 DMA（`coral_mem`）和 4 核物理集群调度（`coral_rt`）时按需推进。
 
 
-> **完成度快照（2026-12-22）**：50 节实施课中，18 节已有非待定状态（1.1、1.2、2.1–2.6、3.0–3.2 为 `[已验证]`，其中 2.6 与 3.0–3.2 已在真实 `coral-rvv-sim` RTL 跑通；1.3、8.5 与 9.1–9.4 为 `[本地已验证]`；4.1 为 `[当前实施]`），其余 **32 节**标 `[待工程落地]`。
+> **完成度快照（2026-12-23）**：主线单核与中端结构化优化管线已在远程 `compiler-1`（`tutorial-verify @ 989fe51d59`）跑通真实 `coral-rvv-sim` RTL：除 `1.1–1.2`、`2.1–2.6`、`3.0–3.2` 外，`4.1–4.4`、`5.1–5.6`（`CORAL_PIPELINE=structured` 含 `CoralMidEndSliceFusionPass` 达 **`2.14×–2.39×`** over RVV `direct`）、`6.4`、`8.1–8.3`（官方 `01/02/04/05/07` + FlagGems v3 **`165/231` + 3 row**）、`8.5`（`CoralOpt` 已编入 `libtriton.so` + Opt1–Opt8 Live RTL 基准）均已 `[已验证]` 或 `[本地已验证]`；`7.3`（Zvt 真指令，`coral-rvv-sim` 不解码 Zvt）、`8.4`（完整 FP16 FlashAttention）及实验篇 `10–12` 章仍保持 `[待工程落地]`。
 >
 > `examples/` 的主机自检与 ch04–ch10 参考套件现在就能跑，不依赖 Coral 硬件（实测 44 个 unittest、ch04 11 项、ch05 7 项、ch06 22 项、ch07 方言编译、ch08 19 项、ch09 RVV/Roofline 与 12 Pass、ch10 68 项全部通过）。第 3 章起的阶段门禁（G2–G10）需要真实执行适配器与 Coral 设备/RTL；教程提供 [adapter_stub.py](examples/adapter_stub.py) 验证调用链，但它不会让门禁通过。环境从零搭建见 [环境搭建与验收清单](setup.md)。
 >
@@ -103,38 +103,38 @@
 - [3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收（G2 收口）](tutorials/ch03-block-mask/02-mask-grid-and-boundary.md) `[已验证]`
 
 ### [第 4 章：JIT 运行时与动态特化](tutorials/ch04-jit-runtime/README.md)（阶段 S3）
-- [4.1 节：接通 Coral driver 与 launcher 的真实分派](tutorials/ch04-jit-runtime/01-driver-dispatch.md) `[当前实施]`
-- [4.2 节：实现 buffer 生命周期和 v3 六运行参数](tutorials/ch04-jit-runtime/02-buffer-lifecycle-v3-abi.md) `[待工程落地]`
-- [4.3 节：实现可复现的 JIT 特化和缓存](tutorials/ch04-jit-runtime/03-jit-cache.md) `[待工程落地]`
-- [4.4 节：用标准 JIT 验收单核基础能力](tutorials/ch04-jit-runtime/04-jit-acceptance.md) `[待工程落地]`
+- [4.1 节：接通 Coral driver 与 launcher 的真实分派](tutorials/ch04-jit-runtime/01-driver-dispatch.md) `[已验证]`
+- [4.2 节：实现 buffer 生命周期和 v3 六运行参数](tutorials/ch04-jit-runtime/02-buffer-lifecycle-v3-abi.md) `[已验证]`
+- [4.3 节：实现可复现的 JIT 特化和缓存](tutorials/ch04-jit-runtime/03-jit-cache.md) `[已验证]`
+- [4.4 节：用标准 JIT 验收单核基础能力](tutorials/ch04-jit-runtime/04-jit-acceptance.md) `[已验证]`
 
 ### [第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）](tutorials/ch05-structured-tts/README.md)（阶段 S4）
-- [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](tutorials/ch05-structured-tts/01-tts-subset.md) `[待工程落地]`
+- [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](tutorials/ch05-structured-tts/01-tts-subset.md) `[已验证]`
 - [5.2 节：分析二维指针的基址、偏移、步长和有效范围](tutorials/ch05-structured-tts/02-stride-layout.md) `[待工程落地]`
 - [5.3 节：让循环状态与运行时分支保持源语义](tutorials/ch05-structured-tts/03-loop-dynamic-branch.md) `[待工程落地]`
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](tutorials/ch05-structured-tts/04-linalg-tensor.md) `[待工程落地]`
-- [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](tutorials/ch05-structured-tts/05-bufferization-llvm.md) `[待工程落地]`
-- [5.6 节：接通结构化编译与 core0 验收](tutorials/ch05-structured-tts/06-converge-structured.md) `[待工程落地]`
+- [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](tutorials/ch05-structured-tts/05-bufferization-llvm.md) `[已验证]`
+- [5.6 节：接通结构化编译与 core0 验收](tutorials/ch05-structured-tts/06-converge-structured.md) `[已验证]`
 
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) `[待工程落地]`
 - [6.2 节：实现 sum/max、并列 argmax 与整数扫描](tutorials/ch06-vector-rvv/02-reduce-scan.md) `[待工程落地]`
 - [6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](tutorials/ch06-vector-rvv/03-rvv-instructions.md) `[待工程落地]`
-- [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](tutorials/ch06-vector-rvv/04-official-vector-add-rvv.md) `[待工程落地]`
+- [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](tutorials/ch06-vector-rvv/04-official-vector-add-rvv.md) `[已验证]`
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
-- [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[待工程落地]`
-- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[待工程落地]`
+- [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[已验证]`
+- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[已验证]`
 - [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) `[待工程落地]`
 - [7.4 节：验收 core0 矩阵、尾块与指令状态](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) `[待工程落地]`
 
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/README.md)（阶段 S9）
-- [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[待工程落地]`
+- [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[已验证]`
 - [8.2 节：单核累计验收与官方教程盘点](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) `[待工程落地]`
-  - [8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](tutorials/ch08-single-core-coverage/02a-abi-v4-and-flaggems.md) `[本地已验证]`
-- [8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/03-softmax-dropout-layernorm.md) `[待工程落地]`
+  - [8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](tutorials/ch08-single-core-coverage/02a-abi-v4-and-flaggems.md) `[已验证]`
+- [8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](tutorials/ch08-single-core-coverage/03-softmax-dropout-layernorm.md) `[已验证]`
 - [8.4 节：补齐 FP16 点积与官方矩阵工作负载](tutorials/ch08-single-core-coverage/04-fp16-dot-and-attention.md) `[待工程落地]`
-- [8.5 节：单核编译器进阶优化总览与实测门禁](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md) `[本地已验证]`
+- [8.5 节：单核编译器进阶优化总览与实测门禁](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md) `[已验证]`
   - [8.5a 节：融合 / Tiling / 内存复用（Pass 1–3）](tutorials/ch08-single-core-coverage/05a-opt-fusion-tiling-memory.md) · [8.5b 节：Layout / 流水 / 循环交换（Pass 4–6）](tutorials/ch08-single-core-coverage/05b-opt-layout-pipelining-interchange.md) · [8.5c 节：IR 入口内联 / QDQ（Pass 7–8）](tutorials/ch08-single-core-coverage/05c-opt-entry-and-qdq.md)
 
 ### [第 9 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](tutorials/ch09-industrial-opt-patterns/README.md)（官方单核深度优化收官 · 对标 FlagTree & Triton-Ascend）

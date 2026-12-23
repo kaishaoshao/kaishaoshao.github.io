@@ -62,6 +62,10 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 > - **新增通过**：`angle_func`、`arccos_kernel`、`trunc_div_func`（×3）、`exponential.py::{paste_u64,safe_poly_log7_f32,safe_poly_log_f32}`、`flash_kernel::u64_from_lohi`、`gelu_tanh`、`ldexp_func`、`signbit_func`、`special_modified_bessel_k1`、`special_shifted_chebyshev_polynomial_t`（×2）、`tan_func`；
 > - **附带收益**：`-ffunction-sections` + `--gc-sections` 使每个含 math 算子 ELF 体积骤降 **~3.4 KiB**（如 `asin.py`: `9788 → 6432 B`，`special_modified_bessel_k1` 从 ITCM 溢出转为通过），`__fixunssfdi` / `__floatundisf` 未定义符号清零（`ITCM_OVERFLOW: 3 → 2`，`UNDEF_SYM: 2 → 0`）；14 项扩展 `libm` + `softfp` 数值测试在 RTL 上 **`max_err=4.62e-05`**。
 >
+> **全量上游 `FlagOpen/FlagGems`（`1636f35`）自动化普查 v3（补齐模块级 `tl_extra_shim` 别名与同文件 `@triton.jit` helper 提取后）**（远程提交 `989fe51d59`）：
+> - **PASS（逐元素 Live RTL）**：从 `132 / 231`（`57.1%`）跃升至 **`165 / 231`（`71.4%`，`+33` 新增）**！加上 3 个独立行归约 kernel（`rms_norm` / `layernorm` / `softmax`）共 **168 个真实上游 FlagGems 算子在 `coral-rvv-sim` RTL 上跑通**（耗时 `260.6s`）。
+> - **剩余 66 项失败分类**：`MLIR_LOWER_FAIL: 37`、复数 tuple（`c_*` 等）`25`、`ITCM_OVERFLOW: 3`（`special_airy_ai` / `special_legendre_polynomial_p` / `special_log_ndtr`）、`RTL_TIMEOUT: 1`（`special_gammaln`）。
+>
 > **v1 基线普查记录**（脚本：[examples/ch08/run_flaggems_full_census.py](../../examples/ch08/run_flaggems_full_census.py)，远程提交 `fe30ef7656`，耗时 `116.1s`）：
 > - 仓库盘点：`1,138` 个 `.py` 文件、`3,273` 个顶层 `@triton.jit` 定义（`2,414` 个独立 `load/store` kernel、`628` 个反向/helper/多参跳过、**`231` 个可自动化测试的逐元素算子**）。
 > - **实测结果（真正编译 RV32V ELF + `coral-rvv-sim` Live RTL 执行 `done==1`）**：

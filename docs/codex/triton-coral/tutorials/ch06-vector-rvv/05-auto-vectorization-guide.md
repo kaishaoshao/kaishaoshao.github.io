@@ -72,7 +72,7 @@ Value next = LLVM::FMAOp::create(b, loc, aSplat, bVec, acc);
 
 ## 5. 推荐的 `third_party/coral/lib/` 分层结构
 
-不要把所有 Pass 全堆在一个 `lib/TritonCoralToLLVM/` 目录里，应按标准 Triton / MLIR 后端职责拆分。**以下全部目录均已在远程 `compiler-1`（`tutorial-verify @ 5f57dc00b7`）完成 CMake/TableGen 挂接并零错误编译出 8 个静态库**：
+不要把所有 Pass 全堆在一个 `lib/TritonCoralToLLVM/` 目录里，应按标准 Triton / MLIR 后端职责拆分。**以下全部目录均已在远程 `compiler-1`（`tutorial-verify @ 989fe51d59`）完成 CMake/TableGen 挂接并零错误编译出 8 个静态库**：
 
 ```text
 third_party/coral/lib/
@@ -94,7 +94,7 @@ third_party/coral/lib/
 
 > **`driver.py` 防撞提示**：对于静态 `.bss` 较大的内核（如 `03-matmul` 的 `9096 B`），`load_binary()` 必须扫描 ELF 中 `[0x10100, 0x17000)` 段的结束地址，将 `session.free_windows[0]` 的起始地址抬高到 `max(DTCM_IO_BASE, align_up(dtcm_end, 64))`，避免默认 `0x12000` 输入缓冲踩坏 `.bss`（已同步到 [examples/ch04/driver.py](../../examples/ch04/driver.py)）。
 
-### 教程 `examples/` ↔ 远程 `compiler-1`（`5f57dc00b7`）一一对应表
+### 教程 `examples/` ↔ 远程 `compiler-1`（`989fe51d59`）一一对应表
 
 | 本教程 `docs/codex/triton-coral/examples/` | 远程 `triton-coral/third_party/coral/` | 职责 |
 | --- | --- | --- |

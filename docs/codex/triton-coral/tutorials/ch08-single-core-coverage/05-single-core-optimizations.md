@@ -39,6 +39,34 @@ OneShotBufferize (第 5.5 节)
 
 ---
 
+### 八项优化 Live Verilator RTL（`coral-rvv-sim`）成对前后性能实测
+
+下表由 [bench_opt_passes_rtl.py](../../examples/ch08/bench_opt_passes_rtl.py)（同步于 `compiler-1` `tutorial-verify @ 5f57dc00b7`）编译成对裸机 RV32IMF_Zve32f ELF（完全相同的 `-O2 -march=rv32imf_zicsr_zve32f_zvl128b -ffunction-sections --gc-sections`），在真实 `coral-rvv-sim` Verilator RTL 上逐项运行并校验数值等价后记录：
+
+| 优化 Pass | 测试算子（DTCM `0x14000` 池） | 周期 `core_cycles`（前 → 后） | 加速比 | 指令 `retired_insns`（前 → 后） | `.text` / 关键工作集 | 关键硬件/IR 签名 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Opt1 Fusion** | `mul+add+relu`（`N=256` f32） | `2088 → 1216` | **1.72×** | `1176 → 546`（**−53.6%**） | `512→512 B` / tmp `.bss` **`2048→0 B`** | 3→1 buffer，`err=0.0e+00` |
+| **Opt2 DTCM Tiling** | `16×16×16` flat vs `8×8×8` tile copy | `4753 → 14077` | **0.34×**（见下方注） | `2217 → 4399`（+98.4%） | `768→2048 B` / tile WS **`3072→768 B`（−75.0%）** | 单周期 SRAM 下显式 copy 有代价 |
+| **Opt3 Static Mem Reuse** | 4 阶段流水（`N=256` f32） | `2989 → 2325` | **1.29×** | `1725 → 1383`（**−19.8%**） | `768→512 B` / `.bss` **`4100→2048 B`（−50.0%）** | `alloc/free` 调用 `8 → 0` |
+| **Opt4 Zvt Pack LICM** | `pack_b` 外提（`4×→1×`, `16×16`） | `38220 → 36466` | **1.05×**（省 **1,754** 周期） | `11999 → 11418`（−4.8%） | `1536→1536 B` / `.bss` `1024→1024 B` | `pack_b` 调用 `4 → 1` |
+| **Opt5 SW Pipelining** | 标量 2 级流水（`N=256` f32） | `2606 → 1584` | **1.65×** | `1556 → 1559`（+0.2%） | `256→256 B` / `.bss` `0→0 B` | 指令数不变，纯隐藏 load-to-use 延迟 |
+| **Opt6 Loop Interchange** | `32×32` 列主 → 行主（RVV） | `3780 → 2330` | **1.62×** | `1671 → 1726`（+3.3%） | **`512→256 B`（−50.0%）** | **`vlse32.v 1→0`, `vle32.v 0→1`** |
+| **Opt7 KernelEntry Inline** | 极小核内联（`N=16` f32） | `114 → 102` | **1.12×** | `63 → 53`（**−15.9%**） | `256→256 B` / `.bss` `0→0 B` | **`kernel_entry` 内部 `calls 1 → 0`** |
+| **Opt8 QDQ Fusion** | `dequant+affine+quant`（`N=256` i8） | `2464 → 439` | **5.61×** | `1305 → 179`（**−86.3%**） | `512→512 B` / tmp f32 **`2048→0 B`** | `int8` 逐位一致（`diff=0`） |
+
+> **关键硬件实测结论（关于 Opt2 DTCM Tiling）**：当工作集**本来就放得进单周期 32 KiB DTCM** 时（如 `16×16×16` 仅 3 KiB），强行拆成 `8×8×8` 并做显式 `tileA/tileB/tileC` 拷贝反而让周期变慢（`4753 → 14077`，**0.34×**），因为 CoralNPU DTCM 是单周期 SRAM 而非多级 cache。Opt2 的真正价值是**可行性兜底**：对于 `64×64`/`128×128×64`（80 KiB > 24 KiB 可用预算）这类放不下的数据，必须先 Tiling 才能编译运行；能放下的小块则应跳过显式搬运拷贝。
+
+#### 跨章节 Live `coral-rvv-sim` RTL 加速汇总
+
+| 章节 / 场景 | 优化前 → 优化后 | 周期 `core_cycles` | 加速比 | 体积 / 备注 |
+| --- | --- | --- | --- | --- |
+| **Ch06 `01-vector-add`**（`B=128, N=100`） | 标量 `fadd.s` → RVV `vfadd.vv` | `4769 → 819` | **5.82×** | ELF `5636 → 5380 B`（`−256 B`） |
+| **Ch07 `03-matmul`**（`16×16×16`, `-Oz`） | 标量 `m,n,k` → RVV `vfmacc.vf`（`CORAL_ENABLE_RVV=1`） | `114051 → 57462` | **1.98×** | `insns 72366→42398`（**−41.4%**），`max_err=0.00e+00` |
+| **Ch09 `rvv_vec_acc_bench.c`**（`N=1024`） | `m1` → `m2` → `m4` 多向量累加器 | `4410 → 963 → 583` | **4.58× / 7.56×** | `insns 3102→1186→610`（**−80.3%**） |
+| **Ch08 `-ffunction-sections`** | 全量链接 → 按需裁剪（`asin.py` 等） | — | — | ELF 缩减约 **3.4 KiB**（`9788 → 6432 B`） |
+
+> 注：以上全部静态库（`libTritonCoralStructuredDialect.a`、`libTritonCoralComputeDialect.a`、`libTritonCoralAnalysis.a`、`libTritonCoralToStructured.a`、`libTritonCoralStructuredToMemref.a`、`libTritonCoralDotToLinalg.a`、`libTritonCoralTileLower.a`、`libTritonCoralOpt.a`）均已在 `compiler-1`（`tutorial-verify @ 5f57dc00b7`）完成真实 CMake/TableGen 构建并零错误链接；`L04/test_jit_rtl.py`（4/4）与 `L07/test_official_matmul_rtl.py`（single-tile `57,462` cycles）回归通过。
+
 ## 分节目录（按优化主题拆分，每篇约 400–650 行）
 
 | 分节 | 覆盖 Pass（全量无删减 C++ 源码） | 核心收益 |

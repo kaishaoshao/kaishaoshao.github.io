@@ -72,29 +72,29 @@ Value next = LLVM::FMAOp::create(b, loc, aSplat, bVec, acc);
 
 ## 5. 推荐的 `third_party/coral/lib/` 分层结构
 
-不要把所有 Pass 全堆在一个 `lib/TritonCoralToLLVM/` 目录里，应按标准 Triton / MLIR 后端职责拆分。下方明确标注**远程 `compiler-1` 已落地目录**与**仍位于本仓 `examples/` 待合入的目标目录**：
+不要把所有 Pass 全堆在一个 `lib/TritonCoralToLLVM/` 目录里，应按标准 Triton / MLIR 后端职责拆分。**以下全部目录均已在远程 `compiler-1`（`tutorial-verify @ 5f57dc00b7`）完成 CMake/TableGen 挂接并零错误编译出 8 个静态库**：
 
 ```text
 third_party/coral/lib/
-├── Dialect/                        # [待合入] 源码目前在 examples/
-│   ├── TritonStructured/           #   ← examples/ch05/TritonStructured.cpp
-│   └── Coral/                      #   ← examples/ch07/Coral.cpp
-├── Analysis/                       # [待合入] ← examples/ch05/PtrAnalysis.cpp
+├── Dialect/                        # [已落地 compiler-1] TableGen + 静态库
+│   ├── TritonStructured/           #   libTritonCoralStructuredDialect.a (Ch05 tts 6-Op)
+│   └── Coral/                      #   libTritonCoralComputeDialect.a (Ch07 coral.tile_mma)
+├── Analysis/                       # [已落地 compiler-1] libTritonCoralAnalysis.a (PtrAnalysis.cpp)
 ├── Conversion/
-│   ├── TritonToStructured/         # [待合入] ← examples/ch05/
-│   ├── StructuredToMemref/         # [待合入] ← examples/ch05/StructuredToMemref.cpp
-│   ├── DotToLinalg/                # [待合入] ← examples/ch07/DotToLinalg.cpp
+│   ├── TritonToStructured/         # [已落地 compiler-1] libTritonCoralToStructured.a
+│   ├── StructuredToMemref/         # [已落地 compiler-1] libTritonCoralStructuredToMemref.a (4 .cpp)
+│   ├── DotToLinalg/                # [已落地 compiler-1] libTritonCoralDotToLinalg.a
 │   └── TritonCoralToLLVM/          # [已落地 compiler-1] TritonCoralToLLVM.cpp
 └── Transforms/
     ├── Vectorize/                  # [已落地 compiler-1] BlockLowering, BlockRvvLowering,
     │                               #                    RVVVectorizePipeline, CoralReduceToRvvPass
-    ├── Tile/                       # [已落地] Block2DDotLowering; [待合入] LowerCoralTile.cpp
-    └── CoralOpt/                   # [待合入] ← examples/ch08/passes/ (8 个单核优化 Pass)
+    ├── Tile/                       # [已落地 compiler-1] Block2DDotLowering + libTritonCoralTileLower.a
+    └── CoralOpt/                   # [已落地 compiler-1] libTritonCoralOpt.a (10 .cpp, Ch08.5 Opt1–Opt8)
 ```
 
 > **`driver.py` 防撞提示**：对于静态 `.bss` 较大的内核（如 `03-matmul` 的 `9096 B`），`load_binary()` 必须扫描 ELF 中 `[0x10100, 0x17000)` 段的结束地址，将 `session.free_windows[0]` 的起始地址抬高到 `max(DTCM_IO_BASE, align_up(dtcm_end, 64))`，避免默认 `0x12000` 输入缓冲踩坏 `.bss`（已同步到 [examples/ch04/driver.py](../../examples/ch04/driver.py)）。
 
-### 教程 `examples/` ↔ 远程 `compiler-1`（`b8e242b8de`）一一对应表
+### 教程 `examples/` ↔ 远程 `compiler-1`（`5f57dc00b7`）一一对应表
 
 | 本教程 `docs/codex/triton-coral/examples/` | 远程 `triton-coral/third_party/coral/` | 职责 |
 | --- | --- | --- |
@@ -105,6 +105,10 @@ third_party/coral/lib/
 | [ch07/Block2DDotLowering.cpp](../../examples/ch07/Block2DDotLowering.cpp) | `lib/Transforms/Tile/Block2DDotLowering.cpp` | 2D Tile + `expand_dims/broadcast` + `tt.dot` RVV `vfmacc.vf` |
 | [ch07/test_official_matmul_rtl.py](../../examples/ch07/test_official_matmul_rtl.py) | `unittest/L07/test_official_matmul_rtl.py` | 官方 `03-matmul` Live RTL 测试 |
 | [ch08/Structured1DBlockLowering.cpp](../../examples/ch08/Structured1DBlockLowering.cpp) | `lib/Transforms/Vectorize/BlockLowering.cpp` | 路径 C + `scf.for`/`tt.reduce`/`math.*`/`tt.extern` 结构化 1D 降级 |
+| [TritonStructured.cpp](../../examples/ch05/TritonStructured.cpp) / [PtrAnalysis.cpp](../../examples/ch05/PtrAnalysis.cpp) / [ResolveStructuredState.cpp](../../examples/ch05/ResolveStructuredState.cpp) / [StructuredToMemref.cpp](../../examples/ch05/StructuredToMemref.cpp) | `lib/{Dialect/TritonStructured,Analysis,Conversion/TritonToStructured,Conversion/StructuredToMemref}/` | Ch05 6-Op `tts` 方言、指针分析与 MemRef 降级静态库 |
+| [Coral.cpp](../../examples/ch07/Coral.cpp) / [DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp) / [LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) / [MatrixDescriptor.h](../../examples/ch07/MatrixDescriptor.h) | `lib/{Dialect/Coral,Conversion/DotToLinalg,Transforms/Tile}/` | Ch07 `coral.tile_mma` 方言与 Tile 降级静态库 |
+| [CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h)（及同目录 10 个 `.cpp`） | `lib/Transforms/CoralOpt/` | Ch08.5 全部单核优化 Pass（`libTritonCoralOpt.a`） |
+| [ch08/bench_opt_passes_rtl.py](../../examples/ch08/bench_opt_passes_rtl.py) | `unittest/L08/bench_opt_passes_rtl.py` | Ch08.5 Opt1–Opt8 成对 Live `coral-rvv-sim` RTL 性能基准 |
 | [ch08/coral_libm.c](../../examples/ch08/coral_libm.c) | `backend/runtime/coral_libm.c` | 13 个 `f32` 数学函数 + IEEE-754 `f32↔f16` 转换 |
 | [ch08/freestanding_mem.c](../../examples/ch08/freestanding_mem.c) | `backend/runtime/freestanding_mem.c` | 裸机 `memset` / `memcpy`（`05-layer-norm` 必需） |
 | [ch08/softfp_builtins.c](../../examples/ch08/softfp_builtins.c) | `backend/runtime/softfp_builtins.c` | LLVM `compiler-rt` 算法纯整数 `u64↔f32`（`__fixunssfdi` / `__floatundisf`） |

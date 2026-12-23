@@ -8,9 +8,11 @@ import struct
 import subprocess
 import sys
 
-from suite import cases
-
 EXAMPLES = Path(__file__).resolve().parents[1]
+if str(EXAMPLES) not in sys.path:
+    sys.path.insert(1, str(EXAMPLES))
+
+from suite import cases
 STEMS = {1: "add1", 7: "add7", -5: "add_neg5"}
 
 

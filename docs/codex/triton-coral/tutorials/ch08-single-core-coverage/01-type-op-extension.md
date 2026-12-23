@@ -117,7 +117,7 @@ llvm.sqrt.f32 (fsqrt.s)    func.call @expf / @erff     func.call @asinf / @__cor
 完整且已通过锁定 LLVM 24 `-Wall -Wextra -Werror` 编译验证（0 警告、0 未定义符号）的源码位于：
 - [examples/ch08/libdevice.py](../../examples/ch08/libdevice.py)：模仿 `third_party/amd/language/hip/libdevice.py` 的前端映射（映射到标准 C99 名 + `__coral_rsqrt_f32`）；
 - [examples/ch08/ExternElementwiseLowering.cpp](../../examples/ch08/ExternElementwiseLowering.cpp)：同时提供 `triton-shared`/Linalg 路线（`linalg.generic + func.call`）与 Ch02–Ch03 标量直降路线（`llvm.call`）；
-- [examples/ch08/coral_libm.c](../../examples/ch08/coral_libm.c)：零宿主 libc/libm 依赖的 RV32F 数学库（含 `expf`/`exp2f`/`logf`/`tanhf`/`erff`/`sinf`/`cosf`/`asinf`/`floorf`/`ceilf`/`__coral_rsqrt_f32`，硬件 `sqrt` 直接内联 `fsqrt.s`）。
+- [examples/ch08/coral_libm.c](../../examples/ch08/coral_libm.c)：零宿主 libc/libm 依赖的 RV32F 数学库（**35 项 `libdevice` 映射**，覆盖基础与 C99 扩展 `f32` 超越/反三角/双曲/特殊函数，`sqrt` 直接内联 `fsqrt.s`；已配合 [softfp_builtins.c](../../examples/ch08/softfp_builtins.c) 补齐 RV32 纯整数 `__fixunssfdi`/`__floatundisf`，并用 `-ffunction-sections` + `--gc-sections` 把单算子 ELF 缩减约 **3.4 KiB**）。
 
 ### Step 1 注册前端模块映射（`backend/compiler.py`）
 

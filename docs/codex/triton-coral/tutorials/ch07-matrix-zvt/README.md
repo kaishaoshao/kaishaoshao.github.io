@@ -14,10 +14,11 @@
 
 ## 本章小节目录
 
-- [7.1 节：提供 Coral 真实 dot 形状和类型契约](01-dot-contract.md) `[待工程落地]`：接入 `coral_min_dot_size`、`CoralOptions` 字段与 tile verifier，约束 INT8 矩阵下界。
-- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](02-tile-representation.md) `[待工程落地]`：落地可编译的 `coral` 方言、Verifier 与两阶段 Lowering（INT8 Zvt + FP16 基线）。
-- [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md) `[待工程落地]`：对接锁定 LLVM Zvt 补丁与设备微内核，生成可执行的 Zvt ELF。
-- [7.4 节：验收 core0 矩阵、尾块与指令状态](04-single-core-matrix.md) `[待工程落地]`：验证对齐块、尾块与同会话 RVV→Zvt→RVV 状态切换。
+- [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](00-zvt-basics.md) `[已验证]`：标量/RVV/Zvt 对比、6 个必懂名词、2×2 K-major 手算、DTCM 预算、逐行解析真实 `coral_zvt.S` 机器码与 6 大新手 FAQ。
+- [7.1 节：提供 Coral 真实 dot 形状和类型契约](01-dot-contract.md) `[已验证]`：接入 `coral_min_dot_size`、`CoralOptions` 字段与 tile verifier，约束 INT8 矩阵下界。
+- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](02-tile-representation.md) `[已验证]`：落地可编译的 `coral` 方言、Verifier 与两阶段 Lowering（已在 `compiler-1` `libtriton.so` 实测 `coral.tile_mma -> call @coral_zvt_accumulate_i8`）。
+- [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md) `[已验证]`：已通过 [coral_zvt.S](../../examples/ch07/coral_zvt.S) + [coral_zvt_host.c](../../examples/ch07/coral_zvt_host.c) + [test_zvt_codegen_e2e.py](../../examples/ch07/test_zvt_codegen_e2e.py) 在锁定 `llvm-zvt` 上编出真实 `10,600 B` RV32+Zvt ELF 并验证全部 10 条 Zvt/RVV 操作码。
+- [7.4 节：验收 core0 矩阵、尾块与指令状态](04-single-core-matrix.md) `[待工程落地]`：注：当前 `coral-rvv-sim` 不解码 Zvt，单核 RTL 上 `03-matmul` 通过 RVV `vfmacc.vf` 回退实测（`57,462` cycles）；完整 Zvt 在线 RTL 验收需支持 Zvt 解码的模拟器/硬件。
 
 ## 导航
 

@@ -123,9 +123,10 @@
 - [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](tutorials/ch06-vector-rvv/04-official-vector-add-rvv.md) `[已验证]`
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
+- [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](tutorials/ch07-matrix-zvt/00-zvt-basics.md) `[已验证]`
 - [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[已验证]`
 - [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[已验证]`
-- [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) `[待工程落地]`
+- [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) `[已验证]`
 - [7.4 节：验收 core0 矩阵、尾块与指令状态](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) `[待工程落地]`
 
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/README.md)（阶段 S9）

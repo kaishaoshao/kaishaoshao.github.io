@@ -5,6 +5,7 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 using namespace mlir;
 using namespace mlir::coral;
@@ -151,4 +152,42 @@ void mlir::coral::populateLinalgToCoralTilePatterns(RewritePatternSet &patterns)
 
 void mlir::coral::populateCoralTileToDeviceCallPatterns(RewritePatternSet &patterns) {
   patterns.add<CoralTileToDeviceCall>(patterns.getContext());
+}
+
+namespace {
+struct LinalgToCoralTilePass
+    : PassWrapper<LinalgToCoralTilePass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LinalgToCoralTilePass)
+  StringRef getArgument() const final { return "coral-linalg-to-tile"; }
+  StringRef getDescription() const final {
+    return "Lift validated bufferized linalg.matmul ops to coral.tile_mma";
+  }
+  void runOnOperation() override {
+    RewritePatternSet patterns(&getContext());
+    populateLinalgToCoralTilePatterns(patterns);
+    (void)applyPatternsGreedily(getOperation(), std::move(patterns));
+  }
+};
+
+struct CoralTileToDeviceCallPass
+    : PassWrapper<CoralTileToDeviceCallPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralTileToDeviceCallPass)
+  StringRef getArgument() const final { return "coral-tile-to-device-call"; }
+  StringRef getDescription() const final {
+    return "Lower coral.tile_mma ops to Zvt/FP16 device microkernel calls";
+  }
+  void runOnOperation() override {
+    RewritePatternSet patterns(&getContext());
+    populateCoralTileToDeviceCallPatterns(patterns);
+    (void)applyPatternsGreedily(getOperation(), std::move(patterns));
+  }
+};
+} // namespace
+
+std::unique_ptr<Pass> mlir::coral::createLinalgToCoralTilePass() {
+  return std::make_unique<LinalgToCoralTilePass>();
+}
+
+std::unique_ptr<Pass> mlir::coral::createCoralTileToDeviceCallPass() {
+  return std::make_unique<CoralTileToDeviceCallPass>();
 }

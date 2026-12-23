@@ -16,6 +16,7 @@
 #include "mlir/IR/IRMapping.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 
 namespace mlir::tts {
 namespace {
@@ -491,6 +492,141 @@ std::unique_ptr<Pass> createTritonToStructuredPass() {
 
 std::unique_ptr<Pass> createCoralBarePtrWrapperPass() {
   return std::make_unique<CoralBarePtrWrapperPass>();
+}
+
+
+bool canRunStructuredPipeline(mlir::ModuleOp module) {
+  bool ok = false;
+  auto res = module.walk([&](triton::FuncOp ttFn) -> WalkResult {
+    if (ttFn.isDeclaration())
+      return WalkResult::advance();
+    ok = true;
+    // Check function arg types (only flat !tt.ptr<T> and scalar ints/floats)
+    for (Type ty : ttFn.getFunctionType().getInputs()) {
+      if (isa<ShapedType>(ty))
+        return WalkResult::interrupt();
+    }
+    if (ttFn.getBody().empty())
+      return WalkResult::advance();
+    Block &body = ttFn.getBody().front();
+    if (ttFn.getBody().getBlocks().size() != 1)
+      return WalkResult::interrupt();
+
+    DenseSet<Value> offVals;
+    DenseSet<Value> ptrVals;
+    DenseSet<Value> scalarVals;
+    DenseSet<Value> maskVals;
+    for (BlockArgument arg : body.getArguments()) {
+      if (isa<triton::PointerType>(arg.getType()))
+        ptrVals.insert(arg);
+      else
+        scalarVals.insert(arg);
+    }
+
+    for (Operation &op : body.without_terminator()) {
+      if (op.getNumRegions() > 0)
+        return WalkResult::interrupt();
+      if (isa<triton::GetProgramIdOp, triton::GetNumProgramsOp>(&op)) {
+        scalarVals.insert(op.getResult(0));
+        continue;
+      }
+      if (auto cst = dyn_cast<arith::ConstantOp>(&op)) {
+        if (auto dense = dyn_cast<DenseElementsAttr>(cst.getValue())) {
+          if (!dense.isSplat())
+            return WalkResult::interrupt();
+          scalarVals.insert(cst.getResult());
+          continue;
+        }
+        if (isa<ShapedType>(cst.getType()))
+          return WalkResult::interrupt();
+        scalarVals.insert(cst.getResult());
+        continue;
+      }
+      if (auto rng = dyn_cast<triton::MakeRangeOp>(&op)) {
+        offVals.insert(rng.getResult());
+        continue;
+      }
+      if (auto splat = dyn_cast<triton::SplatOp>(&op)) {
+        Value src = splat.getSrc();
+        if (ptrVals.count(src))
+          ptrVals.insert(splat.getResult());
+        else if (scalarVals.count(src))
+          scalarVals.insert(splat.getResult());
+        else
+          return WalkResult::interrupt();
+        continue;
+      }
+      if (auto addI = dyn_cast<arith::AddIOp>(&op)) {
+        if (offVals.count(addI.getLhs()) && scalarVals.count(addI.getRhs())) {
+          offVals.insert(addI.getResult());
+          continue;
+        }
+        if (offVals.count(addI.getRhs()) && scalarVals.count(addI.getLhs())) {
+          offVals.insert(addI.getResult());
+          continue;
+        }
+      }
+      if (auto addptr = dyn_cast<triton::AddPtrOp>(&op)) {
+        if (ptrVals.count(addptr.getPtr()) && offVals.count(addptr.getOffset())) {
+          ptrVals.insert(addptr.getResult());
+          continue;
+        }
+        return WalkResult::interrupt();
+      }
+      if (auto cmp = dyn_cast<arith::CmpIOp>(&op)) {
+        if (offVals.count(cmp.getLhs()) && scalarVals.count(cmp.getRhs()) &&
+            (cmp.getPredicate() == arith::CmpIPredicate::slt ||
+             cmp.getPredicate() == arith::CmpIPredicate::ult)) {
+          maskVals.insert(cmp.getResult());
+          continue;
+        }
+      }
+      if (auto load = dyn_cast<triton::LoadOp>(&op)) {
+        if (!ptrVals.count(load.getPtr()))
+          return WalkResult::interrupt();
+        if (Value m = load.getMask()) {
+          if (!maskVals.count(m))
+            return WalkResult::interrupt();
+        }
+        continue;
+      }
+      if (auto store = dyn_cast<triton::StoreOp>(&op)) {
+        if (!ptrVals.count(store.getPtr()))
+          return WalkResult::interrupt();
+        if (Value m = store.getMask()) {
+          if (!maskVals.count(m))
+            return WalkResult::interrupt();
+        }
+        continue;
+      }
+      if (isSupportedElementwiseOp(&op))
+        continue;
+      if (op.getNumResults() == 1 && !isa<ShapedType>(op.getResult(0).getType())) {
+        scalarVals.insert(op.getResult(0));
+        continue;
+      }
+      return WalkResult::interrupt();
+    }
+    if (!isa<triton::ReturnOp>(body.getTerminator()))
+      return WalkResult::interrupt();
+    // Require at least one structured load/store and avoid forcing math libm ops
+    // whose StandardPipeline MathToLibm signatures differ from coral_libm.c
+    bool hasMem = false;
+    bool hasLibm = false;
+    for (Operation &op : body.without_terminator()) {
+      if (isa<triton::LoadOp, triton::StoreOp>(&op))
+        hasMem = true;
+      if (op.getDialect() && op.getDialect()->getNamespace() == "math" &&
+          !isa<math::AbsFOp, math::AbsIOp, math::SqrtOp, math::FmaOp,
+               math::FloorOp, math::CeilOp, math::TruncOp, math::RoundOp,
+               math::CopySignOp>(&op))
+        hasLibm = true;
+    }
+    if (!hasMem || hasLibm)
+      return WalkResult::interrupt();
+    return WalkResult::advance();
+  });
+  return ok && !res.wasInterrupted();
 }
 
 } // namespace mlir::tts

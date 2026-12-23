@@ -1,6 +1,7 @@
 #ifndef CORAL_TRITON_TO_STRUCTURED_H
 #define CORAL_TRITON_TO_STRUCTURED_H
 
+#include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 #include <memory>
 
@@ -16,6 +17,10 @@ std::unique_ptr<Pass> createTritonToStructuredPass();
 /// Wrap post-LLVM memref-descriptor kernel funcs with flat !llvm.ptr Coral entry ABI
 /// (matches backend/runtime/entry.c.in with alwaysinline zero descriptor overhead).
 std::unique_ptr<Pass> createCoralBarePtrWrapperPass();
+
+/// Fast zero-overhead predicate: returns true iff every op inside module
+/// is cleanly supported by the optimized 1D structured pipeline.
+bool canRunStructuredPipeline(mlir::ModuleOp module);
 
 } // namespace mlir::tts
 

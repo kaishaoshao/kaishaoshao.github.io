@@ -9,7 +9,7 @@
 完整后端代码已冻结并推送至：
 
 - **仓库**：`git@github.com:Learn-Compiler/triton.git`
-- **分支**：`coral-tutorial-v1`（最新提交 **`b98c48a8eb`**）
+- **分支**：`coral-tutorial-v1`（最新提交 **`7d9ccd9177`**）
 - **配套锁定工具链**：
   - `CORAL_LLVM_ROOT`：锁定 LLVM 24 SDK（含 `Zvtbase` / `Zvti8i32mm` / `Zvtf32f32mm`）
   - `CORAL_RTL_SIM`：`coral-rvv-sim`（`RV32IMF_Zicsr_Zve32f_Zvl128b`, `VLEN=128`）
@@ -26,6 +26,31 @@ export CORAL_ENABLE_RVV=1
 ---
 
 ## 第 2 步：运行 4 条一键验收命令
+
+### 最像官方 GPU 的写法（直接跑，无需 `ASTSource` / `pack_frame` / `allocate_f32`）
+
+```python
+import os
+os.environ["TRITON_DEFAULT_BACKEND"] = "coral"
+os.environ["TRITON_BACKENDS_IN_TREE"] = "1"
+import triton, triton.language as tl
+
+@triton.jit
+def add_kernel(x_ptr, y_ptr, out_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
+    pid = tl.program_id(axis=0)
+    offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+    mask = offsets < n_elements
+    x = tl.load(x_ptr + offsets, mask=mask)
+    y = tl.load(y_ptr + offsets, mask=mask)
+    tl.store(out_ptr + offsets, x + y, mask=mask)
+
+# 直接传 torch.Tensor / numpy.ndarray / HostTensor（支持多块 grid、原地别名 x += y、自动回收 DTCM）
+add_kernel[(triton.cdiv(n, 64),)](x, y, out, n, BLOCK_SIZE=64)
+```
+
+实测验收脚本：`third_party/coral/unittest/L04/test_normal_triton_rtl.py`（[同步副本](../examples/ch04/test_normal_triton_rtl.py)，**4/4 PASS**，`grid=(1,)` / `grid=(4,)` / 原地别名 / 连续复用全部 `max_err=0.0e+00`）。
+
+
 
 ```bash
 # 1) 标准 JIT + ABI v2/v3 + DeviceBuffer + 缓存（4/4 PASS）

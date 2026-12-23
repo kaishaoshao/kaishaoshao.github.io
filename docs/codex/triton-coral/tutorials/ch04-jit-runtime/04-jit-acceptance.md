@@ -194,3 +194,29 @@ finally:
 - 下一章：[第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）](../ch05-structured-tts/README.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+
+## 本地 `dev/triton-coral` 4.1–4.4 实测验收记录（`d9f68d2863`）
+
+完成 4.1–4.4 后，直接在 `triton-coral` 仓库根目录依次运行：
+
+```bash
+bash third_party/coral/unittest/L04/4-1.sh   # 宿主边界单测：ELF/device=None/.bss/launcher/alias/region
+bash third_party/coral/unittest/L04/4-2.sh   # ABI v2/v3 + DeviceBuffer + RV32 clang -Werror + 缓存
+bash third_party/coral/unittest/L04/4-3.sh   # CoralOptions/CoralBackend.hash() + v2 hit / v3 miss
+bash third_party/coral/unittest/L04/4-4.sh   # 本地 coral-rvv-sim Live RTL 标准 JIT 闭环（4/4 PASS）
+```
+
+### `4-4.sh` Live RTL 实测输出（本地 `coral-rvv-sim`）
+
+```text
+PASS 1/4: official add_kernel[(1,)] JIT on Coral RTL (cycles=1867, sha=e35620c422)
+PASS 2/4: empty grid (0,) skipped & ELF cache reused
+PASS 3/4: ABI v3 (4 ptrs + 5 scalars = 128B) JIT on Coral RTL (cycles=773)
+PASS 4/4: stale DeviceBuffer handle rejected after session reset
+=== Ch04.1-4.4 STANDARD JIT ALL PASSED LIVE ON Coral RTL ===
+```
+
+> **提示（Triton 3.9 必填 `CoralOptions` 字段）**：运行 `kernel[grid](...)` 时 `JITFunction._pack_args` 会透传 6 个标准选项字段（`enable_fp_fusion`、`extern_libs`、`allowed_dot_input_precisions`、`launch_cooperative_grid`、`instrumentation_mode`、`fpsan_homomorphic_casts`），缺任意一个会在启动时触发 `KeyError: Keyword argument ... was specified but unrecognised`（已在 `d9f68d2863` 补齐）。
+>
+> **周期数说明**：第 4 章仍为标量回退路径（`add_kernel`: **`1,867` cycles**，ABI v3: **`773` cycles**）；接入第 5–6 章 `structured` 中端与 RVV 自动向量化后，同一 `add_kernel` 降至 **`199` cycles（`9.38×`）**、ABI v3 降至 **`162` cycles（`4.77×`）**。

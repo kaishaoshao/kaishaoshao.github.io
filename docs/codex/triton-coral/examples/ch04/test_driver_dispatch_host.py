@@ -9,8 +9,11 @@ import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-sys.path.insert(0, str(HERE))
+BACKEND = HERE.parents[1] / "backend"
+MOD_DIR = BACKEND if BACKEND.is_dir() else HERE
+ABI_DIR = BACKEND if (BACKEND / "abi.py").is_file() else HERE.parent
+sys.path.insert(0, str(ABI_DIR))
+sys.path.insert(0, str(MOD_DIR))
 
 
 def _make_elf(entry: int = 0, phdrs: list[tuple] | None = None, magic: bytes = b"\x7fELF\x01\x01\x01") -> bytes:
@@ -29,7 +32,7 @@ def _make_elf(entry: int = 0, phdrs: list[tuple] | None = None, magic: bytes = b
 def _load_driver_with_stubs():
     # Provide minimal triton stubs so Ch04.1 driver tests run with zero libtriton/simulator
     pkg = types.ModuleType("coral_ch04_pkg")
-    pkg.__path__ = [str(HERE)]
+    pkg.__path__ = [str(MOD_DIR)]
     sys.modules["coral_ch04_pkg"] = pkg
 
     triton_mod = types.ModuleType("triton")
@@ -52,7 +55,7 @@ def _load_driver_with_stubs():
     sys.modules["triton.backends.driver"] = driver_base_mod
 
     for name in ("abi", "runtime_abi", "runtime_elf", "rtl_transport", "driver"):
-        src_path = (HERE.parent / "abi.py") if name == "abi" else (HERE / f"{name}.py")
+        src_path = (ABI_DIR / "abi.py") if name == "abi" else (MOD_DIR / f"{name}.py")
         spec = importlib.util.spec_from_file_location(f"coral_ch04_pkg.{name}", src_path)
         mod = importlib.util.module_from_spec(spec)
         sys.modules[f"coral_ch04_pkg.{name}"] = mod

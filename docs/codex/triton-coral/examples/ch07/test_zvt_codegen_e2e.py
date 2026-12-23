@@ -27,10 +27,12 @@ from triton._C.libtriton import coral, ir
 
 REPO = Path(__file__).resolve().parents[4]
 RUNTIME = REPO / "third_party" / "coral" / "backend" / "runtime"
-SDK = Path(
-    os.environ.get("CORAL_LLVM_ROOT")
-    or Path.home() / "work/coral/coralnpu-compiler/out/llvm-zvt/install"
-)
+_sdk_candidates = [
+    Path(os.environ["CORAL_LLVM_ROOT"]) if os.environ.get("CORAL_LLVM_ROOT") else None,
+    Path.home() / "work/coral/coralnpu-compiler/out/llvm-zvt/install",
+    REPO.parent / "llvm-zvt/install",
+]
+SDK = next((p for p in _sdk_candidates if p is not None and (p / "bin" / "clang").is_file()), _sdk_candidates[1])
 CLANG = SDK / "bin" / "clang"
 LD_LLD = SDK / "bin" / "ld.lld"
 OBJDUMP = SDK / "bin" / "llvm-objdump"
@@ -118,13 +120,75 @@ module {
     print("PASS 3/3: libtriton.so lowered coral.tile_mma -> call @coral_zvt_accumulate_i8")
 
 
+
+def test_linalg_matmul_to_zvt_call_and_compiler_elf(work: Path):
+    # 4/5: bufferized linalg.matmul -> coral.tile_mma -> func.call @coral_zvt_accumulate_i8
+    ctx = ir.context()
+    ir.load_dialects(ctx)
+    coral.load_dialects(ctx)
+    src = """
+module {
+  func.func @mm_i8(%a: memref<16x32xi8>, %b: memref<32x16xi8>, %c: memref<16x16xi32>) {
+    linalg.matmul ins(%a, %b : memref<16x32xi8>, memref<32x16xi8>)
+                  outs(%c : memref<16x16xi32>)
+    return
+  }
+}
+"""
+    p = work / "mm_i8.mlir"
+    p.write_text(src)
+    mod = ir.parse_mlir_module(str(p), ctx)
+    pm = ir.pass_manager(ctx)
+    coral.passes.add_coral_linalg_to_tile(pm)
+    coral.passes.add_coral_tile_to_device_call(pm)
+    pm.run(mod, "coral_linalg_to_zvt")
+    out = str(mod)
+    assert "call @coral_zvt_accumulate_i8" in out, out
+    assert "linalg.matmul" not in out and "coral.tile_mma" not in out, out
+    print("PASS 4/5: linalg.matmul(16x32xi8, 32x16xi8) -> coral.tile_mma -> call @coral_zvt_accumulate_i8")
+
+    # 5/5: Real CoralBackend.make_elf with CORAL_ENABLE_ZVT=1 compiles & links coral_zvt.S cleanly
+    import importlib.util
+    import triton
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import ASTSource
+    zvt_test_py = work / "zvt_call_kernel.py"
+    zvt_test_py.write_text("""
+import triton, triton.language as tl
+@triton.jit
+def vec_add_zvt(x_ptr, y_ptr, o_ptr, n, BLOCK: tl.constexpr):
+    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    m = offs < n
+    tl.store(o_ptr + offs, tl.load(x_ptr + offs, mask=m) + tl.load(y_ptr + offs, mask=m), mask=m)
+""")
+    spec = importlib.util.spec_from_file_location("zvt_call_kernel", zvt_test_py)
+    kmod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kmod)
+    os.environ["CORAL_ENABLE_ZVT"] = "1"
+    try:
+        c = triton.compile(
+            ASTSource(
+                fn=kmod.vec_add_zvt,
+                signature={"x_ptr": "*fp32", "y_ptr": "*fp32", "o_ptr": "*fp32", "n": "i32", "BLOCK": "constexpr"},
+                constexprs={"BLOCK": 64},
+            ),
+            target=GPUTarget("coral", "coral-rv32", 1),
+        )
+    finally:
+        os.environ.pop("CORAL_ENABLE_ZVT", None)
+    assert c.metadata.coral_zvt_enabled is True
+    assert len(c.asm["elf"]) > 0
+    print(f"PASS 5/5: CoralBackend CORAL_ENABLE_ZVT=1 compiled & linked ELF ({len(c.asm['elf'])}B, coral_zvt_enabled=True)")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="coral-zvt-e2e-") as td:
         work = Path(td)
         test_zvt_elf_and_objdump(work)
         test_host_kmajor_ref(work)
         test_mlir_coral_tile_lowering(work)
-    print("=== ALL 3/3 REAL ZVT CODEGEN & PACKING TESTS PASSED ===")
+        test_linalg_matmul_to_zvt_call_and_compiler_elf(work)
+    print("=== ALL 5/5 REAL ZVT CODEGEN & PIPELINE TESTS PASSED ===")
 
 
 if __name__ == "__main__":

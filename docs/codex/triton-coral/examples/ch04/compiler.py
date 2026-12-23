@@ -23,7 +23,14 @@ _RUNTIME_FILES = ("start.S", "task_abi.h", "link.ld", "entry.c.in")
 
 _CORAL_TARGET = "--target=riscv32-unknown-elf"
 _CORAL_FLAGS = ("-march=rv32imf_zicsr_zve32f_zvl128b", "-mabi=ilp32", "-mno-relax")
+_CORAL_ZVT_MARCH = "rv32imf_zicsr_zve32f_zvl128b_zvtbase_zvt8e_zvt16e_zvti8i32mm_zvtf16f32mm_zvtf32f32mm"
+_CORAL_ZVT_FLAGS = (f"-march={_CORAL_ZVT_MARCH}", "-mabi=ilp32", "-mno-relax")
 _RUNTIME_EXTRA_SRCS = ("collectives.c", "coral_libm.c", "freestanding_mem.c", "softfp_builtins.c")
+_ZVT_RUNTIME_SRCS = ("coral_zvt.S", "coral_zvt_host.c")
+
+
+def _zvt_enabled(options) -> bool:
+  return bool(getattr(options, "enable_zvt", False)) or os.environ.get("CORAL_ENABLE_ZVT", "0") == "1"
 
 
 def _aot_opt() -> str:
@@ -66,6 +73,7 @@ class CoralOptions:
   instrumentation_mode: str = ""
   fpsan_homomorphic_casts: bool = False
   enable_coral_opt: bool = False
+  enable_zvt: bool = False
 
   def hash(self):
     key = "_".join([f"{k}-{v}" for k, v in self.__dict__.items()])
@@ -88,9 +96,9 @@ class CoralBackend(BaseBackend):
 
   def hash(self) -> str:
     digest = hashlib.sha256(
-        repr((self.target, _CORAL_TARGET, _CORAL_FLAGS, _aot_opt(), os.environ.get("CORAL_ENABLE_RVV", "0"), os.environ.get("CORAL_ENABLE_OPT", "0"), os.environ.get("CORAL_PIPELINE", "auto"))).encode()
+        repr((self.target, _CORAL_TARGET, _CORAL_FLAGS, _CORAL_ZVT_FLAGS, _aot_opt(), os.environ.get("CORAL_ENABLE_RVV", "0"), os.environ.get("CORAL_ENABLE_OPT", "0"), os.environ.get("CORAL_ENABLE_ZVT", "0"), os.environ.get("CORAL_PIPELINE", "auto"))).encode()
     )
-    for name in (*_RUNTIME_FILES, *_RUNTIME_EXTRA_SRCS):
+    for name in (*_RUNTIME_FILES, *_RUNTIME_EXTRA_SRCS, *_ZVT_RUNTIME_SRCS):
       digest.update(name.encode())
       digest.update(hashlib.sha256((_RUNTIME / name).read_bytes()).digest())
     for py_name in ("entry_codegen.py", "runtime_abi.py", "abi.py", "libdevice.py"):
@@ -168,13 +176,18 @@ class CoralBackend(BaseBackend):
         pipeline == "structured"
         or (pipeline == "auto" and coral.can_run_structured(src))
     )
+    use_zvt = _zvt_enabled(options)
+    metadata["coral_zvt_enabled"] = use_zvt
     if use_structured:
       metadata["coral_pipeline_used"] = "structured"
-      coral.passes.add_coral_structured_pipeline(pm)
+      coral.passes.add_coral_structured_pipeline(pm, enable_zvt=use_zvt)
     else:
       metadata["coral_pipeline_used"] = "direct"
       if options.enable_coral_opt or os.environ.get("CORAL_ENABLE_OPT", "0") == "1":
         coral.passes.add_coral_opt_pipeline(pm)
+      if use_zvt:
+        coral.passes.add_coral_linalg_to_tile(pm)
+        coral.passes.add_coral_tile_to_device_call(pm)
       coral.passes.add_to_llvmir(pm)
     pm.run(src, "coral_make_llir")
     context = llvm.context()
@@ -197,7 +210,8 @@ class CoralBackend(BaseBackend):
       work = Path(directory)
       llir = work / "kernel.ll"
       llir.write_text(src, encoding="utf-8")
-      target = (_CORAL_TARGET, *_CORAL_FLAGS)
+      use_zvt = bool(metadata.get("coral_zvt_enabled")) or _zvt_enabled(options)
+      target = (_CORAL_TARGET, *(_CORAL_ZVT_FLAGS if use_zvt else _CORAL_FLAGS))
       kernel_o = work / "kernel.o"
       start_o = work / "start.o"
       entry_o = work / "entry.o"
@@ -215,6 +229,14 @@ class CoralBackend(BaseBackend):
         run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector", "-fno-builtin", "-ffunction-sections", "-msmall-data-limit=0",
             "-I", str(_RUNTIME), "-c", str(_RUNTIME / src_name), "-o", str(obj))
         extra_objs.append(str(obj))
+      if use_zvt:
+        zvt_s_o = work / "coral_zvt.o"
+        zvt_h_o = work / "coral_zvt_host.o"
+        run(clang, *target, "-c", str(_RUNTIME / "coral_zvt.S"), "-o", str(zvt_s_o))
+        run(clang, *target, "-O2", "-ffreestanding", "-fno-stack-protector", "-fno-builtin",
+            "-ffunction-sections", "-msmall-data-limit=0",
+            "-I", str(_RUNTIME), "-c", str(_RUNTIME / "coral_zvt_host.c"), "-o", str(zvt_h_o))
+        extra_objs.extend([str(zvt_s_o), str(zvt_h_o)])
       run(linker, "-m", "elf32lriscv", "-static", "--no-relax", "--no-undefined", "--gc-sections",
           "-T", str(_RUNTIME / "link.ld"),
           str(start_o), str(entry_o), str(kernel_o), *extra_objs, "-o", str(elf))

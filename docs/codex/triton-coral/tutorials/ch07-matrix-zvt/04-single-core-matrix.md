@@ -117,3 +117,5 @@ triton="$workspace/triton-coral"
 - 下一章：[第 8 章：补齐单核语法与累计验收](../ch08-single-core-coverage/README.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+> **更新（`a340cda660`）**：`CORAL_ENABLE_ZVT=1` 已将 `createLinalgToCoralTilePass()` → `createCoralTileToDeviceCallPass()`、Zvt `-march` 与 `coral_zvt.S` / `coral_zvt_host.c` 正式串联进 `backend/compiler.py` 与 `triton_coral.cc`；`L07/test_zvt_codegen_e2e.py` 已 **5/5 PASS**（默认 `CORAL_ENABLE_ZVT=0` 保持 `coral-rvv-sim` RVV 矩阵乘与全部回归不变）。

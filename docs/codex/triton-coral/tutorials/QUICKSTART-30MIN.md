@@ -6,7 +6,7 @@
 
 ## 第 1 步：准备环境（5 分钟）
 
-- **仓库**：`Learn-Compiler/triton` 分支 **`coral-tutorial-v1`**（最新提交 **`ceabffb0f3`**）
+- **仓库**：`Learn-Compiler/triton` 分支 **`coral-tutorial-v1`**（最新提交 **`a340cda660`**）
 - **目录布局**（默认同级目录自动探测，**无需手敲 `export`**）：
   - `triton-coral/`
   - `llvm-zvt/install/`（锁定 LLVM 24 + Zvt）
@@ -74,7 +74,7 @@ cd triton-coral
 .venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py silu
 .venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py --all   # 9/9 PASS
 
-# 6) 真实 Zvt ELF 机器码生成 + llvm-objdump 校验（3/3 PASS）
+# 6) 真实 Zvt ELF 机器码生成 + CORAL_ENABLE_ZVT=1 管线串联校验（5/5 PASS）
 .venv/bin/python third_party/coral/unittest/L07/test_zvt_codegen_e2e.py
 ```
 
@@ -85,6 +85,7 @@ cd triton-coral
 CORAL_PIPELINE=direct     .venv/bin/python ...
 CORAL_PIPELINE=structured .venv/bin/python ...
 CORAL_PIPELINE=auto       .venv/bin/python ...
+CORAL_ENABLE_ZVT=1        .venv/bin/python ...   # 启用 Zvt 管线（切换 Zvt -march 并链接 coral_zvt.S / coral_zvt_host.c）
 
 # 其余回归：Ch04 JIT / 方言与 CoralOpt / IEEE-754 精度 / Opt1-Opt8 性能基准
 .venv/bin/python third_party/coral/unittest/L04/test_jit_rtl.py
@@ -96,7 +97,7 @@ CORAL_PIPELINE=auto       .venv/bin/python ...
 
 ---
 
-## 第 3 步：官方教程 01–10 与 FlagGems 单算子实测成绩单（`ceabffb0f3`）
+## 第 3 步：官方教程 01–10 与 FlagGems 单算子实测成绩单（`a340cda660`）
 
 ### 官方教程 01–10（`run_tutorials_01_to_10.py`，[同步副本](../examples/ch04/run_tutorials_01_to_10.py)）
 

@@ -229,3 +229,16 @@ void kernel_entry(const void *frame) {
 - 下一节：[7.4 节：验收 core0 矩阵、尾块与指令状态](04-single-core-matrix.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+## 已串联进默认编译器管线（`CORAL_ENABLE_ZVT=1`，`a340cda660`）
+
+Zvt Pass 与运行时已正式接入 `triton_coral.cc` 与 `backend/compiler.py`（默认保持关闭，确保不解码 Zvt 的 `coral-rvv-sim` 回归 100% 绿灯）：
+
+1. **`triton_coral.cc`**：`add_coral_structured_pipeline(..., enable_zvt=False)` 在 `addCoralBufferize(pm)` 之后、`addCoralStandardLLVM(pm)` 之前串入 `createLinalgToCoralTilePass()` → `createCoralTileToDeviceCallPass()`。
+2. **`backend/compiler.py`**：新增 `CoralOptions.enable_zvt` / `CORAL_ENABLE_ZVT=1`：
+   - `make_llir()`：在 `structured` 路径传 `enable_zvt=True`，在 `direct` 路径前置执行 `add_coral_linalg_to_tile` → `add_coral_tile_to_device_call`；
+   - `make_elf()`：切换至 `_CORAL_ZVT_FLAGS`（`-march=rv32imf_zicsr_zve32f_zvl128b_zvtbase_zvt8e_zvt16e_zvti8i32mm_zvtf16f32mm_zvtf32f32mm`），自动编译并链接 `coral_zvt.S` 与 `coral_zvt_host.c`；
+   - `hash()`：纳入 `CORAL_ENABLE_ZVT` 与 `_ZVT_RUNTIME_SRCS`，确保切换开关立即失效缓存。
+3. **诚实说明（仍待补的一步）**：
+   - `L07/test_zvt_codegen_e2e.py` 已升级为 **5/5 PASS**（新增 `linalg.matmul(16x32xi8, 32x16xi8) → coral.tile_mma → call @coral_zvt_accumulate_i8` 与 `CoralBackend CORAL_ENABLE_ZVT=1` 端到端出 `6,160 B` ELF）；
+   - 当前 `addCoralStandardLLVM` 尚未开启 `useBarePtrCallConv = true`，因此真实 `linalg.matmul` 调用 `coral_zvt_accumulate_i8(const int8_t*, const int8_t*, int32_t*)` 前仍需补 bare-ptr 桥接；且在线 RTL 执行需构建带 `--vme`/`-DZVT_ON` 的 `smoke_die_vme` 仿真器。

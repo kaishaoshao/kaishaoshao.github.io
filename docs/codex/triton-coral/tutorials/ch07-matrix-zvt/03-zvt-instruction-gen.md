@@ -209,7 +209,7 @@ void kernel_entry(const void *frame) {
 ---
 
 
-## 锁定 `llvm-zvt` 实测：完整 Zvt 汇编微内核与 `libtriton.so` 降级（`compiler-1 @ bf46e1861f`）
+## 锁定 `llvm-zvt` 实测：完整 Zvt 汇编微内核与 `libtriton.so` 降级（`compiler-1 @ 68e6bb7ba2`）
 
 > 零基础同学请先阅读 [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](00-zvt-basics.md) 了解 `mt0`、K-major 打包与 `mstatus` 三级开关。
 
@@ -217,11 +217,11 @@ void kernel_entry(const void *frame) {
   ```text
   -march=rv32imf_zicsr_zve32f_zvl128b_zvtbase_zvt8e_zvt16e_zvti8i32mm_zvtf16f32mm_zvtf32f32mm
   ```
-- **已落地源码**（与远程 `compiler-1` `tutorial-verify @ bf46e1861f` 逐字节同步）：
+- **已落地源码**（与远程 `compiler-1` `tutorial-verify @ 68e6bb7ba2` 逐字节同步）：
   - [coral_zvt.S](../../examples/ch07/coral_zvt.S)：`coral_zvt_tile_i8_16x16x4`（`vtmms.tvv`）与 `coral_zvt_tile_f32_16x16x4`（`vtfmm.tvv`），不导出 `kernel_entry`。
   - [coral_zvt_host.c](../../examples/ch07/coral_zvt_host.c)：K-major `4×16` 打包包装（含 `-DCORAL_ZVT_HOST_REF` 纯 C 主机校验，实测 `i8(16×32×16)` 与 `f32(16×16×16)` **`diff=0`**）。
   - [LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp)：新增 `createLinalgToCoralTilePass()` 与 `createCoralTileToDeviceCallPass()` 并已绑定到 `triton._C.libtriton.coral.passes`。
-  - [test_zvt_codegen_e2e.py](../../examples/ch07/test_zvt_codegen_e2e.py)：**3/3 PASS**——链接出真实 **`10,600 B` RV32+Zvt ELF**，反汇编验证全部 7 条核心 Zvt 指令编码（`82607057 msetmtype`、`84007357 msettn`、`43e06057 vtzero mt0`、`f20200f7 vtmms.tvv`、`f2021077 vtfmm.tvv`、`43fe6457 vtmv.v.t`、`43c06057 vtdiscard`），并验证 `libtriton.so` 将 `coral.tile_mma` 降级为 `call @coral_zvt_accumulate_i8`。
+  - [test_zvt_codegen_e2e.py](../../examples/ch07/test_zvt_codegen_e2e.py)：**3/3 PASS**——链接出真实 **`10,600 B` RV32+Zvt ELF**，反汇编验证全部 7 条核心 Zvt 指令编码（`8262f057 msetmtype t0, t1`、`84037057 msettn zero, t1`、`43e06057 vtzero mt0`、`f28800f7 vtmms.tvv mt0, v8, v16`、`f2881077 vtfmm.tvv mt0, v8, v16`、`43f3e257 vtmv.v.t v4, t2`、`43c06057 vtdiscard`），并验证 `libtriton.so` 将 `coral.tile_mma` 降级为 `call @coral_zvt_accumulate_i8`。
 
 ## 导航
 

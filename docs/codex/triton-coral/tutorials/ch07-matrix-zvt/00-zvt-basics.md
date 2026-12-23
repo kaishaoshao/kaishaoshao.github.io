@@ -192,7 +192,7 @@ CoralNPU 单核片上 **DTCM 共 32 KiB**（`0x10000–0x18000`）：
 
 ## 8. 一键复现与验收命令
 
-在已部署 `triton-coral` 的环境（如 `compiler-1` `tutorial-verify @ bf46e1861f`）执行：
+在已部署 `triton-coral` 的环境（如 `compiler-1` `tutorial-verify @ 68e6bb7ba2`）执行：
 
 ```bash
 export TRITON_DEFAULT_BACKEND=coral
@@ -205,17 +205,32 @@ export CORAL_LLVM_ROOT=/home/compiler-1/work/coral-tutorial-verify/llvm-zvt/inst
 
 ```text
 PASS 1/3: Real RV32+Zvt ELF linked cleanly (10600B) with ALL 10 Zvt/RVV opcodes verified!
-   insn: 3e4: 82607057     	msetmtype	zero, t1
-   insn: 3e8: 84007357     	msettn	t1, zero
-   insn: 3ec: 43e06057     	vtzero	mt0
-   insn: 404: f20200f7     	vtmms.tvv	mt0, v0, v4
-   insn: 474: f2021077     	vtfmm.tvv	mt0, v0, v4
-   insn: 428: 43fe6457     	vtmv.v.t	v8, t3
-   insn: 43c: 43c06057     	vtdiscard
+   insn: 3e8: 8262f057     	msetmtype	t0, t1
+   insn: 3f0: 84037057     	msettn	zero, t1
+   insn: 3f4: 43e06057     	vtzero	mt0
+   insn: 424: f28800f7     	vtmms.tvv	mt0, v8, v16
+   insn: 4b0: f2881077     	vtfmm.tvv	mt0, v8, v16
+   insn: 45c: 43f3e257     	vtmv.v.t	v4, t2
+   insn: 470: 43c06057     	vtdiscard
 PASS 2/3: PASS HOST REF: Zvt K-major pack i8(16x32x16) & f32(16x16x16) exact diff=0
 PASS 3/3: libtriton.so lowered coral.tile_mma -> call @coral_zvt_accumulate_i8
 === ALL 3/3 REAL ZVT CODEGEN & PACKING TESTS PASSED ===
 ```
+
+## 9. 进阶：如何在官方 `coralnpu` 里编出带 Zvt 的 Verilator 仿真器
+
+默认 `utils/coral_sim/build.py:142` 编译的 `coral-rvv-sim` 指向 `//tests/verilator_sim:rvv_core_mini_axi_sim`（未启用 `--enableVme=True -DZVT_ON`）。如需在 Verilator RTL 上真正执行 `vtmms.tvv` / `vtfmm.tvv`，在 `coralnpu` 仓使用 `VME_CORE_MINI_AXI_VOPTS`（`-DZVT_ON -DZVTBF16FMM_ON`）：
+
+```bash
+# 位于 coralnpu 分支 feat/ncoral-dma-events-zvt
+python3 experiments/multicore/tools/die/build_sim.py --vme --jobs 12
+# 产物：bazel-bin/experiments/multicore/smoke_die_vme
+```
+
+> 关键避坑（对照官方 `experiments/multicore/device/zvt.c`）：
+> 1. `msetmtype` 必须切两次模式（`16417, 18` 用于 `vtzero`/`vtmv.v.t`；`16419, 256` 用于 `vtmms.tvv`），**中间严禁插 `vsetvli`**（会重置 `mtype`/`altfmt`）；
+> 2. `msettn` 是 `msettn zero, t1`（`t1 = 16`），不是 `msettn t1, zero`；
+> 3. `vtmv.v.t v4, t2; vse32.v v4, (t3)` 每行 16×`int32` = **64 B**（`LMUL=4` 占 `v4–v7`），行指针步长为 **`+64`**。
 
 ## 导航
 

@@ -104,6 +104,11 @@ triton="$workspace/triton-coral"
 
 完成单核矩阵验收后，进入第 8 章补齐单核类型与算子覆盖：[8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](../ch08-single-core-coverage/01-type-op-extension.md)。
 
+## 当前双路径验收快照（`compiler-1 @ 68e6bb7ba2`）
+
+- **路径 A（默认 `coral-rvv-sim`，未开 `-DZVT_ON`）**：通过 `Block2DDotLowering.cpp` 的 RVV `vfmacc.vf` 外积累加已跑通官方 `03-matrix-multiplication.py` `16×16×16`（`CORAL_ENABLE_RVV=1`，`cycles=57,462, insns=42,398, max_err=0.00e+00`，标量基线 `114,051` cycles → **`1.98×`**）。
+- **路径 B（锁定 `llvm-zvt` 真实 Zvt 硬件 ELF）**：通过 [coral_zvt.S](../../examples/ch07/coral_zvt.S) + [coral_zvt_host.c](../../examples/ch07/coral_zvt_host.c) + [LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 与 [test_zvt_codegen_e2e.py](../../examples/ch07/test_zvt_codegen_e2e.py) 达成 **3/3 PASS**（零警告编出 `10,600 B` RV32+Zvt ELF，全部 10 条 Zvt/RVV 操作码校验通过，主机 K-major `i8`/`f32` 参考 `diff=0`）。在带 `-DZVT_ON` 的 Verilator 目标（`//experiments/multicore:smoke_die_vme`）上实跑步骤见 [7.0 节](00-zvt-basics.md#9-进阶如何在官方-coralnpu-里编出带-zvt-的-verilator-仿真器)。
+
 ---
 
 ## 导航

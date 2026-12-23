@@ -599,6 +599,16 @@ cmake --build build/coral-llvm24 --target triton --parallel 4
 
 结构化主线经 `ConvertLinalgToLoopsPass` 生成最内层 `scf.for` 后，可在 `SCFToControlFlow` 之前挂接 [CoralSoftwarePipeliningPass.cpp](../../examples/ch08/passes/CoralSoftwarePipeliningPass.cpp)，利用 LLVM 24 `scf::pipelineForLoop()` 将串行 `load → compute → store` 自动拆成 **Prologue → Steady-State → Epilogue**，在稳态循环中提前发射下一拍预取、解开 Load-to-Use 停顿（完整汇编对照见 [8.5 节第 6 节](../ch08-single-core-coverage/05b-opt-layout-pipelining-interchange.md#6-优化五2-级循环软件流水coralsoftwarepipeliningpasscpp)）。
 
+## 实测收官：`CORAL_PIPELINE=structured` + `CoralMidEndSliceFusionPass`（`compiler-1 @ 989fe51d59`）
+
+在远程 `compiler-1` 的 `libtriton.so` 中，[TritonToStructuredPass.cpp](../../examples/ch05/TritonToStructuredPass.cpp) 与 [StandardPipeline.cpp](../../examples/ch05/StandardPipeline.cpp) 已与全部 12 个 `CoralOpt` Pass 串联为 `CORAL_PIPELINE=structured`，通过 [test_structured_pipeline_rtl.py](../../examples/ch08/test_structured_pipeline_rtl.py) 在真实 `@triton.jit` 算子上取得超越手写 RVV `direct` 路径的 Live RTL 实测（全部 `err=0.0e+00`）：
+
+- **`vec_add_s`（`N=37, BLOCK=64`）**：`direct 448c / 315i` → **`structured 209c / 119i`（`2.14×`）**
+- **`vec_add_s`（`N=100, BLOCK=128`）**：`direct 819c / 587i` → **`structured 365c / 215i`（`2.24×`）**
+- **`fused_chain_s`（`N=100, BLOCK=128`）**：`direct 1476c / 852i` → **`structured 618c / 294i`（`2.39×`）**，`linalg.generic 4 → 1`
+
+> 完整前后优化对照（含未开 `SliceFusion` 时的 `614/1130/1741` cycles）见 [8.5 节](../ch08-single-core-coverage/05-single-core-optimizations.md)。
+
 ---
 
 ## 导航

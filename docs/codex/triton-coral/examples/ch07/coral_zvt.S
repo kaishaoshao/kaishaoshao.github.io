@@ -11,7 +11,7 @@
  *   - C row stride is 64 bytes (16 x int32 = 64 B, LMUL=4 on v4..v7).
  *
  * Hardware simulator note:
- *   Official coralnpu RTL DOES include full Zvt Verilog (hdl/verilog/rvv/design/Zvt/*.sv,
+ *   Official coralnpu RTL DOES include full Zvt Verilog (hdl/verilog/rvv/design/Zvt/<module>.sv,
  *   built with --enableVme=True -DZVT_ON -DZVTBF16FMM_ON via VME_CORE_MINI_AXI_VOPTS).
  *   However, coralnpu/utils/coral_sim/build.py:142 builds `coral-rvv-sim` from
  *   `//tests/verilator_sim:rvv_core_mini_axi_sim` (without -DZVT_ON).

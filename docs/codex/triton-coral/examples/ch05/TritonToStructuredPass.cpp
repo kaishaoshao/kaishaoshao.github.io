@@ -104,16 +104,24 @@ static bool isSupportedElementwiseOp(Operation *op) {
   if (!resTy || resTy.getRank() != 1 || !resTy.hasStaticShape())
     return false;
   return isa<arith::AddFOp, arith::SubFOp, arith::MulFOp, arith::DivFOp,
-             arith::MaximumFOp, arith::MinimumFOp, arith::MaxNumFOp,
-             arith::MinNumFOp, arith::NegFOp, arith::AddIOp, arith::SubIOp,
-             arith::MulIOp, arith::DivSIOp, arith::DivUIOp, arith::RemSIOp,
-             arith::AndIOp, arith::OrIOp, arith::XOrIOp, arith::CmpFOp,
-             arith::CmpIOp, arith::SelectOp, arith::SIToFPOp, arith::UIToFPOp,
-             arith::FPToSIOp, arith::ExtFOp, arith::TruncFOp, arith::ExtSIOp,
-             arith::ExtUIOp, arith::TruncIOp, math::ExpOp, math::Exp2Op,
-             math::LogOp, math::Log2Op, math::SqrtOp, math::RsqrtOp,
-             math::AbsFOp, math::FmaOp, math::TanhOp, math::SinOp,
-             math::CosOp, math::ErfOp, math::FloorOp, math::CeilOp>(op);
+             arith::RemFOp, arith::MaximumFOp, arith::MinimumFOp,
+             arith::MaxNumFOp, arith::MinNumFOp, arith::NegFOp,
+             arith::AddIOp, arith::SubIOp, arith::MulIOp, arith::DivSIOp,
+             arith::DivUIOp, arith::RemSIOp, arith::RemUIOp,
+             arith::AndIOp, arith::OrIOp, arith::XOrIOp,
+             arith::ShLIOp, arith::ShRSIOp, arith::ShRUIOp,
+             arith::CmpFOp, arith::CmpIOp, arith::SelectOp,
+             arith::SIToFPOp, arith::UIToFPOp, arith::FPToSIOp, arith::FPToUIOp,
+             arith::ExtFOp, arith::TruncFOp, arith::ExtSIOp,
+             arith::ExtUIOp, arith::TruncIOp,
+             math::ExpOp, math::Exp2Op, math::ExpM1Op, math::LogOp, math::Log2Op,
+             math::Log10Op, math::Log1pOp, math::TanhOp, math::SinhOp, math::CoshOp,
+             math::ErfOp, math::ErfcOp, math::SinOp, math::CosOp, math::TanOp,
+             math::AsinOp, math::AcosOp, math::AtanOp, math::Atan2Op,
+             math::AsinhOp, math::AcoshOp, math::AtanhOp,
+             math::SqrtOp, math::RsqrtOp, math::CbrtOp, math::PowFOp,
+             math::AbsFOp, math::AbsIOp, math::FloorOp, math::CeilOp,
+             math::TruncOp, math::RoundOp, math::CopySignOp, math::FmaOp>(op);
 }
 
 struct TritonToStructuredPass

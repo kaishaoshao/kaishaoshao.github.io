@@ -91,3 +91,20 @@ def hypot(arg0, arg1, _semantic=None): return _binary("hypotf", arg0, arg1, _sem
 def fmod(arg0, arg1, _semantic=None): return _binary("fmodf", arg0, arg1, _semantic)
 @core.extern
 def copysign(arg0, arg1, _semantic=None): return _binary("copysignf", arg0, arg1, _semantic)
+
+
+def _unary_i32(sym, arg0, _semantic):
+    return core.extern_elementwise(
+        "coral_libm", "", [arg0], {
+            (core.dtype("fp32"),): (sym, core.dtype("int32")),
+        }, is_pure=True, _semantic=_semantic)
+
+
+@core.extern
+def isnan(arg0, _semantic=None): return _unary_i32("__coral_isnan_f32", arg0, _semantic)
+@core.extern
+def isinf(arg0, _semantic=None): return _unary_i32("__coral_isinf_f32", arg0, _semantic)
+@core.extern
+def erfcx(arg0, _semantic=None): return _unary("erfcx", "erfcxf", arg0, _semantic)
+@core.extern
+def nextafter(arg0, arg1, _semantic=None): return _binary("nextafterf", arg0, arg1, _semantic)

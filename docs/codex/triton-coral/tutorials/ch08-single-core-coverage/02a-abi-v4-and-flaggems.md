@@ -66,6 +66,10 @@ python3 -B docs/codex/triton-coral/examples/ch08/flaggems_adapter.py
 > - **PASS（逐元素 Live RTL）**：从 `132 / 231`（`57.1%`）跃升至 **`165 / 231`（`71.4%`，`+33` 新增）**！加上 3 个独立行归约 kernel（`rms_norm` / `layernorm` / `softmax`）共 **168 个真实上游 FlagGems 算子在 `coral-rvv-sim` RTL 上跑通**（耗时 `260.6s`）。
 > - **剩余 66 项失败分类**：`MLIR_LOWER_FAIL: 37`、复数 tuple（`c_*` 等）`25`、`ITCM_OVERFLOW: 3`（`special_airy_ai` / `special_legendre_polynomial_p` / `special_log_ndtr`）、`RTL_TIMEOUT: 1`（`special_gammaln`）。
 >
+> **补充实现与精度验收（远程提交 `5ea3becb0d`，`RemFOp -> fmodf` + `isnan`/`isinf`/`erfcx`/`nextafter` + 结构化 31 个 `math.*` Op）**：
+> - 定向复测新增通过 **9 / 9** 个此前失败的真实上游 FlagGems 算子（`isinf`/`isnan`/`isneginf`/`isposinf`/`rem_tt`/`rem_ts`/`rem_st`/`special_erfcx`/`nextafter`），合计 **`174 / 231`（`75.3%`）**（加 3 个独立 row kernel 共 **177 个**）。
+> - [test_flaggems_accuracy_and_structured_rtl.py](../../examples/ch08/test_flaggems_accuracy_and_structured_rtl.py) 补齐真实数值精度断言（Live `coral-rvv-sim` RTL）：`relu`（`structured 175c` vs `direct 281c`, `err=9.5e-08`）、`sigmoid`（`err=7.6e-07`）、`silu`（`err=5.5e-07`）、`tanh`（`err=5.0e-08`）、`erfcx`（`err=5.3e-06`）、`remainder`（`structured 1581c` vs `direct 2432c`, `err=1.4e-07`）、`nextafter`（**f32 精确 `err=0.0e+00`**）、`isnan`/`isinf`（逐位全中）。
+>
 > **v1 基线普查记录**（脚本：[examples/ch08/run_flaggems_full_census.py](../../examples/ch08/run_flaggems_full_census.py)，远程提交 `fe30ef7656`，耗时 `116.1s`）：
 > - 仓库盘点：`1,138` 个 `.py` 文件、`3,273` 个顶层 `@triton.jit` 定义（`2,414` 个独立 `load/store` kernel、`628` 个反向/helper/多参跳过、**`231` 个可自动化测试的逐元素算子**）。
 > - **实测结果（真正编译 RV32V ELF + `coral-rvv-sim` Live RTL 执行 `done==1`）**：

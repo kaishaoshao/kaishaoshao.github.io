@@ -388,3 +388,38 @@ float cbrtf(float x) {
 float erfcf(float x) {
   return 1.0f - erff(x);
 }
+
+/* Extended IEEE-754 helpers for FlagGems coverage */
+int __coral_isnan_f32(float x) {
+  return (x != x) ? 1 : 0;
+}
+
+int __coral_isinf_f32(float x) {
+  uint32_t u = f32_to_bits(x) & 0x7fffffffu;
+  return (u == 0x7f800000u) ? 1 : 0;
+}
+
+float erfcxf(float x) {
+  /* exp(x^2) * erfc(x), clamped safely for moderate RV32F range */
+  if (x >= 0.0f && x <= 8.0f) return expf(x * x) * erfcf(x);
+  if (x > 8.0f) {
+    float inv = 1.0f / x;
+    return 0.5641895835f * inv * (1.0f - 0.5f * inv * inv);
+  }
+  return expf(x * x) * erfcf(x);
+}
+
+float nextafterf(float x, float y) {
+  if (x != x || y != y) return x + y;
+  if (x == y) return y;
+  uint32_t ux = f32_to_bits(x);
+  if (x == 0.0f) {
+    uint32_t sign = f32_to_bits(y) & 0x80000000u;
+    return bits_to_f32(sign | 1u);
+  }
+  if ((x > 0.0f && x < y) || (x < 0.0f && x > y))
+    ux += 1u;
+  else
+    ux -= 1u;
+  return bits_to_f32(ux);
+}

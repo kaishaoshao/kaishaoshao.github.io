@@ -95,14 +95,14 @@ for (unsigned k = 0; k < 4; ++k) {
 flowchart TD
   T["Triton Python: tl.dot(a, b)"] --> TT["TTIR: tt.dot"]
   TT --> P1{"当前运行环境是什么？"}
-  P1 -->|"官方单核 coral-rvv-sim (无 Zvt 解码)"| RVV["Block2DDotLowering.cpp\nRVV vfmacc.vf 外积累加\n(03-matmul 实测 57,462 cycles)"]
+  P1 -->|"默认 coral-rvv-sim (未开 -DZVT_ON)"| RVV["Block2DDotLowering.cpp\nRVV vfmacc.vf 外积累加\n(03-matmul 实测 57,462 cycles)"]
   P1 -->|"Zvt 硬件 / 支持 Zvt 的 RTL"| L["DotToLinalg.cpp\nlinalg.matmul"]
   L --> C["LowerCoralTile.cpp\ncoral.tile_mma"]
   C --> D["func.call @coral_zvt_accumulate_i8"]
   D --> ASM["coral_zvt_host.c + coral_zvt.S\n真实 Zvt 机器码 ELF (10,600 B)"]
 ```
 
-> **非常重要（诚实边界）**：我们已实测确认 `compiler-1` 上的官方单核模拟器 **`coral-rvv-sim` 二进制不包含 Zvt 指令解码**。因此：
+> **非常重要（核查官方 `coralnpu` 后更新）**：官方 `coralnpu` 仓库**确实内置完整 Zvt 硬件 RTL**（`hdl/verilog/rvv/design/Zvt/*.sv` 13 个模块 + `RvvDecode.scala` + `flags.bzl` 中的 `VME_CORE_MINI_AXI_VOPTS = [..., "-DZVT_ON", "-DZVTBF16FMM_ON"]`），且分支 `feat/ncoral-dma-events-zvt` 自带 `experiments/multicore/device/zvt.c`！但 **`utils/coral_sim/build.py:142` 默认构建的 `coral-rvv-sim` 指向的是 `//tests/verilator_sim:rvv_core_mini_axi_sim`（未开 `--enableVme=True -DZVT_ON`）**，因此：
 > - **要在 `coral-rvv-sim` 上真跑出数值**：走 `Block2DDotLowering.cpp` 的 **RVV `vfmacc.vf`** 路径（已跑通官方 `03-matmul` `16×16×16`，`max_err=0.00e+00`）；
 > - **要生成并验证真实 Zvt 硬件指令 ELF**：使用本节的 **`LowerCoralTile` + `coral_zvt_host.c` + `coral_zvt.S`** 路径（锁定 `llvm-zvt` 已 100% 验证所有机器码编码）。
 
@@ -137,20 +137,32 @@ CoralNPU 单核片上 **DTCM 共 32 KiB**（`0x10000–0x18000`）：
   addi      t0, t0, 0x600
   csrs      mstatus, t0
 
-  /* 2. 配置矩阵模式、列宽并清零 Tile 累加器 mt0 */
-  li        t1, 0
-  msetmtype zero, t1          # 机器码: 82607057
-  msettn    t1, zero          # 机器码: 84007357
-  vtzero    mt0               # 机器码: 43e06057
+  /* 2. 切到 e32 视图并清零 Tile 累加器 mt0（对标官方 zvt.c，中间勿插 vsetvli！） */
+  li        t0, 16417
+  li        t1, 18
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  vtzero    mt0
 
-  /* 3. 流式读 4 个 K-major 条带并做 INT8 矩阵外积累加 */
-  vle8.v    v0, (a0)
-  vle8.v    v4, (a1)
-  vtmms.tvv mt0, v0, v4       # 机器码: f20200f7  (FP32 版用 vtfmm.tvv: f2021077)
+  /* 3. 切到 e8->e32 扩位模式，流式读 4 个 K-major 条带并累加 */
+  li        t0, 16419
+  li        t1, 256
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  vle8.v    v8, (a0)
+  vle8.v    v16, (a1)
+  vtmms.tvv mt0, v8, v16      # FP32 版用 vtfmm.tvv mt0, v8, v16
 
-  /* 4. 把 16 行结果逐行搬出到向量寄存器 v8 并写回 DTCM */
-  vtmv.v.t  v8, t3            # 机器码: 43fe6457
-  vse32.v   v8, (a2)
+  /* 4. 切回 e32 行视图，把 16 行结果逐行搬出（行步长 = 64 B, LMUL=4） */
+  li        t0, 16417
+  li        t1, 18
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  vtmv.v.t  v4, t2
+  vse32.v   v4, (t3)          # addi t3, t3, 64
 
   /* 5. 释放 Tile 状态，安全回到 RVV/标量环境 */
   vtdiscard                   # 机器码: 43c06057

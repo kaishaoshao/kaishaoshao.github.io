@@ -18,7 +18,7 @@
   - **可选实验篇（第 10–12 章 · 魔改多核与片外分层存储）**：仅在你想探索 HBF/3D DRAM 显式 DMA（`coral_mem`）和 4 核物理集群调度（`coral_rt`）时按需推进。
 
 
-> **完成度快照（2026-12-23）**：主线单核与中端结构化优化管线已在远程 `compiler-1`（`tutorial-verify @ 989fe51d59`）跑通真实 `coral-rvv-sim` RTL：除 `1.1–1.2`、`2.1–2.6`、`3.0–3.2` 外，`4.1–4.4`、`5.1–5.6`（`CORAL_PIPELINE=structured` 含 `CoralMidEndSliceFusionPass` 达 **`2.14×–2.39×`** over RVV `direct`）、`6.4`、`8.1–8.3`（官方 `01/02/04/05/07` + FlagGems v3 **`165/231` + 3 row**）、`8.5`（`CoralOpt` 已编入 `libtriton.so` + Opt1–Opt8 Live RTL 基准）均已 `[已验证]` 或 `[本地已验证]`；`7.3`（Zvt 真指令，`coral-rvv-sim` 不解码 Zvt）、`8.4`（完整 FP16 FlashAttention）及实验篇 `10–12` 章仍保持 `[待工程落地]`。
+> **完成度快照（2026-12-23）**：主线单核与中端结构化优化管线已在远程 `compiler-1`（`tutorial-verify @ 989fe51d59`）跑通真实 `coral-rvv-sim` RTL：除 `1.1–1.2`、`2.1–2.6`、`3.0–3.2` 外，`4.1–4.4`、`5.1–5.6`（`CORAL_PIPELINE=structured` 含 `CoralMidEndSliceFusionPass` 达 **`2.14×–2.39×`** over RVV `direct`）、`6.4`、`8.1–8.3`（官方 `01/02/04/05/07` + FlagGems v3 **`165/231` + 3 row**）、`8.5`（`CoralOpt` 已编入 `libtriton.so` + Opt1–Opt8 Live RTL 基准）均已 `[已验证]` 或 `[本地已验证]`；`7.3`（Zvt 真指令，官方 `coralnpu` 有 Zvt RTL（`-DZVT_ON`），默认 `coral-rvv-sim` 未开）、`8.4`（完整 FP16 FlashAttention）及实验篇 `10–12` 章仍保持 `[待工程落地]`。
 >
 > `examples/` 的主机自检与 ch04–ch10 参考套件现在就能跑，不依赖 Coral 硬件（实测 44 个 unittest、ch04 11 项、ch05 7 项、ch06 22 项、ch07 方言编译、ch08 19 项、ch09 RVV/Roofline 与 12 Pass、ch10 68 项全部通过）。第 3 章起的阶段门禁（G2–G10）需要真实执行适配器与 Coral 设备/RTL；教程提供 [adapter_stub.py](examples/adapter_stub.py) 验证调用链，但它不会让门禁通过。环境从零搭建见 [环境搭建与验收清单](setup.md)。
 >

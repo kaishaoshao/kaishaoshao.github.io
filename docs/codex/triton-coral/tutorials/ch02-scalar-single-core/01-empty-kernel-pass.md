@@ -408,3 +408,7 @@ cat /tmp/coral-ch02/empty_kernel.s
 - 下一节：[2.2 节：标量访存：无掩码 i32 load/store 转换](02-scalar-load-store.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 关联验证脚本
+
+完成本节后可结合 [check.py](../../examples/ch02/check.py)（宿主 ABI/编译）与 [check_device.py](../../examples/ch02/check_device.py)（RV32 设备执行）一起回归。

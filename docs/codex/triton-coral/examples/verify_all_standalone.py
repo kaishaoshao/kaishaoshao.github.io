@@ -63,8 +63,11 @@ def main() -> None:
     steps: list[tuple[str, list[str], Path]] = [
         ("docs-check", [py, "-B", str(EXAMPLES / "check_docs.py")], EXAMPLES.parent),
         ("host-unittest", [py, "-B", "-m", "unittest", "discover", "-s", str(EXAMPLES), "-p", "test_suite.py"], EXAMPLES),
+        ("ch01-contract", [py, "-B", str(EXAMPLES / "ch01/test_ch01_contract.py")], EXAMPLES / "ch01"),
         ("ch02-pack", [py, "-B", str(EXAMPLES / "ch02/check_pack.py")], EXAMPLES / "ch02"),
+        ("ch03-block-mask", [py, "-B", str(EXAMPLES / "ch03/test_ch03_block_mask_host.py")], EXAMPLES / "ch03"),
         ("ch04-runtime", [py, "-B", str(EXAMPLES / "ch04/check_runtime_host.py")], EXAMPLES / "ch04"),
+        ("ch04-dispatch", [py, "-B", str(EXAMPLES / "ch04/test_driver_dispatch_host.py")], EXAMPLES / "ch04"),
         ("ch08-flaggems", [py, "-B", str(EXAMPLES / "ch08/flaggems_adapter.py")], EXAMPLES / "ch08"),
         ("ch08-costmodel", [py, "-B", str(EXAMPLES / "ch08/coral_costmodel.py")], EXAMPLES / "ch08"),
         ("ch08-torch", [py, "-B", str(EXAMPLES / "ch08/torch_coral_backend.py")], EXAMPLES / "ch08"),

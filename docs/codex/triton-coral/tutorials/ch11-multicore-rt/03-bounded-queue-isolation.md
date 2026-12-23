@@ -226,3 +226,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
 [check_dispatch.c](../../examples/ch12/check_dispatch.c) 实际链接同一份 `queue.c`，用 `dispatch.c` 连续提交 75 个 program，超过队列的 32 个槽。在每个 core 的上一任务完成后才提交它的下一次启动。检查掩码、PID 去重和队列清空。执行命令见 [12.3](../ch12-multicore-memory/03-double-buffering-overlap.md)。
 
 下一节验证多核并行调度保持 Triton program 语义：[11.4 节：验证多核调度保持 Triton program 语义](04-multicore-semantics.md)。
+
+### 关联验证脚本
+
+运行 [check_dialects.py](../../examples/ch11/check_dialects.py) 验证 `CoralMem` / `CoralRT` 方言约束与有界队列模型检查；固件队列 C 源码核验见 [examples/ch12/check_firmware.py](../../examples/ch12/check_firmware.py)。

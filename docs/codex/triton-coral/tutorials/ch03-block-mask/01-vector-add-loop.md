@@ -471,3 +471,11 @@ PASS vector_add(N=20, 2 programs + 4 guards): Z[16..23]=[177, 188, 199, 210, -99
 ```
 
 这一步跑通后，你的真实 C++ 后端就已经把标准 Triton `vector_add` **完整在真实 Coral 单核硬件 RTL 上跑通了**！下一节补齐启动期边界校验（`block_launch.py`）并验收 `other` 填充、非法空指针 `mask=0` 与 3D 75-program Grid：[3.2 节：Mask 防越界、逻辑 Grid 边界与 Coral RTL 验收](02-mask-grid-and-boundary.md)。
+
+### 宿主逻辑自检（无仿真器依赖）
+
+运行 [test_ch03_block_mask_host.py](../../examples/ch03/test_ch03_block_mask_host.py) 验证 1D 尾块、`N=0` 守卫、`other=7` 填充、3D `pid/grid` 打包与启动越界/部分别名拦截：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch03/test_ch03_block_mask_host.py
+```

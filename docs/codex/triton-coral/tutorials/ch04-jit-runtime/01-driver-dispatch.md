@@ -332,3 +332,11 @@ class CoralDriver(DriverBase):
 - 通过 `last_cycles()` 返回真实 Verilator RTL `core_cycles`，直接对接 `CoralDriver.get_benchmarker()` / `@triton.autotune`。
 
 确认 `third_party/coral/backend/rtl_transport.py` 与 [examples/ch04/rtl_transport.py](../../examples/ch04/rtl_transport.py) 同步即可继续下一节。
+
+## 6. 4.1 独立宿主单元测试（零仿真器依赖）
+
+运行 [test_driver_dispatch_host.py](../../examples/ch04/test_driver_dispatch_host.py)，直接覆盖 4.1 的关键边界与异常分支（`runtime_elf.decode_elf()` 6 类非法 ELF 拦截、`get_device_properties(None)` 放行与 `device=99` 拒绝、`load_binary()` `.bss` 防撞与 `n_regs >= 1`、`CoralLauncher` 异常入参 / 空 grid / 原地别名与 DTCM 自动回收、`Core0RtlTransport._region()` 越界拒绝）：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch04/test_driver_dispatch_host.py
+```

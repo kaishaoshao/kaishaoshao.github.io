@@ -170,3 +170,7 @@ define void @scalar_copy(ptr %0, ptr %1) {
 ```
 
 下一节在此基础上加入 `constexpr` 常量与 `i32` 整数加法：[2.3 标量算术：constexpr 常量与 i32 整数加法](03-scalar-arithmetic.md)。
+
+### 关联验证脚本
+
+完成本节后可结合 [check.py](../../examples/ch02/check.py) 与 [check_pack.py](../../examples/ch02/check_pack.py) 验证标量访存与参数打包。

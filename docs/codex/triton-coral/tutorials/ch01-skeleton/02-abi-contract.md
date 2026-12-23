@@ -174,3 +174,11 @@ printf 'RV32 ABI artifacts: %s\n' "$out"
 - 下一节：[1.3 节：让正式 Coral 前端生成整数加法 TTIR](03-frontend-options.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 宿主快速自检
+
+运行 [test_ch01_contract.py](../../examples/ch01/test_ch01_contract.py) 校验 ABI v2（68 B）/ v3（128 B）容量与 `DONE=0x10080` 无重叠契约：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch01/test_ch01_contract.py
+```

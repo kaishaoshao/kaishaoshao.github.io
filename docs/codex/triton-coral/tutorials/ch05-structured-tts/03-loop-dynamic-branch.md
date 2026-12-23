@@ -276,3 +276,8 @@ def lower_loop_sum(path):
 - 下一节：[5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 关联验证脚本
+
+- 宿主结构化参考验证：[examples/ch05/run.py](../../examples/ch05/run.py)
+- 原生 C++/MLIR 校验：[examples/ch05/check_native.py](../../examples/ch05/check_native.py)

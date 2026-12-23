@@ -140,3 +140,11 @@ printf 'Artifacts: %s\n' "$out"
 | `scalar_add` 有 `arith.addi`，但 `llir` 还是 `tt.func` | 这是 1.3 的预期结果。下一节从空 kernel 开始接通真正的 LLVM 转换。 |
 
 下一步进入第 2 章：[2.1 节：空 Kernel 的 LLVM 降级 Pass 与流水线接入](../ch02-scalar-single-core/01-empty-kernel-pass.md)。
+
+### 宿主快速自检
+
+运行 [test_ch01_contract.py](../../examples/ch01/test_ch01_contract.py) 校验 `CoralOptions` 核心字段与 `GPUTarget("coral", "coral-rv32", 1)` 契约：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch01/test_ch01_contract.py
+```

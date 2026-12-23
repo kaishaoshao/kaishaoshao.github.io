@@ -144,3 +144,9 @@ examples="$PWD/docs/codex/triton-coral/examples"
 - 下一节：[8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](02a-abi-v4-and-flaggems.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 当前一键验收入口
+
+- 官方 01–10 教程：[examples/ch04/run_tutorials_01_to_10.py](../../examples/ch04/run_tutorials_01_to_10.py)（`01–08 PASS`）
+- 上游 FlagGems 单算子 CLI：[examples/ch08/run_one_flaggems.py](../../examples/ch08/run_one_flaggems.py)（`--all` **9/9 PASS**）
+- 官方 + FlagGems 综合验收：[examples/ch08/test_official_and_flaggems_rtl.py](../../examples/ch08/test_official_and_flaggems_rtl.py)

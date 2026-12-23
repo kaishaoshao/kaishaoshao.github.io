@@ -1,6 +1,6 @@
 # 第 4 章：JIT 运行时与动态特化（阶段 S3）
 
-> **状态**：`[待工程落地]`（尚未通过真实设备/RTL 阶段门禁；当前提供设计约束、核心代码片段与主机侧工具检查）。
+> **状态**：`[已验证]`（已在 `compiler-1` `coral-rvv-sim` RTL 上通过 `L04/test_jit_rtl.py` 4/4、`L04/test_normal_triton_rtl.py` 4/4 与宿主边界单测 `examples/ch04/test_driver_dispatch_host.py`）。
 >
 > **可运行性**：本章直接复用 2.5 的唯一静态 RV32 ELF 与 `Core0RtlTransport`，在真实 Coral 单核 RTL（`coral-rvv-sim`）上完成标准 `kernel[grid](...)` JIT 闭环，无需额外的 Linux/QEMU 启动脚本。
 >
@@ -33,10 +33,10 @@
 
 ## 本章小节目录
 
-- [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[当前实施]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。
-- [4.2 节：管理设备 buffer 生命周期与 v3 变长参数表](02-buffer-lifecycle-v3-abi.md) `[待工程落地]`：引入 v3 帧与 buffer 生命周期，隔离多核/跨会话状态。
-- [4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md) `[待工程落地]`：复用 2.5 唯一裸机 ELF，升级 `compiler.py` 支持 ABI v2/v3 与完整缓存身份。
-- [4.4 节：用标准 JIT 验收单核基础能力](04-jit-acceptance.md) `[待工程落地]`：用 `kernel[grid](...)` 在 Coral 单核 RTL 上实跑并通过协议 2 适配器完成 G3 门禁。
+- [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[已验证]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。
+- [4.2 节：管理设备 buffer 生命周期与 v3 变长参数表](02-buffer-lifecycle-v3-abi.md) `[已验证]`：引入 v3 帧与 buffer 生命周期，隔离多核/跨会话状态。
+- [4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md) `[已验证]`：复用 2.5 唯一裸机 ELF，升级 `compiler.py` 支持 ABI v2/v3 与完整缓存身份。
+- [4.4 节：用标准 JIT 验收单核基础能力](04-jit-acceptance.md) `[已验证]`：用 `kernel[grid](...)` 在 Coral 单核 RTL 上实跑并通过协议 2 适配器完成 G3 门禁。
 
 ## 导航
 

@@ -356,3 +356,11 @@ rg 'llvm\.intr\.masked\.(load|store)' "$CORAL_TEST_OUT/masked-copy-llvm.mlir"
 - 下一节：[6.2 节：实现归约、向量化并列 argmax/argmin 与整数扫描](02-reduce-scan.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 本节自检
+
+运行 [check_rvv_codegen.py](../../examples/ch06/check_rvv_codegen.py) 验证 `VLEN=128` 向量化 IR、18 条真实 `Zve32f` 指令编码与无冲突链接：
+
+```bash
+python3 -B docs/codex/triton-coral/examples/ch06/check_rvv_codegen.py --sdk "$CORAL_LLVM_ROOT"
+```

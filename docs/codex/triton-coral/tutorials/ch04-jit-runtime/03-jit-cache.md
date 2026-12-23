@@ -260,3 +260,8 @@ class CoralBackend(BaseBackend):
 - 下一节：[4.4 节：用标准 JIT 验收单核基础能力](04-jit-acceptance.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 缓存与派发回归
+
+- 宿主边界测试：[test_driver_dispatch_host.py](../../examples/ch04/test_driver_dispatch_host.py)（含 `CoralLauncher`、`load_binary` `.bss` 防撞与 DTCM 复用）
+- 真实 RTL 缓存命中验收：`third_party/coral/unittest/L04/test_jit_rtl.py`（`2/4` 断言空 grid 早退与 ELF SHA-256 缓存复用）

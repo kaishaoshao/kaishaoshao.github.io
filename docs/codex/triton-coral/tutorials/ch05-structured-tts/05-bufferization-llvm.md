@@ -195,3 +195,8 @@ void kernel_entry(const void *frame) {
 - 下一节：[5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### 关联验证脚本
+
+- Bufferization 与原生 C++ 校验：[examples/ch05/check_native.py](../../examples/ch05/check_native.py) 与 [examples/ch05/check_tts_dialect.py](../../examples/ch05/check_tts_dialect.py)
+- 真实端到端 RTL 融合验证：[examples/ch08/test_structured_pipeline_rtl.py](../../examples/ch08/test_structured_pipeline_rtl.py)

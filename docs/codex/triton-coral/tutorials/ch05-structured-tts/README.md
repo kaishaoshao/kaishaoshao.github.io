@@ -73,6 +73,42 @@ Bufferized Linalg (全部变成 memref 视图)
 > - **你要写进 `triton-coral/` 的主线代码**：`TritonStructured`（6-Op `tts` 方言）、`PtrAnalysis`、`StructuredToMemref` 与 `StandardPipeline`（见 5.1–5.5）；
 > - **仅供对照/独立验证的 `examples/ch05/`**：`check_tts_dialect.py`（5 个 C++ 文件的 LLVM 24 编译检查）与 `run.py`（宿主机/可选 QEMU 的 7 项结构化 IR 参考回归）。
 
+## 当前真实串联流水线与自动分派原理（`coral-tutorial-v1 @ a340cda660`）
+
+> 第 5 章是第 6 章（RVV 自动向量化）和第 7 章（Zvt 矩阵串联）的**共同地基**。当前后端默认启用 **`CORAL_PIPELINE=auto`**，先由零开销 C++ 预检函数 **`coral.can_run_structured(mod)`** 决定是否进入 `structured` 管线：
+
+```mermaid
+flowchart TD
+    A["TTIR"] --> B{"coral.can_run_structured()"}
+    B -->|True: 1D 仿射核 (含 31 math.* / RemFOp)| C["TritonToStructuredPass + StructuredToMemrefPass"]
+    C --> D["Canonicalize/CSE + CoralOpt (QDQ/Fuse/Tiling/ZvtPack/Interchange)"]
+    D --> E["CoralMidEndSliceFusionPass (零 copy 融合, linalg.generic 4 -> 1)"]
+    E --> F["OneShotBufferize"]
+    F --> G{"CORAL_ENABLE_ZVT=1?"}
+    G -->|是| H["LinalgToCoralTile -> CoralTileToDeviceCall (第 7 章)"]
+    G -->|否| I["StaticMemoryPlanner + SoftwarePipelining"]
+    H --> I
+    I --> J["addCoralStandardLLVM (LowerMemRefCopyToLoops + 32-bit index)"]
+    J --> K["CoralBarePtrWrapperPass -> clang/ld.lld (第 6 章 RVV 自动向量化)"]
+
+    B -->|False: reduce / scf.for / tl.dot / extern| L["零噪音自动回退 direct 路径"]
+```
+
+### 为什么 `structured` 是 RVV 自动向量化的前提？
+- **`CoralMidEndSliceFusionPass` + `LowerMemRefCopyToLoopsPass`**：消除中间 `alloca` / `malloc` / `memref.copy`，直接以 buffer 语义把融合后的 `linalg.generic` 写回目标缓冲；
+- LLVM `LoopVectorize` 因此能直接发射 **`vsetvli` / `vle32.v` / `vfadd.vv` / `vse32.v`**（见第 6 章反汇编对照表）。
+
+### 最新实测成绩单（默认 `CORAL_PIPELINE=auto`，`coral-rvv-sim` RTL）
+
+| 测试项 | `direct` / 标量 | 默认 `auto`（自动 `structured`） | 加速比 / 精度 |
+| :--- | :---: | :---: | :---: |
+| **官方 `01-vector-add` (`N=37`)** | 标量 `1,868c` / `direct` `439c` | **`199c` / `119i`** | **`9.39×`** vs 标量 / **`2.21×`** vs `direct` |
+| **`FlagGems relu` (`N=32`)** | `direct` `478c` / `315i` | **`180c` / `99i`** | **`2.66×`**, `err=9.54e-08` |
+| **`vec_add_s` (`N=100, BLOCK=128`)** | `direct` `819c` / `587i` | **`365c` / `215i`** | **`2.24×`**, `err=0.0e+00` |
+| **`fused_chain_s` (`N=100`, 4-op 链)** | `direct` `1,476c` / `852i` | **`618c` / `294i`** | **`2.39×`**, `linalg.generic 4→1` |
+
+> **边界说明（如实区分）**：`coral.can_run_structured()` 目前仅放行**可结构化的 1D 仿射核**（含 31 个 `math.*`、`RemFOp`、移位与无符号除余）；包含 `tt.reduce`、`scf.for`、`tt.dot` 或 `extern_elementwise` 的核会无噪自动回退到 `direct` 路径，因此功能 100% 不丢失。
+
 ## 本章小节目录
 
 - [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](01-tts-subset.md) `[待工程落地]`：完整定义并校验 `tts.make_tptr` / `load` / `store` / `get_structured_state` / `gather` / `scatter` 六大操作与注册接口。

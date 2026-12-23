@@ -617,3 +617,10 @@ cmake --build build/coral-llvm24 --target triton --parallel 4
 - 下一章：[第 6 章：向量归约、前缀扫描与 RVV 指令生成](../ch06-vector-rvv/README.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+
+## 后续演进：`CORAL_PIPELINE=auto` 预检分派与 Zvt 挂载点（`a340cda660`）
+
+在 `989fe51d59` 打通 `CORAL_PIPELINE=structured` 之后，主线继续补齐了两项工程收口：
+1. **默认开启 `CORAL_PIPELINE=auto`（`b98c48a8eb`）**：在 `triton_coral.cc` 暴露 `coral.can_run_structured(mod)`（零开销 C++ 预检），1D 仿射核自动走 `structured`（官方 `01-vector-add N=37` **`439 → 199` cycles / `9.39×` vs 标量**，`FlagGems relu N=32` **`478 → 180` cycles / `2.66×`**），其余含归约/循环/`tl.dot`/`extern` 的核零噪音自动回退 `direct`。
+2. **预留 Zvt 串联挂载点（`a340cda660`）**：`add_coral_structured_pipeline(..., enable_zvt=False)` 在 `addCoralBufferize(pm)` 之后、`addCoralStandardLLVM(pm)` 之前串入 `createLinalgToCoralTilePass()` → `createCoralTileToDeviceCallPass()`；通过 `CORAL_ENABLE_ZVT=1` 按需开启（详见 [7.3 节](../ch07-matrix-zvt/03-zvt-instruction-gen.md)）。

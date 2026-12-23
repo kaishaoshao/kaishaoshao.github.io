@@ -1,39 +1,37 @@
-# Triton-Coral 30 分钟最短跑通路径（单核正式版 v1.0）
+# 30 分钟快速跑通 Triton-Coral（单核正式版 v1.0）
 
-如果你想跳过理论细节、用最短时间把 **Triton-Coral** 在单核 `coral-rvv-sim` RTL 上从零跑起来，直接按下面 4 步执行。
-
----
-
-## 第 1 步：拉取已验证的参考分支
-
-完整后端代码已冻结并推送至：
-
-- **仓库**：`git@github.com:Learn-Compiler/triton.git`
-- **分支**：`coral-tutorial-v1`（最新提交 **`7d9ccd9177`**）
-- **配套锁定工具链**：
-  - `CORAL_LLVM_ROOT`：锁定 LLVM 24 SDK（含 `Zvtbase` / `Zvti8i32mm` / `Zvtf32f32mm`）
-  - `CORAL_RTL_SIM`：`coral-rvv-sim`（`RV32IMF_Zicsr_Zve32f_Zvl128b`, `VLEN=128`）
-
-```bash
-export TRITON_DEFAULT_BACKEND=coral
-export TRITON_BACKENDS_IN_TREE=1
-export CORAL_LLVM_ROOT=/path/to/llvm-zvt/install
-export CORAL_RTL_SIM=/path/to/coral-sim/bin/coral-rvv-sim
-export CORAL_ENABLE_RVV=1
-# 默认即 CORAL_PIPELINE=auto（可结构化的 1D 仿射核自动走 structured，其余零噪音回退 direct）
-```
+> 面向希望**立刻跑通并看清能力边界**的读者。全程使用**真实 `torch.Tensor` + 零环境变量**，直接跑在 `coral-rvv-sim` Verilator RTL 上；底层逐章原理请再回到 [第 0–8 章主目录](../README.md)。
 
 ---
 
-## 第 2 步：运行 4 条一键验收命令
+## 第 1 步：准备环境（5 分钟）
 
-### 最像官方 GPU 的写法（直接跑，无需 `ASTSource` / `pack_frame` / `allocate_f32`）
+- **仓库**：`Learn-Compiler/triton` 分支 **`coral-tutorial-v1`**（最新提交 **`ceabffb0f3`**）
+- **目录布局**（默认同级目录自动探测，**无需手敲 `export`**）：
+  - `triton-coral/`
+  - `llvm-zvt/install/`（锁定 LLVM 24 + Zvt）
+  - `coral-sim/bin/coral-rvv-sim`（`RV32IMF_Zicsr_Zve32f_Zvl128b`, `VLEN=128`）
+- **`.venv` 依赖与自动发现**：
+  - 安装 `torch`（CPU）、`numpy`、`tabulate`
+  - 若使用 `triton.pth` 而非 `pip install -e .`，在 `.venv/lib/python3.x/site-packages/triton_coral_backend-0.0.0.dist-info/entry_points.txt` 写入：
+    ```ini
+    [triton.backends]
+    coral = triton.backends.coral
+    ```
+  - 如需覆盖默认路径，仍可显式导出 `CORAL_LLVM_ROOT` / `CORAL_RTL_SIM` / `TRITON_DEFAULT_BACKEND=coral` / `TRITON_BACKENDS_IN_TREE=1`。
+
+---
+
+## 第 2 步：正常 Triton 写法 + 一键验收（零环境变量）
+
+### 最像官方 GPU 的写法（无需 `ASTSource` / `pack_frame` / `allocate_f32`）
 
 ```python
-import os
-os.environ["TRITON_DEFAULT_BACKEND"] = "coral"
-os.environ["TRITON_BACKENDS_IN_TREE"] = "1"
-import triton, triton.language as tl
+import torch
+import triton
+import triton.language as tl
+
+DEVICE = triton.runtime.driver.active.get_active_torch_device()  # cpu
 
 @triton.jit
 def add_kernel(x_ptr, y_ptr, out_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
@@ -44,77 +42,116 @@ def add_kernel(x_ptr, y_ptr, out_ptr, n_elements, BLOCK_SIZE: tl.constexpr):
     y = tl.load(y_ptr + offsets, mask=mask)
     tl.store(out_ptr + offsets, x + y, mask=mask)
 
-# 直接传 torch.Tensor / numpy.ndarray / HostTensor（支持多块 grid、原地别名 x += y、自动回收 DTCM）
-add_kernel[(triton.cdiv(n, 64),)](x, y, out, n, BLOCK_SIZE=64)
+x = torch.rand(1600, device=DEVICE)
+y = torch.rand(1600, device=DEVICE)
+out = torch.empty_like(x)
+add_kernel[(triton.cdiv(1600, 1024),)](x, y, out, 1600, BLOCK_SIZE=1024)
+print("max diff:", torch.max(torch.abs(out - (x + y))).item())  # 0.0
 ```
 
-实测验收脚本：`third_party/coral/unittest/L04/test_normal_triton_rtl.py`（[同步副本](../examples/ch04/test_normal_triton_rtl.py)，**4/4 PASS**，`grid=(1,)` / `grid=(4,)` / 原地别名 / 连续复用全部 `max_err=0.0e+00`）。
-
-
+### 一键验收命令（直接复制运行，均无需 `export`）
 
 ```bash
-# 1) 标准 JIT + ABI v2/v3 + DeviceBuffer + 缓存（4/4 PASS）
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L04/test_jit_rtl.py
+cd triton-coral
 
-# 2) Coral 方言 (tts, coral.tile_mma) + 12 个 CoralOpt Pass + 端到端 RTL（6/6 PASS）
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_coral_opt_and_dialects_e2e.py
+# 1) 官方 01-vector-add.py（原版 add_kernel + torch.Tensor，max_diff = 0.0）
+.venv/bin/python python/tutorials/01-vector-add.py
+.venv/bin/python third_party/coral/unittest/L04/tutorial_01_vector_add.py
 
-# 3) 官方 Triton 01/02/04/05/07 + FlagGems 风格算子 Live RTL（ALL PASS）
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_official_and_flaggems_rtl.py
+# 2) 官方 04-low-memory-dropout.py（零改动原样跑通）
+.venv/bin/python python/tutorials/04-low-memory-dropout.py
 
-# 4) 真实 Zvt ELF 代码生成 + llvm-objdump 校验 + 主机 K-major 参考（3/3 PASS）
-.venv/bin/python -u -B third_party/coral/unittest/L07/test_zvt_codegen_e2e.py
+# 3) 正常 kernel[grid](...) UX（单块 / 多块 / 原地别名 / DTCM 自动回收，4/4 PASS）
+.venv/bin/python third_party/coral/unittest/L04/test_normal_triton_rtl.py
+
+# 4) 官方教程 01-10 全量或单跑（01-08 PASS，09-10 标为 Hopper/Blackwell 跳过）
+.venv/bin/python third_party/coral/unittest/L04/run_tutorials_01_to_10.py
+.venv/bin/python third_party/coral/unittest/L04/run_tutorials_01_to_10.py 03
+
+# 5) 单个真实上游 FlagGems 算子（直接加载 FlagGems/src/flag_gems/ops/*.py）
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py --list
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py relu
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py silu
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py --all   # 9/9 PASS
+
+# 6) 真实 Zvt ELF 机器码生成 + llvm-objdump 校验（3/3 PASS）
+.venv/bin/python third_party/coral/unittest/L07/test_zvt_codegen_e2e.py
+```
+
+### 进阶诊断命令
+
+```bash
+# 切换中端流水线（默认 auto：可结构化 1D 核走 structured，其余无噪回退 direct）
+CORAL_PIPELINE=direct     .venv/bin/python ...
+CORAL_PIPELINE=structured .venv/bin/python ...
+CORAL_PIPELINE=auto       .venv/bin/python ...
+
+# 其余回归：Ch04 JIT / 方言与 CoralOpt / IEEE-754 精度 / Opt1-Opt8 性能基准
+.venv/bin/python third_party/coral/unittest/L04/test_jit_rtl.py
+.venv/bin/python third_party/coral/unittest/L08/test_coral_opt_and_dialects_e2e.py
+.venv/bin/python third_party/coral/unittest/L08/test_flaggems_accuracy_and_structured_rtl.py
+.venv/bin/python third_party/coral/unittest/L08/test_structured_pipeline_rtl.py
+.venv/bin/python third_party/coral/unittest/L08/bench_opt_passes_rtl.py
 ```
 
 ---
 
-### 进阶仿真命令（按需执行）
+## 第 3 步：官方教程 01–10 与 FlagGems 单算子实测成绩单（`ceabffb0f3`）
 
-```bash
-# 对比 direct（旧直降 RVV） vs structured（中端 SliceFusion，快 2.14x-2.39x）
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_structured_pipeline_rtl.py
+### 官方教程 01–10（`run_tutorials_01_to_10.py`，[同步副本](../examples/ch04/run_tutorials_01_to_10.py)）
 
-# 跑 Ch08.5 全部 8 项优化 Pass（Opt1-Opt8）成对 Live RTL 性能基准
-.venv/bin/python -u -B third_party/coral/unittest/L08/bench_opt_passes_rtl.py
+| 编号 | 教程 | 状态 | 实测结果（`coral-rvv-sim` RTL） |
+| --- | --- | --- | --- |
+| `01` | `01-vector-add` | `PASS (official)` | `n=1024, BLOCK=1024, max_err=0.0e+00, cycles=2778` |
+| `02` | `02-fused-softmax` | `PASS (official)` | `4x17, BLOCK=32, max_err=8.20e-08, last_row_cycles=4688` |
+| `03` | `03-matrix-multiplication` | `PASS (official)` | `16x16x16 fp32 tl.dot, max_err=0.00e+00, cycles=73390` |
+| `04` | `04-low-memory-dropout` | `PASS (official)` | `n=10, seed-deterministic, diff_seed_ok, cycles=1125` |
+| `05` | `05-layer-norm-fwd` | `PASS (official)` | `2x16 fp32 fwd, max_err=4.77e-07, last_row_cycles=4873` |
+| `06` | `06-fused-attention` | `PASS (coral-fp32)` | `S=8,D=16 fp32 attn, max_err=2.68e-07, last_row_cycles=16301`（上游用 FP8/TMA） |
+| `07` | `07-extern-functions` | `PASS (official)` | `n=37, libdevice.asin BLOCK=64, max_err=6.29e-05, cycles=8626` |
+| `08` | `08-grouped-gemm` | `PASS (coral-fp32)` | `2 groups 16x16x16, max_err=0.00e+00, total_cycles=146726`（上游用 `128x128 fp16+ptr<i64>`） |
+| `09` | `09-persistent-matmul` | `SKIP (hw/pkg)` | 需要 `triton.profiler (proton)` + Hopper/Blackwell TMA persistent descriptor |
+| `10` | `10-block-scaled-matmul` | `SKIP (hw/pkg)` | 需要 `triton.profiler (proton)` + Blackwell FP4/MXFP8 `tl.dot_scaled` 硬件 |
 
-# 跑 IEEE-754 / FlagGems 数值精度验收（nextafter err=0.0, isnan/isinf 逐位）
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L08/test_flaggems_accuracy_and_structured_rtl.py
+### 上游 FlagGems 单算子（`run_one_flaggems.py --all`，[同步副本](../examples/ch08/run_one_flaggems.py)，9/9 PASS）
 
-# 跑官方 03-matrix-multiplication.py（single-tile 57,462 cycles；multi-tile 需放宽超时）
-TRITON_ALWAYS_COMPILE=1 .venv/bin/python -u -B third_party/coral/unittest/L07/test_official_matmul_rtl.py
+| 算子 | 上游 FlagGems 源码 | `max_err` | 周期数 |
+| --- | --- | --- | --- |
+| `relu` | `relu.py::relu_forward` | `0.00e+00` | `180` |
+| `silu` | `silu.py::silu_forward` | `2.38e-07` | `10379` |
+| `sigmoid` | `sigmoid.py::sigmoid_forward` | `4.77e-07` | `10930` |
+| `tanh` | `tanh.py::tanh_kernel` | `1.09e-06` | `12576` |
+| `gelu` | `gelu.py::gelu_none` | `3.58e-07` | `13962` |
+| `add` | `add.py::add_func` | `0.00e+00` | `194` |
+| `rms_norm` | `rms_norm.py::rms_norm_kernel` | `0.00e+00` | `6421` |
+| `layernorm` | `layernorm.py::layer_norm_persistent_kernel` | `2.98e-07` | `8650` |
+| `softmax` | `softmax.py::softmax_kernel_inner` | `5.96e-08` | `8683` |
 
-# 手动切换流水线模式
-CORAL_PIPELINE=direct     .venv/bin/python ...   # 强制直降 RVV
-CORAL_PIPELINE=structured .venv/bin/python ...   # 强制结构化中端（仅限 1D 仿射核）
-CORAL_PIPELINE=auto       .venv/bin/python ...   # 默认：自动预检分派，零噪音回退
-```
-
-## 第 3 步：单核正式版 v1.0 核心实测成绩单（`coral-rvv-sim` Live RTL）
+### 流水线与全量普查基准
 
 | 测试项 | 标量 / 旧基线 | 默认 `CORAL_PIPELINE=auto` | 提升 / 精度 |
 | --- | --- | --- | --- |
 | **官方 `01-vector-add` (`N=37`)** | 标量 `1,868c` / RVV `direct` `439c` | **`199c` / `119i`**（自动 `structured`） | **`9.39×`** vs 标量 / **`2.21×`** vs `direct` |
 | **`fused_chain_s` (`N=100`, 4-op 链)** | `direct` `1,476c` / `852i` | **`618c` / `294i`**（`linalg.generic 4→1`） | **`2.39×`**, `err=0.0e+00` |
-| **`FlagGems [relu]` (`N=32`)** | `direct` `478c` / `315i` | **`180c` / `99i`**（自动 `structured`） | **`2.66×`**, `err=9.54e-08` |
 | **官方 `03-matmul` (`16×16×16`)** | 标量 `114,051c` / `72,366i` | **`57,462c` / `42,398i`**（RVV `vfmacc.vf`） | **`1.98×`**, `max_err=0.00e+00` |
 | **IEEE-754 `nextafter` / `isnan` / `isinf`** | — | Live RTL 逐项通过 | **`err=0.0e+00`** / 逐位全中 |
-| **上游 `FlagOpen/FlagGems` 普查** | v1 `116/231` | **`174 / 231`（`75.3%`）** + 3 row kernel | 共 **177** 个真实上游算子 |
+| **上游 `FlagOpen/FlagGems` 普查** | v1 `116/231` | **`174 / 231`（`75.3%`）** + 3 row kernel | 共 **177** 个真实上游算子（`done==1` 冒烟） |
 
 ---
 
-## 第 4 步：v1.0 能力边界表（清晰区分已做与不做）
+## 第 4 步：真实物理硬件边界与未处理软件项
 
 | 能力域 | 状态 | 说明 |
 | --- | --- | --- |
-| **1D 仿射逐元素核 + 掩码尾块** | `[已验证]` | 默认 `CORAL_PIPELINE=auto` 自动走 `structured` + `CoralMidEndSliceFusionPass`（零 `malloc`/`alloca`/`copy`） |
-| **归约 / 循环 / 超越函数 / `RemFOp`** | `[已验证]` | 零噪音自动回退 `direct`；35+ `libdevice` 映射 + `coral_libm.c` + `softfp_builtins.c` + `--gc-sections` |
-| **单核 2D 矩阵乘（RVV 回退）** | `[已验证]` | `Block2DDotLowering.cpp` `vfmacc.vf` 实测 `03-matmul` `16×16×16` |
-| **Zvt 硬件指令生成（`msetmtype`/`vtmms.tvv`/`vtfmm.tvv`）** | `[已验证]`（ELF） | [coral_zvt.S](../examples/ch07/coral_zvt.S) 零警告生成 `10,600 B` ELF，对齐官方 `zvt.c`；**RTL 在线执行需带 `--vme`/`-DZVT_ON` 的 `smoke_die_vme` 仿真器**（当前 `compiler-1` 未装 `verilator`/`bazel`/`java`，WSL 缺 `verilator`） |
-| **复数 `c_*` / FP64 / 超 8 KiB ITCM 冷门特殊函数** | **硬件/类型边界（暂不做）** | RV32IMF 无 D 扩展，且片上 ITCM 固定 8 KiB |
-| **多核 `coral_rt` / 显式 DMA `coral_mem`（Ch10–Ch12）** | **二期实验（延后）** | 仅保留教学设计与宿主模型验证，不属于官方单核 v1.0 范围 |
+| **默认 `core_mini_axi_sim` 片上内存** | **物理硬件上限** | `Parameters.scala` 默认 **8 KiB ITCM + 32 KiB DTCM（无外部 DRAM）**，I/O 池 `[0x12000, 0x17000)` = **20 KiB**；更大张量需用 `highmem`（1 MiB）重编仿真器或实现 DRAM + DMA |
+| **`direct` 路径 `BLOCK` 上限与 `05` 类型** | **软件待扩** | `BlockLowering.cpp` `kMaxStructuredStackBlock=256`（受 4 KiB 裸机栈限制）；`runtime_abi.py` 待扩 `fp16`/`bf16`/`i64` |
+| **`do_bench()` 接口** | **未实现（默认跳过）** | `CoralDriver` 缺 `get_device_interface()` / `get_empty_cache_for_benchmark()` / `clear_cache()`；`01-vector-add.py` 默认跳过 `benchmark.run()`（设 `CORAL_RUN_BENCHMARK=1` 开启） |
+| **Zvt 硬件指令生成与在线仿真** | `[已验证]`（ELF） | [coral_zvt.S](../examples/ch07/coral_zvt.S) 零警告生成 `10,600 B` ELF，对齐官方 `zvt.c`；**RTL 在线执行需构建带 `--vme`/`-DZVT_ON` 的 `smoke_die_vme`** |
+| **FP64 / FP8 / FP4 / `tl.dot_scaled` / `proton`** | **硬件/包边界（不做）** | RV32IMF 无 D 扩展，无 Hopper/Blackwell TMA 与 `triton.profiler` |
 
 ## 导航
 
 - 零基础入门：[第 0 章：Triton IR 基础](ch00-triton-ir/README.md) · [7.0 节：Zvt 最基础入门](ch07-matrix-zvt/00-zvt-basics.md)
 - 完整优化实测：[8.5 节：单核编译器进阶优化](ch08-single-core-coverage/05-single-core-optimizations.md)
+- FlagGems 单算子说明：[8.2a 节：ABI v4 与 FlagGems](ch08-single-core-coverage/02a-abi-v4-and-flaggems.md)
 - 返回：[全书总目录](../README.md)

@@ -172,3 +172,17 @@ static inline uint32_t coral_v4_scalar(const NcKernelArgsV4 *args, uint32_t inde
 - 下一节：[8.3 节：在 FP32 路线接入 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+
+## 单算子快速实测 CLI（`run_one_flaggems.py`，`ceabffb0f3`）
+
+如果只想单独编译并验证某一个真实上游 `FlagGems` 算子（零环境变量、真实 `torch.Tensor`、自动加载 `FlagGems/src/flag_gems/ops/*.py` 并在 `coral-rvv-sim` RTL 上与 PyTorch 参考对比），直接运行（[同步副本](../../examples/ch08/run_one_flaggems.py)）：
+
+```bash
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py --list
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py relu
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py silu --n 64
+.venv/bin/python third_party/coral/unittest/L08/run_one_flaggems.py --all
+```
+
+`--all` 实测 **9/9 PASS**：`relu`（`180c`, `err=0.00e+00`）、`add`（`194c`, `err=0.00e+00`）、`rms_norm`（`6421c`, `err=0.00e+00`）、`layernorm`（`8650c`, `err=2.98e-07`）、`softmax`（`8683c`, `err=5.96e-08`）、`silu`（`10379c`, `err=2.38e-07`）、`sigmoid`（`10930c`, `err=4.77e-07`）、`tanh`（`12576c`, `err=1.09e-06`）、`gelu`（`13962c`, `err=3.58e-07`）。

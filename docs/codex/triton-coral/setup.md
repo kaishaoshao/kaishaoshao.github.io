@@ -238,7 +238,8 @@ export CORAL_TUTORIAL="$PWD/docs/codex/triton-coral/examples"
 | LLVM | `24.0.0git`（`iree-org/llvm-project` `6cce5bca3b` + Zvt 补丁） | `coralnpu-compiler/third_party/llvm-project` |
 | Triton | 3.9.0 | `-DTRITON_VERSION=3.9.0` |
 | nanobind | 2.10.2 | 由 `python/requirements.txt` 锁定 |
-| triton-coral | 练习分支 `dev/triton-coral`（1.1 基线 `4f045a9d77`）；**完整单核 v1.0 分支 `coral-tutorial-v1 @ 7d9ccd9177`** | 默认 `CORAL_PIPELINE=auto` |
+| triton-coral | 练习分支 `dev/triton-coral`（1.1 基线 `4f045a9d77`）；**完整单核 v1.0 分支 `coral-tutorial-v1 @ ceabffb0f3`** | 默认 `CORAL_PIPELINE=auto` |
+| Python 依赖（零环境变量模式） | `.venv` 安装 `torch`（CPU）、`numpy`、`tabulate` 并注册 `triton.backends` `entry_points.txt` | `compiler.py` / `rtl_transport.py` 自动探测同级 `llvm-zvt/install` 与 `coral-sim/bin/coral-rvv-sim` |
 | coralnpu | 第 1、7、10–12 章引用 `f9ab975c` | |
 | coralnpu-compiler | `5c68026` | Zvt LLVM 补丁 |
 | QEMU | 7.2.0（静态） | 仅 RVV 测试需要 |

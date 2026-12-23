@@ -139,9 +139,17 @@ class CoralUtils:
         self.session = session
 
     def get_device_properties(self, device):
-        if device != self.session.device:
+        # On CPU-backed torch.device("cpu"), DEVICE.index is None.
+        if device is not None and device != self.session.device:
             raise ValueError("NC_INVALID_DEVICE")
-        return {"max_shared_mem": 0}
+        # CoralNPU core_mini_axi defaults: 1 core, 32 KiB DTCM (24 KiB budget), 8 KiB ITCM.
+        return {
+            "multiprocessor_count": 1,
+            "max_num_regs": 32,
+            "max_shared_mem": 24576,
+            "max_threads_per_sm": 1,
+            "warpSize": 1,
+        }
 
     def load_binary(self, name, elf, shared, device):
         self.get_device_properties(device)
@@ -159,7 +167,9 @@ class CoralUtils:
             if lo < safe_base < hi:
                 self.session.free_windows[0] = (safe_base, hi)
         image = (self.session, entry, segments, elf, sha256(elf).hexdigest())
-        return image, image, 0, 0, 1
+        # Report n_regs >= 1 so upstream occupancy math (e.g. 02-fused-softmax.py)
+        # never divides by zero on NUM_REGS // (n_regs * WARP_SIZE * num_warps).
+        return image, image, 1, 0, 1
 
     def unload_module(self, module):
         return None
@@ -266,7 +276,7 @@ class CoralDriver(DriverBase):
         return self.session.device
 
     def get_current_stream(self, device):
-        if device != self.session.device:
+        if device is not None and device != self.session.device:
             raise ValueError("NC_INVALID_DEVICE")
         return 0
 

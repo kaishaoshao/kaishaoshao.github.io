@@ -1,12 +1,12 @@
 """Coral 单核 RTL 统一传输层与 AOT/JIT 执行器（直接复用 2.5 裸机 ELF）。
 
-全书第 2.6、3.2、4.1–4.4、5.6、6.4 节共用这一份模块，零重复启动脚本：
 1. `run_abi_v2_elf(...)`：供第 2.6 / 3.2 节 AOT 回归直接调用（不依赖第 4 章的 `abi.py`）；
 2. `Core0RtlTransport`：供第 4 章起的 `CoralDriver` 标准 `kernel[grid](...)` JIT 复用，
    同时兼容 68B ABI v2 与 128B ABI v3，并通过 `last_cycles()` 返回真实 RTL `core_cycles`；
 3. 支持 `save_elf="/tmp/run.elf"`：随时把带输入数据的自包含 ELF 落盘，方便直接在终端运行
    `coral-sim /tmp/run.elf` 或 `coral-rtl-sim /tmp/run.elf --trace` 单独复现与抓波形。
 """
+
 from __future__ import annotations
 
 import json
@@ -19,64 +19,68 @@ from tempfile import TemporaryDirectory
 
 # -----------------------------------------------------------------------------
 # Coral core0 DTCM（32 KiB: [0x00010000, 0x00018000)）内存分区约定，与 2.5 link.ld 严格对齐：
-#   [0x10000, 0x10080) : ABI 参数帧（128B，兼容 68B ABI v2 与 128B ABI v3）
-#   [0x10080, 0x10084) : 完成标志字 done（kernel_entry 写 1，与 ABI 帧零重叠）
-#   [0x10100, 0x12000) : 2.5 link.ld 放置的内核 .rodata / .data / .bss（约 7.75 KiB）
-#   [0x12000, 0x17000) : 测试/JIT 读写缓冲窗口（20 KiB，供输入/输出数组使用）
-#   [0x17000, 0x18000) : 顶部 4 KiB 裸机栈（start.S 初始化 sp = 0x18000，向下增长）
+# [0x10000, 0x10080): ABI参数帧(128B)
+# [0x10080, 0x10084): 完成标志字done(kernel_entry写1，与ABI帧零重叠)
+# [0x10100, 0x12000): link.ld放置的内核, .rodata / .data / .bss(约7.75k)
+# [0x12000, 0x17000): 测试JIT读写缓冲窗口(20KiB)， 供输入输出数组使用
+# [0x17000, 0x18000): 顶部4KiB裸机栈(start.S初始化sp = 0x18000，向下增长)
 # -----------------------------------------------------------------------------
 ABI_FRAME = 0x00010000
 DONE = 0x00010080
 DTCM_IO_BASE = 0x00012000
 DTCM_IO_SIZE = 0x5000
 
-
+"""
+封装单词Coral RTL执行硬件状态、周期计数与DTCM回读镜像
+"""
 @dataclass(frozen=True)
 class RtlRunResult:
-    """封装单次 Coral RTL 执行的硬件状态、周期计数与 DTCM 回读镜像。"""
+   status: str 
+   halted: bool
+   fault: bool 
+   done: int 
+   retired_instructions: int 
+   core_cycles: int 
+   memory_blocks: list[tuple[int, bytes]]
 
-    status: str
-    halted: bool
-    fault: bool
-    done: int
-    retired_instructions: int
-    core_cycles: int
-    memory_blocks: list[tuple[int, bytes]]
+   def read_bytes(self, addr: int, size) -> tytes:
+      return _read_from_blocks(self.memory_blocks, addr, size)
+   
+   def read_struct(self, addr: int, fmt: str) -> tuple:
+      return struct.unpack(fmt, self.read_bytes(addr, struct.calcsize(fmt)))
 
-    def read_bytes(self, addr: int, size: int) -> bytes:
-        return _read_from_blocks(self.memory_blocks, addr, size)
-
-    def read_struct(self, addr: int, fmt: str) -> tuple:
-        return struct.unpack(fmt, self.read_bytes(addr, struct.calcsize(fmt)))
-
-
+"""
+定位Coral单核 Verilator RTL可执行文件(优先读CORAL_RTL_SIM)
+"""
 def _default_rtl_sim() -> Path:
-    """定位 Coral 单核 Verilator RTL 可执行文件（优先读 CORAL_RTL_SIM）。"""
-    env_sim = os.environ.get("CORAL_RTL_SIM")
-    if env_sim:
-        sim = Path(env_sim).resolve()
-    else:
-        workspace = Path(os.environ.get("CORAL_WORKSPACE", str(Path.home() / "work/coral")))
-        sim = (workspace / "coralnpu/out/coral-sim/bin/coral-rvv-sim").resolve()
-    if not sim.is_file() or not os.access(sim, os.X_OK):
-        raise FileNotFoundError(
-            f"Coral RTL simulator not found: {sim} "
-            "(run `bash ./build-sim.sh --target rtl` in coralnpu or set CORAL_RTL_SIM)"
-        )
-    return sim
+   env_sim = os.environ.get("CORAL_RTL_SIM")
+   if env_sim:
+      sim = Path(env_sim).resolve()
+   else:
+      workspace = Path(os.environ.get("CORAL_WORKSPACE", str(Path.home() / "work/coral")))
+      repo_root = Path(__file__).resolve().parents[3]
+      candidates = [
+         workspace / "coralnpu/out/coral-sim/bin/coral-rvv-sim",
+         repo_root.parent / "coral-sim/bin/coral-rvv-sim",
+      ]
+      sim = next((p.resolve() for p in candidates if p.is_file() and os.access(p, os.X_OK)), candidates[0].resolve())
+   if not sim.is_file() or not os.access(sim, os.X_OK):
+      raise FileNotFoundError(
+         f"Coral RTL simulator not found: {sim}"
+         "(run `bash ./build-sim.sh --target rtl` in coralnpu or set CORAL_RTL_SIM)"
+      )
+   return sim 
 
-
+""" ELF32-LE 末尾追加只读/读写 PT_LOAD 段。
+原理：
+1. 读取原始 ELF32 头（52B）与原有 Program Header 表（每项 32B）；
+2. 将每个 `(vaddr, payload)` 4 字节对齐后追加到文件末尾，并构造新的 `PT_LOAD`
+   表项（`p_type=1`, `p_flags=PF_R|PF_W=6`, `p_align=4`）；
+3. 把“原 Program Header + 新增 Program Header”整体写到新的文件末尾，最后回填
+   ELF 头偏移 28 的 `e_phoff` 与偏移 44 的 `e_phnum`。
+   这样 `coral-rvv-sim` 装载 ELF 时会自动把代码写进 ITCM、把 ABI 帧和输入数据写进 DTCM。
+"""
 def _patch_elf_with_segments(base_elf: bytes, segments: list[tuple[int, bytes]]) -> bytes:
-    """在不动 2.5 代码段与 link.ld 的前提下，往 ELF32-LE 末尾追加只读/读写 PT_LOAD 段。
-
-    原理：
-    1. 读取原始 ELF32 头（52B）与原有 Program Header 表（每项 32B）；
-    2. 将每个 `(vaddr, payload)` 4 字节对齐后追加到文件末尾，并构造新的 `PT_LOAD`
-       表项（`p_type=1`, `p_flags=PF_R|PF_W=6`, `p_align=4`）；
-    3. 把“原 Program Header + 新增 Program Header”整体写到新的文件末尾，最后回填
-       ELF 头偏移 28 的 `e_phoff` 与偏移 44 的 `e_phnum`。
-    这样 `coral-rvv-sim` 装载 ELF 时会自动把代码写进 ITCM、把 ABI 帧和输入数据写进 DTCM。
-    """
     (e_ident, _e_type, _e_machine, _e_version, _e_entry, e_phoff, _e_shoff,
      _e_flags, _e_ehsize, e_phentsize, e_phnum, *_rest) = struct.unpack_from(
         "<16sHHIIIIIHHHHHH", base_elf, 0
@@ -108,71 +112,77 @@ def _patch_elf_with_segments(base_elf: bytes, segments: list[tuple[int, bytes]])
     struct.pack_into("<H", out, 44, e_phnum + len(new_phdrs))
     return bytes(out)
 
-
+"""
+解析`coral-rvv-sim --dump_memory` 输出的二进制块： 重复的`<QI (base, size) + raw_bytes`
+"""
 def _parse_dump(dump_path: Path) -> list[tuple[int, bytes]]:
-    """解析 `coral-rvv-sim --dump_memory` 输出的二进制块：重复的 `<QI (base, size) + raw_bytes`。"""
-    raw = dump_path.read_bytes()
-    blocks: list[tuple[int, bytes]] = []
-    pos = 0
-    while pos < len(raw):
-        base, sz = struct.unpack_from("<QI", raw, pos)
-        pos += 12
-        blocks.append((base, raw[pos : pos + sz]))
-        pos += sz
-    return blocks
+   raw = dump_path.read_bytes()
+   blocks: list[tuple[int, bytes]] = []
+   pos = 0
+   while pos < len(raw):
+      base, sz = struct.unpack_from("<QI", raw, pos)
+      pos += 12
+      blocks.append((base, raw[pos: pos + sz]))
+      pos += sz
+   return blocks
 
-
+"""
+按物理地址从导出的DTCM内存块中连续切片读回字节(支持跨8KiB bank边界)
+"""
 def _read_from_blocks(blocks: list[tuple[int, bytes]], addr: int, size: int) -> bytes:
-    """按物理地址从导出的 DTCM 内存块中连续切片读回字节（支持跨 8 KiB bank 边界）。"""
-    out = bytearray()
-    while len(out) < size:
-        cur = addr + len(out)
-        for base, data in blocks:
-            if base <= cur < base + len(data):
-                off = cur - base
-                out.extend(data[off : off + size - len(out)])
-                break
-        else:
-            raise KeyError(f"address 0x{cur:08x} missing from RTL DTCM dump")
-    return bytes(out)
+   out = bytearray()
+   while len(out) < size:
+      cur = addr + len(out)
+      for base, data in blocks:
+         if base <= cur < base + len(data):
+            off = cur - base 
+            out.extend(data[off: off + size -len(out)])
+            break
+      else:
+        raise KeyError(f"address 0x{cur:08x} missing from RTL DTCM dump")
+   return bytes(out)
 
 
+"""
+执行拼接后的自包含ELF, 校验RTL正常停机(mpause)并返回周期记录与内存镜像
+"""
 def _run_patched_elf(
-    patched_elf: bytes,
-    *,
-    sim: Path,
-    cycles: int,
-    save_elf: str | Path | None = None,
+   patched_elf: bytes,
+   *,
+   sim: Path,
+   cycles: int,
+   save_elf: str | Path | None = None,
 ) -> tuple[dict, list[tuple[int, bytes]]]:
-    """执行拼接后的自包含 ELF，校验 RTL 正常停机（mpause）并返回周期记录与内存镜像。"""
-    if save_elf is not None:
-        # 可选落盘自包含 ELF，方便直接用 `coral-sim` / `coral-rtl-sim --trace` 手动调试。
-        dest = Path(save_elf)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(patched_elf)
-    with TemporaryDirectory(prefix="coral-core0-rtl-") as directory:
-        work = Path(directory)
-        elf_path = work / "core0.elf"
-        dump_path = work / "memory.bin"
-        elf_path.write_bytes(patched_elf)
-        proc = subprocess.run(
-            [str(sim), str(elf_path), f"--cycles={cycles}", f"--dump_memory={dump_path}"],
-            capture_output=True, text=True, check=False, timeout=60,
-        )
-        combined = proc.stdout + "\n" + proc.stderr
-        records = [
-            json.loads(line[len("CORAL_SIM_RESULT "):])
-            for line in combined.splitlines()
-            if line.startswith("CORAL_SIM_RESULT ")
-        ]
-        if proc.returncode != 0 or len(records) != 1:
-            raise RuntimeError(f"Coral RTL run failed (rc={proc.returncode}):\n{combined[-600:]}")
-        rec = records[0]
-        if rec.get("status") != "PASS" or not rec.get("halted") or rec.get("fault"):
-            raise RuntimeError(f"Coral RTL did not halt cleanly: {rec}")
-        return rec, _parse_dump(dump_path)
+   if save_elf is not None:
+      # 可选落盘自包含ELF, 方便直接用`coral-sim` / `coral-rtl-sim --trace` 手动调试
+      dest = Path(save_elf)
+      dest.parent.mkdir(parents=True, exist_ok=True)
+      dest.write_bytes(patched_elf)
+   with TemporaryDirectory(prefix="coral-coral-rtl-") as directory:
+      work = Path(directory)
+      elf_path = work / "core0.elf"
+      dump_path = work / "memory.bin"
+      elf_path.write_bytes(patched_elf)
+      proc = subprocess.run(
+         [str(sim), str(elf_path), f"--cycles={cycles}", f"--dump_memory={dump_path}"],
+         capture_output=True, text=True, check=False, timeout=60,
+      )
+      combined = proc.stdout + "\n" + proc.stderr
+      records = [
+         json.loads(line[len("CORAL_SIM_RESULT "):])
+         for line in combined.splitlines()
+         if line.startswith("CORAL_SIM_RESULT ")
+      ]
+      if proc.returncode != 0 or len(records) != 1:
+         raise RuntimeError(f"Coral RTL run failed (rc={proc.returncode}):\n{combined[-600:]}")
+      rec = records[0]
+      if rec.get("status") != "PASS" or not rec.get("halted") or rec.get("fault"):
+         raise RuntimeError(f"Coral RTL did not halt cleanly: {rec}")
+      return rec, _parse_dump(dump_path)
 
-
+"""
+为 2.5 裸机 ELF 注入 ABI v2 帧与 DTCM 数据并执行。
+"""
 def run_abi_v2_elf(
     base_elf: bytes,
     *,
@@ -186,7 +196,6 @@ def run_abi_v2_elf(
     sim: Path | None = None,
     save_elf: str | Path | None = None,
 ) -> RtlRunResult:
-    """第 2.6 / 3.2 节 AOT 便捷入口：为 2.5 裸机 ELF 注入 ABI v2 帧与 DTCM 数据并执行。"""
     if len(bindings) > 3 or len(scalars) > 4:
         raise ValueError("ABI v2 supports at most 3 bindings and 4 scalars")
     if io_base + len(io_payload) > DTCM_IO_BASE + DTCM_IO_SIZE:
@@ -224,9 +233,10 @@ def run_abi_v2_elf(
     )
 
 
+"""
+单核 RTL 传输层，直接对接 CoralDriver 与 @triton.autotune。
+"""
 class Core0RtlTransport:
-    """第 4 章起的正式单核 RTL 传输层，直接对接 CoralDriver 与 @triton.autotune。"""
-
     def __init__(
         self,
         sim_path: str | Path | None = None,

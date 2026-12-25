@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>L5 渐进式降级思路（核心重点） · MLIR C++ 零基础教程</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="progress-bar"></div>
+  <header class="mobile-header">
+    <button id="mobile-menu-btn" type="button" class="icon-btn">☰ 目录</button>
+    <a class="mobile-brand" href="index.html">MLIR × C++ 教程</a>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">IR</span>
+      <div>
+        <div class="brand-title">MLIR × C++ 教程</div>
+        <div class="brand-sub">L0 ~ L5 零基础分层实战</div>
+      </div>
+    </a>
+  </div>
+  <div class="sidebar-search">
+    <input id="nav-search" type="search" placeholder="筛选章节..." aria-label="筛选章节" />
+  </div>
+  <nav class="nav-scroll">
+    <div class="nav-group-label">学习路径</div>
+    <a class="nav-link" href="index.html"><span>首页总览</span></a><a class="nav-link" href="L0.html"><span>L0 名词扫盲</span><span class="nav-pill pill-pre">先读一遍</span></a><a class="nav-link" href="L1.html"><span>L1 语言基础</span><span class="nav-pill pill-must">必会</span></a><a class="nav-link" href="L2.html"><span>L2 现代惯用法</span><span class="nav-pill pill-read">读懂即可</span></a><a class="nav-link" href="L3.html"><span>L3 LLVM 工具库</span><span class="nav-pill pill-ref">高频查表</span></a><a class="nav-link" href="L4.html"><span>L4 MLIR 设计模式</span><span class="nav-pill pill-core">核心重点</span></a><a class="nav-link active" href="L5.html"><span>L5 渐进式降级</span><span class="nav-pill pill-core">核心重点</span></a>
+    <div class="nav-group-label">实战源码</div>
+    <a class="nav-link" href="examples.html"><span>全部 17 份代码实验室</span><span class="nav-pill pill-pre">Code</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <span>C++17 · 零依赖</span>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </div>
+</aside>
+    <main class="main-wrap">
+      <article class="article">
+        <div class="chapter-kicker">L5 · 投入优先级：核心重点</div>
+        <h1 id="l5-mlir-渐进式降级-progressive-lowering-与-dialect-conversion-核心重点">L5 MLIR 渐进式降级（Progressive Lowering）与 Dialect Conversion（核心重点）</h1>
+<blockquote><p><strong>在 MLIR 中的落点</strong>：跨方言降级 Pass、<code>ConversionTarget</code>、<code>TypeConverter</code>、<code>OpConversionPattern</code>、<code>--reconcile-unrealized-casts</code><br /><strong>学习目标</strong>：L4 讲的是“IR 怎么设计、怎么在同一层里优化”；这一章攻克 MLIR 最核心的下半场——<strong>如何把高层方言一步步降级（Lowering）到低层方言乃至 LLVM IR / 硬件机器码</strong>，最后逐行破译一段真实的 MLIR 上游降级源码！</p></blockquote>
+<hr />
+<h2 id="5-1-为什么-mlir-要-渐进式降级-progressive-lowering">5.1 为什么 MLIR 要“渐进式降级（Progressive Lowering）”？</h2>
+<p>传统编译器往往只有一层大一统 IR（例如直接把前端 AST 翻译成 LLVM IR）。但对于 AI 编译器或领域特定语言，<strong>一步到位会丢掉所有高层语义</strong>——一旦矩阵乘法变成 3 重 <code>for</code> 循环加指针偏移，编译器就很难再看出“这原本是个矩阵乘，可以做分块（Tiling）和算子融合”。</p>
+<p>MLIR 的核心哲学是<strong>像下楼梯一样一层一层降级</strong>：<strong>每一层只做它最擅长的优化，做完再降到下一层</strong>！</p>
+<div class="diagram-card"><svg viewBox="0 0 760 404" width="760" height="404" xmlns="http://www.w3.org/2000/svg"><defs><marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)"/></marker></defs><rect x="20" y="10" width="720" height="48" rx="10" fill="var(--bg-subtle)" stroke="#9333ea" stroke-width="1.8"/><rect x="20" y="10" width="8" height="48" rx="4" fill="#9333ea"/><text x="42" y="31" font-size="13" font-weight="800" fill="#9333ea">1. 高层算子层</text><text x="195" y="31" font-size="12.5" font-weight="700" font-family="monospace" fill="var(--text-strong)">TOSA / StableHLO / Linalg on Tensor</text><text x="42" y="49" font-size="11.5" fill="var(--text-muted)">✨ 算子融合、循环分块 (Tiling)、布局变换</text><line x1="380" y1="58" x2="380" y2="73" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr3)"/><rect x="20" y="75" width="720" height="48" rx="10" fill="var(--bg-subtle)" stroke="#2563eb" stroke-width="1.8"/><rect x="20" y="75" width="8" height="48" rx="4" fill="#2563eb"/><text x="42" y="96" font-size="13" font-weight="800" fill="#2563eb">2. 内存化层</text><text x="195" y="96" font-size="12.5" font-weight="700" font-family="monospace" fill="var(--text-strong)">Bufferization（tensor → memref）</text><text x="42" y="114" font-size="11.5" fill="var(--text-muted)">✨ 显式内存分配、缓冲区复用、消除多余拷贝</text><line x1="380" y1="123" x2="380" y2="138" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr3)"/><rect x="20" y="140" width="720" height="48" rx="10" fill="var(--bg-subtle)" stroke="#0891b2" stroke-width="1.8"/><rect x="20" y="140" width="8" height="48" rx="4" fill="#0891b2"/><text x="42" y="161" font-size="13" font-weight="800" fill="#0891b2">3. 结构化循环 + 向量层</text><text x="195" y="161" font-size="12.5" font-weight="700" font-family="monospace" fill="var(--text-strong)">SCF (for/if) + Vector + Arith</text><text x="42" y="179" font-size="11.5" fill="var(--text-muted)">✨ 循环展开、SIMD 向量化、常量折叠</text><line x1="380" y1="188" x2="380" y2="203" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr3)"/><rect x="20" y="205" width="720" height="48" rx="10" fill="var(--bg-subtle)" stroke="#16a34a" stroke-width="1.8"/><rect x="20" y="205" width="8" height="48" rx="4" fill="#16a34a"/><text x="42" y="226" font-size="13" font-weight="800" fill="#16a34a">4. 控制流图层</text><text x="195" y="226" font-size="12.5" font-weight="700" font-family="monospace" fill="var(--text-strong)">CF (cf.br / cf.cond_br) + Arith</text><text x="42" y="244" font-size="11.5" fill="var(--text-muted)">✨ 把结构化循环拆成底层基本块跳转</text><line x1="380" y1="253" x2="380" y2="268" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr3)"/><rect x="20" y="270" width="720" height="48" rx="10" fill="var(--bg-subtle)" stroke="#ca8a04" stroke-width="1.8"/><rect x="20" y="270" width="8" height="48" rx="4" fill="#ca8a04"/><text x="42" y="291" font-size="13" font-weight="800" fill="#ca8a04">5. LLVM 方言层</text><text x="195" y="291" font-size="12.5" font-weight="700" font-family="monospace" fill="var(--text-strong)">llvm.*（!llvm.ptr, i64）</text><text x="42" y="309" font-size="11.5" fill="var(--text-muted)">✨ 对齐 LLVM 类型系统 + reconcile 撕掉胶水 cast</text><line x1="380" y1="318" x2="380" y2="333" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr3)"/><rect x="20" y="335" width="720" height="48" rx="10" fill="var(--bg-subtle)" stroke="#d95221" stroke-width="1.8"/><rect x="20" y="335" width="8" height="48" rx="4" fill="#d95221"/><text x="42" y="356" font-size="13" font-weight="800" fill="#d95221">6. LLVM IR → 机器码</text><text x="195" y="356" font-size="12.5" font-weight="700" font-family="monospace" fill="var(--text-strong)">.ll → JIT / 目标硬件后端</text><text x="42" y="374" font-size="11.5" fill="var(--text-muted)">✨ 指令选择、寄存器分配、指令调度执行</text></svg></div>
+<p><strong>一眼看懂渐进式降级的威力</strong>：<br />不管上面来了 PyTorch、TensorFlow 还是你自己写的 Toy 语言，只要都能降到 <code>linalg</code> 或 <code>scf</code>，底下所有中后端优化和硬件代码生成<strong>全部自动复用</strong>！</p>
+<hr />
+<h2 id="5-2-两套重写引擎对照-优化-vs-降级">5.2 两套重写引擎对照：优化 vs 降级</h2>
+<p>初学者最容易把 L4.6 的“贪心重写”和本章的“方言转换”混为一谈。一张表彻底分清：</p>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th><code>Greedy Pattern Rewrite</code>（同层优化）</th><th><code>Dialect Conversion</code>（跨方言降级）</th></tr></thead><tbody><tr><td><strong>典型目标</strong></td><td>化简、常量折叠、代数恒等变换（<code>x + 0 -&gt; x</code>）</td><td>把高层方言翻译成低层方言（<code>arith -&gt; llvm</code>、<code>linalg -&gt; scf</code>）</td></tr><tr><td><strong>是否强制校验目标合法性</strong></td><td>否（能匹配多少算多少）</td><td><strong>是</strong>（通过 <code>ConversionTarget</code> 严格验收！）</td></tr><tr><td><strong>是否需要同时改类型</strong></td><td>通常不需要</td><td><strong>经常需要</strong>（通过 <code>TypeConverter</code> 把 <code>tensor</code> 变 <code>memref</code>、<code>index</code> 变 <code>i64</code>）</td></tr><tr><td><strong>Pattern 基类</strong></td><td><code>RewritePattern</code> / <code>OpRewritePattern&lt;Op&gt;</code></td><td><code>OpConversionPattern&lt;Op&gt;</code>（多一个 <code>OpAdaptor</code> 参数！）</td></tr><tr><td><strong>驱动函数</strong></td><td><code>applyPatternsAndFoldGreedily(...)</code></td><td><code>applyPartialConversion(...)</code> / <code>applyFullConversion(...)</code></td></tr></tbody></table></div>
+<hr />
+<h2 id="5-3-dialect-conversion-核心四大件-写任何降级-pass-都离不开">5.3 Dialect Conversion 核心四大件（写任何降级 Pass 都离不开）</h2>
+<h3 id="1-conversiontarget-合法性裁判">1. <code>ConversionTarget</code>（合法性裁判）</h3>
+<p>降级前，你要先给裁判一份“黑名单 / 白名单”：</p>
+<ul><li><strong><code>addLegalDialect&lt;...&gt;</code>（合法）</strong>：这些方言的操作允许留下来；</li><li><strong><code>addIllegalDialect&lt;...&gt;</code>（非法）</strong>：这些方言的操作<strong>必须全部被改写掉</strong>，漏掉任何一个都会报错；</li><li><strong><code>addDynamicallyLegalOp&lt;...&gt;</code>（动态合法）</strong>：同一个操作，<strong>满足条件才合法</strong>！最经典例子：<code>func.return</code> 只有当它的操作数类型全部变成新类型（如 <code>!llvm.ptr</code>）时才算合法，否则必须触发降级模式更新它的类型。</li></ul>
+<h3 id="2-typeconverter-类型转换器">2. <code>TypeConverter</code>（类型转换器）</h3>
+<p>降级往往伴随着数据表示的变化，例如：</p>
+<ul><li><code>vec&lt;4xi32&gt;</code> → <code>memref&lt;4xi32&gt;</code>（从抽象值变成内存缓冲区）；</li><li><code>memref&lt;4xi32&gt;</code> → <code>!llvm.ptr</code>（从带形状的缓冲区变成底层裸指针）。</li></ul>
+<p>你把类型映射规则注册进 <code>TypeConverter</code>，框架会在需要的时候自动帮你查表转换类型。</p>
+<h3 id="3-opconversionpattern-op-与-opadaptor-降级最容易踩坑的地方">3. <code>OpConversionPattern&lt;Op&gt;</code> 与 <code>OpAdaptor</code>（降级最容易踩坑的地方！）</h3>
+<p>写 <code>OpConversionPattern</code> 时，函数签名长这样：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-ty">LogicalResult</span> matchAndRewrite(
+    <span class="tok-ty">AddIOp</span> op,                  <span class="tok-com">// 旧操作（它的操作数还是旧类型！）</span>
+    <span class="tok-ty">OpAdaptor</span> adaptor,          <span class="tok-com">// 适配器：里面装的才是 TypeConverter 转换后的新类型操作数！</span>
+    <span class="tok-ty">ConversionPatternRewriter</span> &rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span>;</code></pre></div>
+<blockquote><p>⭐ <strong>核心重点</strong>：降级时<strong>永远要从 <code>adaptor.getLhs()</code> / <code>adaptor.getRhs()</code> 拿操作数</strong>，不要去拿 <code>op.getLhs()</code>！因为上游指令可能已经先一步降级成了新类型，<code>adaptor</code> 里装的才是能直接喂给新方言指令的合法操作数。</p></blockquote>
+<h3 id="4-partial-vs-full-conversion-与-builtin-unrealized_conversion_cast-胶水转换">4. <code>Partial</code> vs <code>Full</code> Conversion 与 <code>builtin.unrealized_conversion_cast</code>（胶水转换！）</h3>
+<p>这是很多 MLIR 新手看了半年还一头雾水的问题：<strong>命令行里那个 <code>--reconcile-unrealized-casts</code> 到底是干嘛的？</strong></p>
+<ul><li>在<strong>渐进式降级</strong>里，我们往往把多个方言拆成多个独立的 Pass（先跑 <code>--convert-arith-to-llvm</code>，再跑 <code>--convert-func-to-llvm</code>）。</li><li>当第 1 趟 <strong>局部降级（<code>applyPartialConversion</code>）</strong> 把 <code>high.vec_add</code> 降成了 <code>mid.loop_add</code>（结果类型变成 <code>memref&lt;4xi32&gt;</code>），但下游的 <code>func.return</code> 还没降级、仍然期待 <code>vec&lt;4xi32&gt;</code> 时——<strong>类型对不上了！</strong></li><li>此时框架会自动在中间插一条临时胶水指令：<div class="code-block"><div class="code-block-header"><span class="code-lang">MLIR</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-op">%cast0</span> = <span class="tok-kw">builtin.unrealized_conversion_cast</span> <span class="tok-op">%2</span> : <span class="tok-ty">memref</span><4xi32> to <span class="tok-ty">vec</span><4xi32></code></pre></div></li><li>等到下一趟降级把下游也全部转成 <code>!llvm.ptr</code> 后，胶水链变成了 <code>!llvm.ptr -&gt; memref -&gt; vec -&gt; !llvm.ptr</code>（首尾绕回同一个类型！）。</li><li>最后运行 <strong><code>--reconcile-unrealized-casts</code></strong>：它追踪整条胶水链，把首尾类型抵消的胶水一键全部撕掉，得到干干净净的底层 IR！</li></ul>
+<hr />
+<h2 id="5-4-纯-c-零依赖实战-亲手跑通迷你渐进式降级引擎">5.4 纯 C++ 零依赖实战：亲手跑通迷你渐进式降级引擎</h2>
+<p>完整可运行源码见 <a class="code-file-link" href="examples.html#L5_01_progressive_lowering.cpp" data-example-file="L5_01_progressive_lowering.cpp" title="点击在弹窗中查看完整源码">📄 examples/L5_01_progressive_lowering.cpp</a>。<br />它用纯 C++17 完整实现了上面的四大件，并演示了 <strong>两趟降级（<code>high</code> → <code>mid</code> → <code>low</code>）+ 胶水自动插入 + <code>reconcileUnrealizedCasts</code> 撕胶水 + 漏写规则被 <code>FullConversion</code> 拦住</strong>的全过程！</p>
+<h3 id="实测输出-逐段细看每一步的变化">实测输出（逐段细看每一步的变化！）</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== 0. 初始高层 IR（high 方言，操作 vec&lt;4xi32&gt;）==
+  %0 = high.const() -&gt; vec&lt;4xi32&gt;
+  %1 = high.const() -&gt; vec&lt;4xi32&gt;
+  %2 = high.vec_add(%0 : vec&lt;4xi32&gt;, %1 : vec&lt;4xi32&gt;) -&gt; vec&lt;4xi32&gt;
+  func.return(%2 : vec&lt;4xi32&gt;)
+
+== 1. 第 1 趟局部降级后（high -&gt; mid；自动插入胶水 cast 衔接 func.return）==
+  %0 = mid.alloc_const() -&gt; memref&lt;4xi32&gt;
+  %1 = mid.alloc_const() -&gt; memref&lt;4xi32&gt;
+  %2 = mid.loop_add(%0 : memref&lt;4xi32&gt;, %1 : memref&lt;4xi32&gt;) -&gt; memref&lt;4xi32&gt;
+  %cast0 = builtin.unrealized_conversion_cast(%2 : memref&lt;4xi32&gt;) -&gt; vec&lt;4xi32&gt;
+  func.return(%cast0 : vec&lt;4xi32&gt;)
+
+== 2. 第 2 趟全量降级后（mid -&gt; low；出现可首尾抵消的胶水 cast 链）==
+  %0 = low.llvm_const() -&gt; !llvm.ptr
+  %1 = low.llvm_const() -&gt; !llvm.ptr
+  %2 = low.llvm_add(%0 : !llvm.ptr, %1 : !llvm.ptr) -&gt; !llvm.ptr
+  %cast1 = builtin.unrealized_conversion_cast(%2 : !llvm.ptr) -&gt; memref&lt;4xi32&gt;
+  %cast0 = builtin.unrealized_conversion_cast(%cast1 : memref&lt;4xi32&gt;) -&gt; vec&lt;4xi32&gt;
+  %cast2 = builtin.unrealized_conversion_cast(%cast0 : vec&lt;4xi32&gt;) -&gt; !llvm.ptr
+  func.return(%cast2 : !llvm.ptr)
+
+== 3. 运行 reconcile-unrealized-casts 后（成功消除 3 个胶水 cast！）==
+  %0 = low.llvm_const() -&gt; !llvm.ptr
+  %1 = low.llvm_const() -&gt; !llvm.ptr
+  %2 = low.llvm_add(%0 : !llvm.ptr, %1 : !llvm.ptr) -&gt; !llvm.ptr
+  func.return(%2 : !llvm.ptr)
+
+== 4. 反例：故意漏写降级规则时，FullConversion 自动拦截 ==
+  [转换失败] FullConversion 发现无法降级的非法操作: high.unknown_op
+  applyFullConversion 结果: Failure (成功拦住漏降级的非法操作!)</code></pre></div>
+<hr />
+<h2 id="5-5-成果检验-逐行破译一段真实的-mlir-上游降级源码">5.5 成果检验：逐行破译一段真实的 MLIR 上游降级源码！</h2>
+<p>现在你已经学完 L0~L5，来检验一下实战成果——下面是一段<strong>真实风格的 MLIR <code>arith</code> → <code>llvm</code> 降级源码</strong>，看看每一行分别对应我们学过的哪一层知识：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-com">// ① L1 命名空间 + L1 结构体继承 + L1 类模板（指定要降级的操作 arith::AddIOp）</span>
+<span class="tok-kw">struct</span> AddIOpLowering : <span class="tok-kw">public</span> <span class="tok-ty">mlir</span>::<span class="tok-ty">OpConversionPattern</span><<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>> {
+  <span class="tok-com">// ② L1 继承基类构造函数（using 复用）</span>
+  <span class="tok-kw">using</span> <span class="tok-ty">OpConversionPattern</span><<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>>::<span class="tok-ty">OpConversionPattern</span>;
+
+  <span class="tok-com">// ③ L3 LogicalResult 无异常返回 + L4 强类型句柄 AddIOp（按值传）</span>
+  <span class="tok-com">//    + L5 OpAdaptor（新类型操作数）+ L1 引用 &amp;（可修改 IR 的 rewriter）</span>
+  <span class="tok-ty">mlir</span>::<span class="tok-ty">LogicalResult</span> matchAndRewrite(
+      <span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span> op,
+      <span class="tok-ty">OpAdaptor</span> adaptor,
+      <span class="tok-ty">mlir</span>::<span class="tok-ty">ConversionPatternRewriter</span> &rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span> {
+
+    <span class="tok-com">// ④ L4 强类型句柄用点 . 查类型，L5 TypeConverter 转换目标类型</span>
+    <span class="tok-ty">mlir</span>::<span class="tok-ty">Type</span> newResType = getTypeConverter()->convertType(op.getType());
+    <span class="tok-kw">if</span> (!newResType)
+      <span class="tok-kw">return</span> <span class="tok-ty">mlir</span>::failure();  <span class="tok-com">// ⑤ L3 失败不抛异常，返回 failure()</span>
+
+    <span class="tok-com">// ⑥ L4 通过 rewriter（而不是直接 delete）+ L4 Location（op.getLoc()）</span>
+    <span class="tok-com">//    + L5 从 adaptor 取已转换的左右操作数，原地替换成 llvm::AddOp！</span>
+    rewriter.replaceOpWithNewOp<<span class="tok-ty">mlir</span>::LLVM::<span class="tok-ty">AddOp</span>>(
+        op, newResType, adaptor.getLhs(), adaptor.getRhs());
+
+    <span class="tok-kw">return</span> <span class="tok-ty">mlir</span>::success();    <span class="tok-com">// ⑦ L3 返回成功</span>
+  }
+};</code></pre></div>
+<p><strong>怎么样？</strong> 放在学本教程之前像“外星天书”的代码，现在是不是<strong>每一行、每一个符号都清清楚楚</strong>了？</p>
+<hr />
+<h2 id="5-6-实战闭环-把真实-mlir-跑一遍-arith-llvm-ir-jit">5.6 实战闭环：把真实 MLIR 跑一遍（<code>arith</code> → LLVM IR → JIT）</h2>
+<p>最后回到真实 MLIR 工具链（以 LLVM/MLIR 15 为例），把所有知识点连成完整闭环。</p>
+<p>写一段 6 行的 <code>demo.mlir</code>：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">MLIR</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">func.func</span> <span class="tok-op">@main</span>() {
+  <span class="tok-op">%c2</span> = <span class="tok-kw">arith.constant</span> <span class="tok-num">2</span> : <span class="tok-ty">i32</span>
+  <span class="tok-op">%c3</span> = <span class="tok-kw">arith.constant</span> <span class="tok-num">3</span> : <span class="tok-ty">i32</span>
+  <span class="tok-op">%sum</span> = <span class="tok-kw">arith.addi</span> <span class="tok-op">%c2</span>, <span class="tok-op">%c3</span> : <span class="tok-ty">i32</span>
+  <span class="tok-kw">vector.print</span> <span class="tok-op">%sum</span> : <span class="tok-ty">i32</span>
+  <span class="tok-kw">return</span>
+}</code></pre></div>
+<p>三步走：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">BASH</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-com"># 1. 多方言渐进降级到 LLVM 方言，最后用 --reconcile-unrealized-casts 撕掉过渡胶水！</span>
+<span class="tok-kw">mlir-opt-15</span> demo.mlir \
+  <span class="tok-op">--convert-arith-to-llvm</span> <span class="tok-op">--convert-vector-to-llvm</span> \
+  <span class="tok-op">--convert-func-to-llvm</span> <span class="tok-op">--convert-cf-to-llvm</span> \
+  <span class="tok-op">--reconcile-unrealized-casts</span> > demo.ll.mlir
+
+<span class="tok-com"># 2. 翻译为标准 LLVM IR（.ll）</span>
+<span class="tok-kw">mlir-translate-15</span> <span class="tok-op">--mlir-to-llvmir</span> demo.ll.mlir <span class="tok-op">-o</span> demo.ll
+
+<span class="tok-com"># 3. JIT 直接执行 @main</span>
+<span class="tok-kw">mlir-cpu-runner-15</span> <span class="tok-op">-e</span> main <span class="tok-op">-entry</span><span class="tok-op">-point</span><span class="tok-op">-result</span>=void \
+  <span class="tok-op">--shared-libs</span>=/path/to/libmlir_c_runner_utils.so demo.ll.mlir</code></pre></div>
+<p>降级后的 <code>demo.ll.mlir</code>：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">MLIR</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">module</span> <span class="tok-kw">attributes</span> {llvm.data_layout = <span class="tok-str">&quot;&quot;</span>} {
+  <span class="tok-kw">llvm.func</span> <span class="tok-op">@printNewline</span>()
+  <span class="tok-kw">llvm.func</span> <span class="tok-op">@printI64</span>(<span class="tok-ty">i64</span>)
+  <span class="tok-kw">llvm.func</span> <span class="tok-op">@main</span>() {
+    <span class="tok-op">%0</span> = <span class="tok-kw">llvm.mlir.constant</span>(<span class="tok-num">5</span> : <span class="tok-ty">i32</span>) : <span class="tok-ty">i32</span>
+    <span class="tok-op">%1</span> = <span class="tok-kw">llvm.mlir.constant</span>(<span class="tok-num">5</span> : <span class="tok-ty">i64</span>) : <span class="tok-ty">i64</span>
+    <span class="tok-kw">llvm.call</span> <span class="tok-op">@printI64</span>(<span class="tok-op">%1</span>) : (<span class="tok-ty">i64</span>) -> ()
+    <span class="tok-kw">llvm.call</span> <span class="tok-op">@printNewline</span>() : () -> ()
+    <span class="tok-kw">llvm.return</span>
+  }
+}</code></pre></div>
+<p>JIT 最终输出：<code>5</code>。<br />现在你看这一小段输出，就能同时看透背后发生的两件大事：</p>
+<ol><li><strong>L4 贪心折叠模式</strong>：在降级前把 <code>2 + 3</code> 直接在编译期折成了 <code>constant(5)</code>；</li><li><strong>L5 渐进式降级 + 胶水清理</strong>：多个 <code>--convert-*-to-llvm</code> Pass 按 Partial Conversion 接力把 <code>arith</code>/<code>vector</code>/<code>func</code>/<code>cf</code> 逐个翻译到 <code>llvm</code> 方言，最后 <code>--reconcile-unrealized-casts</code> 清理干净！</li></ol>
+<h3 id="本章动手练习-附参考提示">本章动手练习（附参考提示）</h3>
+<ol><li>在 <code>examples/L5_01_progressive_lowering.cpp</code> 里给 <code>high</code> 方言新增一条 <code>high.vec_mul</code> 指令，并分别注册 <code>high.vec_mul -&gt; mid.loop_mul</code> 和 <code>mid.loop_mul -&gt; low.llvm_mul</code> 两条降级模式，跑通完整两趟降级。</li><li>尝试把第 2 趟里的 <code>addDynamicallyLegalOp(&quot;func.return&quot;, ...)</code> 注释掉，改成直接 <code>addLegalDialect(&quot;func&quot;)</code>，运行观察 <code>reconcileUnrealizedCasts</code> 还能不能撕掉胶水（为什么不能？）。</li></ol>
+<details><summary>点击查看练习参考思路</summary><ul><li><strong>练习 1</strong>：只需要在 <code>stage1Patterns</code> 增加 <code>SimpleOpLowering(&quot;high.vec_mul&quot;, &quot;mid&quot;, &quot;loop_mul&quot;)</code>，在 <code>stage2Patterns</code> 增加 <code>SimpleOpLowering(&quot;mid.loop_mul&quot;, &quot;low&quot;, &quot;llvm_mul&quot;)</code>——感受 MLIR 降级规则“模块化可插拔”的爽感！</li><li><strong>练习 2</strong>：去掉动态合法性后，<code>func.return</code> 一直保持合法状态、没有被降级，它仍然期待旧类型 <code>vec&lt;4xi32&gt;</code>；此时胶水链是从 <code>!llvm.ptr -&gt; memref&lt;4xi32&gt; -&gt; vec&lt;4xi32&gt;</code>，<strong>首尾类型不同</strong>，因此 <code>reconcileUnrealizedCasts</code> 不能撕掉它——这也正是为什么 MLIR 里 <code>func.return</code> 必须靠 <code>DynamicallyLegal</code> 驱动类型更新。</li></ul></details>
+<hr />
+<h2 id="5-7-工程衔接-真实-mlir-仓库里的-passmanager-operationpass-与-cmakelists-txt">5.7 工程衔接：真实 MLIR 仓库里的 <code>PassManager</code>、<code>OperationPass</code> 与 <code>CMakeLists.txt</code></h2>
+<p>当你合上本教程、第一次打开真实 MLIR 仓库（例如官方 Toy Tutorial 或 <code>llvm-project/mlir</code>）时，还会碰到最后三块“工程粘合剂”，花 2 分钟认个脸熟即可无缝衔接：</p>
+<h3 id="1-passmanager-把多个-pass-串成流水线-pipeline">1. <code>PassManager</code>：把多个 Pass 串成流水线（Pipeline）</h3>
+<p>写好各个优化/降级 Pass 后，怎么按顺序调度它们？靠 <code>mlir::PassManager</code>：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-ty">mlir</span>::<span class="tok-ty">PassManager</span> pm(&context);
+pm.addPass(<span class="tok-ty">mlir</span>::createCanonicalizerPass());          <span class="tok-com">// ① 先做同层化简/常量折叠 (L4)</span>
+pm.addPass(<span class="tok-ty">mlir</span>::createConvertArithToLLVMPass());     <span class="tok-com">// ② 局部降级 arith -&gt; llvm (L5)</span>
+pm.addPass(<span class="tok-ty">mlir</span>::createConvertFuncToLLVMPass());      <span class="tok-com">// ③ 降级 func -&gt; llvm (L5)</span>
+pm.addPass(<span class="tok-ty">mlir</span>::createReconcileUnrealizedCastsPass()); <span class="tok-com">// ④ 撕掉过渡胶水 cast (L5)</span>
+
+<span class="tok-kw">if</span> (<span class="tok-ty">mlir</span>::failed(pm.run(module)))                     <span class="tok-com">// 返回 LogicalResult（不抛异常！）</span>
+  <span class="tok-kw">return</span> <span class="tok-num">1</span>;</code></pre></div>
+<blockquote><p>命令行 <code>mlir-opt --pass-a --pass-b</code> 底层干的就是把这些 Pass 依次 <code>addPass</code> 进 <code>PassManager</code> 然后 <code>pm.run(module)</code>！</p></blockquote>
+<h3 id="2-为什么常见-operationpass-func-funcop-多线程并行的秘密">2. 为什么常见 <code>OperationPass&lt;func::FuncOp&gt;</code>？（多线程并行的秘密）</h3>
+<p>你在真实源码里会看到两种 Pass 粒度：</p>
+<ul><li><strong><code>OperationPass&lt;ModuleOp&gt;</code></strong>：作用于整个模块（例如跨函数内联、全局符号降级），单线程跑整个 <code>ModuleOp</code>；</li><li><strong><code>OperationPass&lt;func::FuncOp&gt;</code></strong>：只读写单个函数内部（例如函数内常量折叠、<code>arith -&gt; llvm</code>）。因为各个函数彼此隔离，MLIR 的 <code>PassManager</code> 默认会<strong>自动开多线程并行跑所有函数</strong>——前提是你的函数级 Pass <strong>绝不能偷偷修改函数外部的其他函数或全局模块</strong>！</li></ul>
+<h3 id="3-cmakelists-txt-里-td-是怎么变成-h-inc-cpp-inc-的">3. <code>CMakeLists.txt</code> 里 <code>.td</code> 是怎么变成 <code>.h.inc</code> / <code>.cpp.inc</code> 的？</h3>
+<p>你不用每次手动敲 <code>mlir-tblgen</code>，真实 MLIR 工程在 <code>CMakeLists.txt</code> 里用两行宏自动完成代码生成：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">CMAKE</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">set</span>(LLVM_TARGET_DEFINITIONS Ops.td)
+<span class="tok-kw">mlir_tablegen</span>(Ops.h.inc <span class="tok-op">-gen</span><span class="tok-op">-op</span><span class="tok-op">-decls</span>)   <span class="tok-com"># 编译时自动生成 Ops.h.inc</span>
+<span class="tok-kw">mlir_tablegen</span>(Ops.cpp.inc <span class="tok-op">-gen</span><span class="tok-op">-op</span><span class="tok-op">-defs</span>)  <span class="tok-com"># 编译时自动生成 Ops.cpp.inc</span>
+<span class="tok-kw">add_public_tablegen_target</span>(MyOpsIncGen)  <span class="tok-com"># 把生成任务挂进 CMake 依赖图</span></code></pre></div>
+<p>构建项目时，CMake 会先调用 <code>mlir-tblgen</code> 把 <code>.td</code> 展开成 <code>build/</code> 目录下的 <code>.inc</code> 文件，再编译包含它们的 <code>.cpp</code> 源码。</p>
+<hr />
+<h2 id="下一步学习建议">下一步学习建议</h2>
+<p>到这里你已经具备阅读并上手编写 MLIR C++ Pass 的完整基础，推荐接下来按这个顺序实战：</p>
+<ol><li>在终端运行 <code>make run</code> 把本教程 <strong>16 个零依赖示例</strong>全部亲手跑一遍，做完各章动手练习；</li><li>通读并动手跑 <strong>MLIR 官方 Toy Tutorial（第 1~6 章）</strong>：每一章都能在本教程的 L1~L5 里找到精确映射；</li><li>挑一个上游简单方言（如 <code>mlir/lib/Conversion/ArithToLLVM/ArithToLLVM.cpp</code>）直接读源码，把 <a href="L3.html">L3 速查表</a> 留在手边随时翻查。</li></ol>
+<hr />
+<p>👉 返回总目录：<a href="index.html">README.md</a></p>
+        <nav class="pager"><a class="pager-prev" href="L4.html"><span class="pager-dir">← 上一章</span><span class="pager-title">L4 MLIR 设计模式（核心重点）</span></a><a class="pager-next" href="examples.html"><span class="pager-dir">继续动手 →</span><span class="pager-title">全部 17 份源码实验室</span></a></nav>
+      </article>
+      <aside class="toc-aside"><div class="toc-sticky"><div class="toc-title">本页大纲</div><ul id="toc-list" class="toc-list"></ul></div></aside>
+    </main>
+  </div>
+  <div id="code-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+  <div class="modal-panel">
+    <div class="modal-header">
+      <span id="modal-filename" class="modal-filename">examples/</span>
+      <div style="display:flex;gap:8px;">
+        <button id="modal-copy" type="button" class="copy-btn">复制源码</button>
+        <button id="modal-close" type="button" class="copy-btn">关闭 (ESC)</button>
+      </div>
+    </div>
+    <div id="modal-cmd" class="modal-cmd"></div>
+    <div class="modal-body"><pre><code id="modal-code"></code></pre></div>
+  </div>
+</div>
+  <script src="examples-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

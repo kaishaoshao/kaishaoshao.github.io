@@ -6,7 +6,7 @@
     <lastmod>2026-11-12T01:54:39.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llm/zero-to-hero</loc>
-    <lastmod>2026-03-20T10:39:18.000Z</lastmod>
+    <lastmod>2026-03-20T02:39:18.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llvm/llvm_code_generation/codegen-01</loc>
     <lastmod>2026-11-05T10:53:57.000Z</lastmod>
@@ -24,77 +24,107 @@
     <lastmod>2026-11-05T10:53:57.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/opt/01-%E7%A8%8B%E5%BA%8F%E4%BC%98%E5%8C%96%E6%96%B9%E6%B3%95%E6%80%BB%E7%BB%93</loc>
-    <lastmod>2026-03-11T10:05:26.000Z</lastmod>
+    <lastmod>2026-03-11T02:05:26.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/opt/02-%E7%A8%8B%E5%BA%8F%E6%80%A7%E8%83%BD%E4%BC%98%E5%8C%96%E4%B9%8B%E7%9F%A9%E9%98%B5%E4%B9%98%E6%B3%95-1</loc>
-    <lastmod>2026-03-23T18:01:07.000Z</lastmod>
+    <lastmod>2026-03-23T10:01:07.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/riscv/03-riscv-rvv%E5%AD%A6%E4%B9%A0-1</loc>
-    <lastmod>2026-03-23T11:19:00.000Z</lastmod>
+    <lastmod>2026-03-23T03:19:00.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/skills/compiler</loc>
-    <lastmod>2026-10-15T00:00:00.000Z</lastmod>
+    <lastmod>2026-10-14T16:00:00.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tutorials/hello-quartz</loc>
-    <lastmod>2026-05-27T00:00:00.000Z</lastmod>
+    <lastmod>2026-05-26T16:00:00.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tutorials/hello-world</loc>
-    <lastmod>2026-05-26T00:00:00.000Z</lastmod>
+    <lastmod>2026-05-25T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/00-glossary</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/01-l1-cpp-basics</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/02-l2-modern-idioms</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/03-l3-llvm-utils</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/04-l4-mlir-patterns</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/05-l5-progressive-lowering</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/arch/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llm/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llvm/llvm_code_generation/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llvm/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/mlir/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/opt/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/riscv/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/skills/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tutorials/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/llm</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/0.0.1</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/compiler</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/llvm</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/gcc</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/mlir</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/tools</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/cpp</loc>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/tutorial</loc>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/lowering</loc>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/</loc>
-    <lastmod>2026-11-12T02:24:49.150Z</lastmod>
+    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
   </url></urlset>

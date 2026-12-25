@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>L4 MLIR 设计模式（核心重点） · MLIR C++ 零基础教程</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="progress-bar"></div>
+  <header class="mobile-header">
+    <button id="mobile-menu-btn" type="button" class="icon-btn">☰ 目录</button>
+    <a class="mobile-brand" href="index.html">MLIR × C++ 教程</a>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">IR</span>
+      <div>
+        <div class="brand-title">MLIR × C++ 教程</div>
+        <div class="brand-sub">L0 ~ L5 零基础分层实战</div>
+      </div>
+    </a>
+  </div>
+  <div class="sidebar-search">
+    <input id="nav-search" type="search" placeholder="筛选章节..." aria-label="筛选章节" />
+  </div>
+  <nav class="nav-scroll">
+    <div class="nav-group-label">学习路径</div>
+    <a class="nav-link" href="index.html"><span>首页总览</span></a><a class="nav-link" href="L0.html"><span>L0 名词扫盲</span><span class="nav-pill pill-pre">先读一遍</span></a><a class="nav-link" href="L1.html"><span>L1 语言基础</span><span class="nav-pill pill-must">必会</span></a><a class="nav-link" href="L2.html"><span>L2 现代惯用法</span><span class="nav-pill pill-read">读懂即可</span></a><a class="nav-link" href="L3.html"><span>L3 LLVM 工具库</span><span class="nav-pill pill-ref">高频查表</span></a><a class="nav-link active" href="L4.html"><span>L4 MLIR 设计模式</span><span class="nav-pill pill-core">核心重点</span></a><a class="nav-link" href="L5.html"><span>L5 渐进式降级</span><span class="nav-pill pill-core">核心重点</span></a>
+    <div class="nav-group-label">实战源码</div>
+    <a class="nav-link" href="examples.html"><span>全部 17 份代码实验室</span><span class="nav-pill pill-pre">Code</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <span>C++17 · 零依赖</span>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </div>
+</aside>
+    <main class="main-wrap">
+      <article class="article">
+        <div class="chapter-kicker">L4 · 投入优先级：核心重点</div>
+        <h1 id="l4-mlir-专有模式与设计思路-投入优先级-核心重点">L4 MLIR 专有模式与设计思路（投入优先级：核心重点）</h1>
+<blockquote><p><strong>在 MLIR 中的落点</strong>：嵌套 IR 实体、<code>OpBuilder</code>、类型唯一化、<code>classof</code> 校验、TableGen 自动生成、遍历与同层模式重写<br /><strong>学习目标</strong>：把 L1~L3 的所有功力串起来，彻底吃透 MLIR 最核心的 <strong>7 大设计思路</strong>，看懂真实 MLIR 源码里的每一个结构。</p></blockquote>
+<hr />
+<h2 id="4-1-mlir-的灵魂-五层嵌套-ir-attribute-location-opbuilder-与-def-use-链">4.1 MLIR 的灵魂：五层嵌套 IR、<code>Attribute</code>、<code>Location</code>、<code>OpBuilder</code> 与 Def-Use 链</h2>
+<p>L1.7 里我们写的最小 IR 是扁平的（只有 <code>Block -&gt; Operation</code>），但<strong>真实 MLIR 区别于传统 LLVM IR 最根本的设计，是“俄罗斯套娃”式的嵌套 IR</strong>：</p>
+<div class="diagram-card">
+<svg viewBox="0 0 760 286" width="760" height="286" xmlns="http://www.w3.org/2000/svg">
+  <rect x="12" y="10" width="736" height="266" rx="14" fill="var(--bg-subtle)" stroke="var(--accent)" stroke-width="2"/>
+  <text x="28" y="34" font-size="13" font-weight="800" fill="var(--accent)">ModuleOp（顶层也是 Operation）→ Region → Block</text>
+
+  <rect x="32" y="48" width="696" height="212" rx="12" fill="var(--bg-elevated)" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="48" y="72" font-size="13" font-weight="700" fill="#2563eb">func.func {sym_name = @loop_demo}（Operation）→ Region → Block</text>
+
+  <rect x="52" y="88" width="656" height="36" rx="8" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.3"/>
+  <text x="68" y="111" font-size="12.5" font-family="monospace" fill="var(--text-strong)">%0 = arith.constant {value = 1} : i32   // Attribute (静态常量) + Location</text>
+
+  <rect x="52" y="136" width="656" height="108" rx="10" fill="var(--bg-subtle)" stroke="#9333ea" stroke-width="1.8"/>
+  <text x="68" y="160" font-size="13" font-weight="700" fill="#9333ea">scf.for {lower = 0, upper = 4, step = 1}（嵌套 Operation）→ Region → Block</text>
+
+  <rect x="74" y="176" width="612" height="50" rx="8" fill="var(--bg-elevated)" stroke="#16a34a" stroke-width="1.6"/>
+  <text x="90" y="200" font-size="12.5" font-family="monospace" fill="var(--text-strong)">%3 = arith.addi(%0, %1) : i32   // Operands (动态 SSA Value)</text>
+  <text x="90" y="218" font-size="11" fill="var(--text-muted)">✨ 每一层都是 Operation → Region → Block → Operation，所以必须用递归 walk() 遍历！</text>
+</svg>
+</div>
+<p>读懂真实 MLIR 代码，必须立刻分清这 4 个高频概念：</p>
+<ol><li><strong><code>Operand</code> vs <code>Attribute</code></strong>：<ul><li><code>Operand</code> 是运行期流动的 SSA 值（如 <code>arith.addi(%0, %1)</code> 里的 <code>%0, %1</code>）；</li><li><code>Attribute</code> 是编译期写死的静态常量元数据（如 <code>arith.constant {value = 1}</code>、<code>scf.for {lower = 0, upper = 4}</code>、<code>func.func {sym_name = @loop_demo}</code>）。</li></ul></li><li><strong><code>Location</code>（源码位置）</strong>：每条指令都背着一份 <code>loc(&quot;demo.py&quot;:6)</code>，用于报错定位与调试信息传递——所以真实 MLIR 里几乎每个 <code>builder.create&lt;Op&gt;(loc, ...)</code> <strong>第一个参数都是 <code>loc</code></strong>。</li><li><strong><code>OpBuilder</code>（IR 组装工人）</strong>：你不会直接手动 <code>new Operation</code> 往 <code>Block</code> 里塞，而是先 <code>builder.setInsertionPointToEnd(&amp;block)</code> 指定插入点，再调用 <code>builder.create&lt;...&gt;(loc, ...)</code>。</li><li><strong>Def-Use 链与 RAUW（<code>replaceAllUsesWith</code>）</strong>：每个 SSA <code>Value</code> 自己记录着“谁用了我”。想把所有用到 <code>%0</code> 的地方全部替换成 <code>%2</code>，不需要扫遍整个程序，直接顺着 Use 链 <span class="math"><i>O</i>(uses)</span> 改完即可！</li></ol>
+<h3 id="完整可运行代码-examples-l4_04_nested_ir_and_builder-cpp">完整可运行代码：<a class="code-file-link" href="examples.html#L4_04_nested_ir_and_builder.cpp" data-example-file="L4_04_nested_ir_and_builder.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_04_nested_ir_and_builder.cpp</a></h3>
+<h3 id="实测输出">实测输出</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== 1. OpBuilder 构建出的嵌套 IR（注意 Attribute vs Operand 与 loc）==
+func.func {sym_name = @loop_demo}  // loc(demo.py:1) {
+  %0 = arith.constant {value = 1} : i32  // loc(demo.py:2)
+  %1 = arith.constant {value = 2} : i32  // loc(demo.py:3)
+  %2 = arith.constant {value = 99} : i32  // loc(demo.py:4)
+  scf.for {lower = 0, step = 1, upper = 4}  // loc(demo.py:5) {
+    %3 = arith.addi(%0, %1) : i32  // loc(demo.py:6)
+  }
+}
+
+== 2. 递归 walk（后序遍历：自动深入 scf.for 内部，无需手写递归）==
+  visit: arith.constant @ demo.py:2
+  visit: arith.constant @ demo.py:3
+  visit: arith.constant @ demo.py:4
+  visit: arith.addi @ demo.py:6
+  visit: scf.for @ demo.py:5
+  visit: func.func @ demo.py:1
+
+== 3. Def-Use 链 RAUW：把所有用到 %0 的地方 O(uses) 直接替换成 %2 ==
+  替换前 %0 的使用者数量 = 1
+  替换后 %0 的使用者数量 = 0，%2 的使用者数量 = 1
+func.func {sym_name = @loop_demo}  // loc(demo.py:1) {
+  %0 = arith.constant {value = 1} : i32  // loc(demo.py:2)
+  %1 = arith.constant {value = 2} : i32  // loc(demo.py:3)
+  %2 = arith.constant {value = 99} : i32  // loc(demo.py:4)
+  scf.for {lower = 0, step = 1, upper = 4}  // loc(demo.py:5) {
+    %3 = arith.addi(%2, %1) : i32  // loc(demo.py:6)
+  }
+}</code></pre></div>
+<hr />
+<h2 id="4-2-句柄-类型唯一化-interning-解决-l1-的-9-次拷贝问题">4.2 句柄 + 类型唯一化（Interning）：解决 L1 的 9 次拷贝问题</h2>
+<p>还记得 L1.7 最小 SSA IR 里，2 条指令就拷贝了 9 次 <code>Value</code> 吗？MLIR 的解法叫<strong>类型唯一化（Type Interning）</strong>：</p>
+<ul><li><strong>实体只存一份</strong>：比如 <code>i32</code> 对应的 <code>TypeStorage</code>，整个程序只存在 <code>MLIRContext</code>（“类型户口本”）的池子里唯一一份；</li><li><strong>用户手里的 <code>Type</code> 只是轻量句柄</strong>：内部只包着一个 8 字节指针 <code>const TypeStorage *storage_</code>；</li><li><strong>一举两得</strong>：<ol><li>按值传递、拷贝 <code>Type</code> 只需要拷 8 字节（零字符串拷贝）；</li><li>判断两个类型是否相等（<code>i32a == i32b</code>），直接比较两个指针地址是否相等——<strong>从逐字符比较变成 <span class="math"><i>O</i>(1)</span> 一次整数比较！</strong></li></ol></li></ul>
+<hr />
+<h2 id="4-3-告别-dynamic_cast-classof-isa-dyn_cast-cast-三件套">4.3 告别 <code>dynamic_cast</code>：<code>classof</code> + <code>isa</code> / <code>dyn_cast</code> / <code>cast</code> 三件套</h2>
+<p>LLVM/MLIR 禁用 C++ 原生 RTTI 和 <code>dynamic_cast</code>（太慢、需要虚表），改用手写 <code>classof</code> 配合三个小模板：</p>
+<div class="table-wrap"><table><thead><tr><th>函数</th><th>作用</th><th>什么时候用</th></tr></thead><tbody><tr><td><code>isa&lt;T&gt;(v)</code></td><td>只判断“是不是 <code>T</code>”（返回 <code>bool</code>）</td><td>只需要判断类型，不需要访问派生类成员时</td></tr><tr><td><code>dyn_cast&lt;T&gt;(v)</code></td><td>是 <code>T</code> 就返回目标类型，不是就返回空</td><td>不确定类型、且命中后要访问成员时（<strong>切忌先 <code>isa</code> 再 <code>cast</code></strong>）</td></tr><tr><td><code>cast&lt;T&gt;(v)</code></td><td>强转成目标类型，转错在 Debug 下 <code>assert</code> 崩溃</td><td>你逻辑上 100% 确定它就是 <code>T</code> 时</td></tr></tbody></table></div>
+<h3 id="完整可运行代码-examples-l4_01_rtti_and_interning-cpp">完整可运行代码：<a class="code-file-link" href="examples.html#L4_01_rtti_and_interning.cpp" data-example-file="L4_01_rtti_and_interning.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_01_rtti_and_interning.cpp</a></h3>
+<h3 id="实测输出-1">实测输出</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== (A) isa / dyn_cast / cast ==
+  isa&lt;AddOp&gt;(op1) -&gt; 命中: my.add(3, 4)
+  dyn_cast&lt;ConstantOp&gt;(op1) -&gt; 未命中，返回 nullptr
+  dyn_cast&lt;ConstantOp&gt;(op2) -&gt; 命中，值 = 42
+
+== (B) 类型唯一化：指针相等就是类型相等 ==
+  get() 三次调用后，池中实体数量 = 2  (i32 只存了一份)
+  i32a == i32b ? true   (比较的只是一个指针，O(1))
+  i32a == f32  ? false
+  sizeof(Type) = 8 字节 (值传递拷贝成本极低)</code></pre></div>
+<blockquote><p>⚠️ <strong>必看细节（为什么真实 MLIR 有时写 <code>.</code> 有时写 <code>-&gt;</code>？）</strong><br />在教学示例 <code>L4_01</code> 中我们用了传统继承 <code>struct AddOp : Operation</code>（这是 <strong>LLVM IR</strong> 的做法），所以 <code>dyn_cast&lt;AddOp&gt;(op)</code> 返回的是指针 <code>AddOp *</code>，访问成员用箭头 <code>-&gt;</code>。<br />而在 <strong>真实 MLIR</strong> 中，<code>arith::AddIOp</code> <strong>并不继承 <code>Operation</code></strong>，而是包装着一个 <code>Operation *</code> 的值句柄！因此真实代码长这样：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-com">// 注意：没有星号 *，addOp 是按值返回的轻量句柄，用点 . 访问方法！</span>
+<span class="tok-kw">if</span> (<span class="tok-kw">auto</span> addOp = <span class="tok-ty">llvm</span>::dyn_cast<<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>>(op)) {
+  <span class="tok-ty">mlir</span>::<span class="tok-ty">Value</span> lhs = addOp.getLhs();
+}
+<span class="tok-com">// 裸实体指针 Operation * 才用箭头 -&gt;：</span>
+op->getLoc();</code></pre></div></blockquote>
+<hr />
+<h2 id="4-4-读源码不再迷路-区分两组最容易搞混的核心名字">4.4 读源码不再迷路：区分两组最容易搞混的核心名字</h2>
+<h3 id="第一组-operation-vs-op-vs-operationname">第一组：<code>Operation</code> vs <code>Op</code> vs <code>OperationName</code></h3>
+<div class="table-wrap"><table><thead><tr><th>名字</th><th>它是什么</th><th>类型何时已知</th><th>典型出现位置</th></tr></thead><tbody><tr><td><code>Operation *</code></td><td><strong>底层通用实体</strong>：操作数、结果、属性、区域都挂在它身上</td><td>运行期才知道</td><td>遍历、通用模式、序列化</td></tr><tr><td><code>Op</code>（如 <code>arith::AddIOp</code>）</td><td><strong>CRTP 强类型薄壳句柄</strong>：只包着一个 <code>Operation*</code></td><td>编译期已知</td><td>绝大多数手写业务代码</td></tr><tr><td><code>OperationName</code></td><td><strong>唯一化的名字</strong>：内部是指针比较</td><td>—</td><td>方言注册、比较、调试打印</td></tr></tbody></table></div>
+<p><strong>一句话记忆</strong>：<code>Operation</code> 是底层实体，<code>Op</code> 是带类型的薄壳句柄，两者互转<strong>零成本</strong>：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>arith::<span class="tok-ty">AddIOp</span> typed = <span class="tok-com">/* ... */</span>;                     <span class="tok-com">// 强类型句柄（用 . 访问）</span>
+<span class="tok-ty">mlir</span>::<span class="tok-ty">Operation</span> *raw = typed;                        <span class="tok-com">// 隐式取出底层裸指针（用 -&gt; 访问）</span>
+arith::<span class="tok-ty">AddIOp</span> back = <span class="tok-ty">llvm</span>::cast<arith::<span class="tok-ty">AddIOp</span>>(raw); <span class="tok-com">// 再包回强类型句柄</span></code></pre></div>
+<h3 id="第二组-value-vs-opresult-vs-blockargument">第二组：<code>Value</code> vs <code>OpResult</code> vs <code>BlockArgument</code></h3>
+<div class="diagram-card">
+<svg viewBox="0 0 640 166" width="640" height="166" xmlns="http://www.w3.org/2000/svg">
+  <defs><marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)"/></marker></defs>
+  <rect x="175" y="10" width="290" height="52" rx="10" fill="var(--bg-subtle)" stroke="var(--accent)" stroke-width="2"/>
+  <text x="320" y="33" text-anchor="middle" font-size="14" font-weight="800" fill="var(--accent)" font-family="monospace">Value</text>
+  <text x="320" y="51" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">通用值句柄（按值传递，单指针极轻量）</text>
+
+  <line x1="255" y1="62" x2="165" y2="100" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr2)"/>
+  <line x1="385" y1="62" x2="475" y2="100" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr2)"/>
+
+  <rect x="24" y="102" width="268" height="52" rx="10" fill="var(--bg-elevated)" stroke="#2563eb" stroke-width="1.8"/>
+  <text x="158" y="125" text-anchor="middle" font-size="13.5" font-weight="700" fill="#2563eb" font-family="monospace">OpResult</text>
+  <text x="158" y="143" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">某个 Operation 产生的结果（如 %2）</text>
+
+  <rect x="348" y="102" width="268" height="52" rx="10" fill="var(--bg-elevated)" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="482" y="125" text-anchor="middle" font-size="13.5" font-weight="700" fill="#16a34a" font-family="monospace">BlockArgument</text>
+  <text x="482" y="143" text-anchor="middle" font-size="11.5" fill="var(--text-muted)">函数或基本块的输入参数（如 %0, %1）</text>
+</svg>
+</div>
+<hr />
+<h2 id="4-5-tablegen-ods-你写-21-行-它帮你生成-516-行-c">4.5 TableGen (ODS)：你写 21 行，它帮你生成 516 行 C++</h2>
+<p>我们在 L2 看到的那些超长 <code>OpTrait::NOperands&lt;2&gt;::Impl</code> 模板，其实都是 <strong>TableGen (ODS)</strong> 从 <code>.td</code> 文件自动生成的。</p>
+<p>完整 <code>.td</code> 文件见 <a class="code-file-link" href="examples.html#ops.td" data-example-file="ops.td" title="点击在弹窗中查看完整源码">📄 examples/ops.td</a>（注意：实际编写必须使用<strong>半角美元符 <code>$</code></strong>）：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">TABLEGEN</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">include</span> <span class="tok-str">&quot;mlir/IR/OpBase.td&quot;</span>
+
+<span class="tok-kw">def</span> My_Dialect : <span class="tok-ty">Dialect</span> {
+  <span class="tok-kw">let</span> name = <span class="tok-str">&quot;my&quot;</span>;
+  <span class="tok-kw">let</span> cppNamespace = <span class="tok-str">&quot;::my&quot;</span>;
+}
+
+<span class="tok-kw">class</span> My_Op<<span class="tok-kw">string</span> mnemonic, <span class="tok-kw">list</span><<span class="tok-ty">Trait</span>> traits = []>
+    : <span class="tok-ty">Op</span><My_Dialect, mnemonic, traits>;
+
+<span class="tok-kw">def</span> My_AddOp : My_Op<<span class="tok-str">&quot;add&quot;</span>, []> {
+  <span class="tok-kw">let</span> summary = <span class="tok-str">&quot;add two integers&quot;</span>;
+  <span class="tok-kw">let</span> arguments = (<span class="tok-kw">ins</span> <span class="tok-ty">I32</span>:<span class="tok-op">$lhs</span>, <span class="tok-ty">I32</span>:<span class="tok-op">$rhs</span>);
+  <span class="tok-kw">let</span> results = (<span class="tok-kw">outs</span> <span class="tok-ty">I32</span>:<span class="tok-op">$result</span>);
+}
+
+<span class="tok-kw">def</span> My_ConstantOp : My_Op<<span class="tok-str">&quot;constant&quot;</span>, []> {
+  <span class="tok-kw">let</span> summary = <span class="tok-str">&quot;integer constant&quot;</span>;
+  <span class="tok-kw">let</span> arguments = (<span class="tok-kw">ins</span> <span class="tok-ty">I32Attr</span>:<span class="tok-op">$value</span>);
+  <span class="tok-kw">let</span> results = (<span class="tok-kw">outs</span> <span class="tok-ty">I32</span>:<span class="tok-op">$result</span>);
+}</code></pre></div>
+<p>运行 <code>mlir-tblgen</code> 后，这 21 行会展开成 <strong>165 行声明 (<code>Ops.h.inc</code>) + 351 行定义 (<code>Ops.cpp.inc</code>)</strong>：</p>
+<ul><li><code>(ins I32:$lhs, I32:$rhs)</code> → 自动推导 <code>OpTrait::NOperands&lt;2&gt;::Impl</code>，并生成 <code>getLhs()</code> / <code>getRhs()</code>；</li><li><code>(outs I32:$result)</code> → 自动推导 <code>OpTrait::OneResult</code> + <code>OneTypedResult&lt;IntegerType&gt;::Impl</code>；</li><li>免费生成 <code>AddOp::build(...)</code> 构造器、<code>AddOp::verifyInvariantsImpl()</code> 合法性校验器，以及将在 <strong>L5 降级</strong> 中大显身手的 <code>AddOpAdaptor</code>。</li></ul>
+<hr />
+<h2 id="4-6-同方言优化的日常-遍历-walk-与不动点贪心重写-rewritepattern">4.6 同方言优化的日常：遍历（<code>walk</code>）与不动点贪心重写（<code>RewritePattern</code>）</h2>
+<p>写 MLIR <strong>同方言优化 Pass</strong>（例如常量折叠、代数化简、死代码消除）时，最经典的组合是：</p>
+<ol><li><strong>用 <code>walk</code> 遍历嵌套 IR</strong>：传一个 Lambda <code>[&amp;](Operation *op) { ... }</code>，无需手写递归；</li><li><strong>用 <code>RewritePattern</code> 写局部规则</strong>：实现 <code>matchAndRewrite(...)</code>，不匹配返回 <code>failure()</code>，改写完成返回 <code>success()</code>；</li><li><strong>交给贪心驱动器（<code>applyPatternsAndFoldGreedily</code>）</strong>：一轮一轮反复跑，直到<strong>不动点（Fixed Point）</strong>——再跑一轮也没有任何模式能命中为止。</li></ol>
+<blockquote><p>⚠️ <strong>写真实 Pattern 的铁律</strong>：在 <code>matchAndRewrite</code> 里面修改或删除 IR 时，<strong>必须通过 <code>PatternRewriter</code> 完成</strong>（如 <code>rewriter.replaceOp(op, keep)</code>、<code>rewriter.eraseOp(op)</code>），<strong>绝不能绕开 <code>rewriter</code> 直接 <code>op-&gt;erase()</code></strong>！因为贪心驱动器内部维护着工作队列，绕开它删节点会立刻触发悬空指针崩溃。</p></blockquote>
+<h3 id="完整可运行代码-examples-l4_02_walk_and_rewrite-cpp">完整可运行代码：<a class="code-file-link" href="examples.html#L4_02_walk_and_rewrite.cpp" data-example-file="L4_02_walk_and_rewrite.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_02_walk_and_rewrite.cpp</a></h3>
+<h3 id="实测输出-2">实测输出</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== 优化前 ==
+  %0 = const 0
+  %1 = const 7
+  %2 = add %1, %0
+  %3 = mul %2, %1
+  %4 = const 1
+  %5 = mul %3, %4
+
+== 模式重写（跑到不动点）==
+  第 1 轮: 模式 add-zero-fold 命中 %2 -&gt; 已折叠
+  第 1 轮: 模式 mul-one-fold 命中 %5 -&gt; 已折叠
+
+== 优化后 ==
+  %0 = const 0
+  %1 = const 7
+  %3 = mul %1, %1
+  %4 = const 1
+
+共折叠 2 次；IR 从 6 个操作缩减到 4 个。</code></pre></div>
+<hr />
+<h2 id="4-7-编译器代码的两条红线-树状所有权-无异常错误处理">4.7 编译器代码的两条红线：树状所有权 + 无异常错误处理</h2>
+<ol><li><strong>红线一（所有权清晰，绝不手写 <code>delete</code>）</strong>：<code>MLIRContext</code> → <code>Module</code>（<code>OwningOpRef</code>）→ <code>Region</code> → <code>Block</code> → <code>Operation</code>，全部用 <code>std::unique_ptr</code> 表达树状所有权；只读传 <code>const &amp;</code>，移交所有权用 <code>std::move</code>。</li><li><strong>红线二（禁用 C++ 异常，用返回值表达错误）</strong>：规则没匹配返回 <code>LogicalResult</code>，带值返回用 <code>FailureOr&lt;T&gt;</code> / <code>Result&lt;T&gt;</code>，严重错误用 <code>llvm::Error</code> / <code>emitError()</code>。</li></ol>
+<h3 id="完整可运行代码-examples-l4_03_ownership_and_error-cpp">完整可运行代码：<a class="code-file-link" href="examples.html#L4_03_ownership_and_error.cpp" data-example-file="L4_03_ownership_and_error.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_03_ownership_and_error.cpp</a></h3>
+<h3 id="实测输出-观察自动级联析构顺序">实测输出（观察自动级联析构顺序）</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== 成功的构建（注意离开作用域时的析构顺序）==
+  构建成功，操作数 = 3
+[析构] Module 释放
+  [析构] Region 释放，里面 3 个操作随之释放
+    [析构] arith.addi 释放
+    [析构] arith.addi 释放
+    [析构] arith.addi 释放
+  —— 离开作用域，整棵 IR 自动释放，零泄漏
+
+== 失败的构建：不抛异常，返回错误信息 ==
+  ok() = false
+  错误信息 = 操作数量必须为正数
+
+== 所有权只能移动，不能拷贝（编译器帮你拦错）==
+  移动后 a 是否为空: 是
+  移动后 b 是否持有 Module: 是
+[析构] Module 释放
+  [析构] Region 释放，里面 0 个操作随之释放</code></pre></div>
+<h3 id="本章动手练习-附参考提示">本章动手练习（附参考提示）</h3>
+<ol><li>在 <code>examples/L4_02_walk_and_rewrite.cpp</code> 中增加第 3 个模式 <code>ConstMulFold</code>：当 <code>mul</code> 的左右操作数都是常量时，直接把 <code>%3 = mul %1, %1</code> 折叠成 <code>const 49</code>！</li><li>在 <code>examples/L4_04_nested_ir_and_builder.cpp</code> 的 <code>scf.for</code> 内部再嵌套一层 <code>scf.if</code>，重新编译运行观察 <code>walk()</code> 的后序遍历顺序。</li></ol>
+<details><summary>点击查看练习参考思路</summary><ul><li><strong>练习 1</strong>：在 <code>ConstMulFold::matchAndRewrite</code> 中，检查 <code>op.name == &quot;mul&quot;</code>，分别调用 <code>auto l = findConst(block, op.lhs); auto r = findConst(block, op.rhs);</code>；若 <code>l &amp;&amp; r</code> 都存在，直接原地把 <code>op.name = &quot;const&quot;; op.constVal = (*l) * (*r);</code> 返回 <code>LogicalResult::Success</code>（注意别忘了在 <code>main()</code> 里把它 <code>push_back</code> 进 <code>patterns</code>）。</li><li><strong>练习 2</strong>：先 <code>builder.setInsertionPointToEnd(&amp;loopBody);</code> 创建 <code>scf.if</code>，再给 <code>ifOp-&gt;addRegion().addBlock()</code>，把插入点切到 <code>ifBody</code> 后创建 <code>arith.addi</code>。运行后你会看到 <code>walk()</code> 先访问最内层的 <code>arith.addi</code>，再依次往外访问 <code>scf.if</code> → <code>scf.for</code> → <code>func.func</code>。</li></ul></details>
+<hr />
+<p>👉 下一站（降级全解与真实源码破译）：<a href="L5.html">L5 MLIR 渐进式降级与 Dialect Conversion（核心重点）</a></p>
+        <nav class="pager"><a class="pager-prev" href="L3.html"><span class="pager-dir">← 上一章</span><span class="pager-title">L3 LLVM 工具库（高频查表）</span></a><a class="pager-next" href="L5.html"><span class="pager-dir">下一章 →</span><span class="pager-title">L5 渐进式降级思路（核心重点）</span></a></nav>
+      </article>
+      <aside class="toc-aside"><div class="toc-sticky"><div class="toc-title">本页大纲</div><ul id="toc-list" class="toc-list"></ul></div></aside>
+    </main>
+  </div>
+  <div id="code-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+  <div class="modal-panel">
+    <div class="modal-header">
+      <span id="modal-filename" class="modal-filename">examples/</span>
+      <div style="display:flex;gap:8px;">
+        <button id="modal-copy" type="button" class="copy-btn">复制源码</button>
+        <button id="modal-close" type="button" class="copy-btn">关闭 (ESC)</button>
+      </div>
+    </div>
+    <div id="modal-cmd" class="modal-cmd"></div>
+    <div class="modal-body"><pre><code id="modal-code"></code></pre></div>
+  </div>
+</div>
+  <script src="examples-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

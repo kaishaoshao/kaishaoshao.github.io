@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>L3 LLVM 工具库（高频查表） · MLIR C++ 零基础教程</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="progress-bar"></div>
+  <header class="mobile-header">
+    <button id="mobile-menu-btn" type="button" class="icon-btn">☰ 目录</button>
+    <a class="mobile-brand" href="index.html">MLIR × C++ 教程</a>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">IR</span>
+      <div>
+        <div class="brand-title">MLIR × C++ 教程</div>
+        <div class="brand-sub">L0 ~ L5 零基础分层实战</div>
+      </div>
+    </a>
+  </div>
+  <div class="sidebar-search">
+    <input id="nav-search" type="search" placeholder="筛选章节..." aria-label="筛选章节" />
+  </div>
+  <nav class="nav-scroll">
+    <div class="nav-group-label">学习路径</div>
+    <a class="nav-link" href="index.html"><span>首页总览</span></a><a class="nav-link" href="L0.html"><span>L0 名词扫盲</span><span class="nav-pill pill-pre">先读一遍</span></a><a class="nav-link" href="L1.html"><span>L1 语言基础</span><span class="nav-pill pill-must">必会</span></a><a class="nav-link" href="L2.html"><span>L2 现代惯用法</span><span class="nav-pill pill-read">读懂即可</span></a><a class="nav-link active" href="L3.html"><span>L3 LLVM 工具库</span><span class="nav-pill pill-ref">高频查表</span></a><a class="nav-link" href="L4.html"><span>L4 MLIR 设计模式</span><span class="nav-pill pill-core">核心重点</span></a><a class="nav-link" href="L5.html"><span>L5 渐进式降级</span><span class="nav-pill pill-core">核心重点</span></a>
+    <div class="nav-group-label">实战源码</div>
+    <a class="nav-link" href="examples.html"><span>全部 17 份代码实验室</span><span class="nav-pill pill-pre">Code</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <span>C++17 · 零依赖</span>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </div>
+</aside>
+    <main class="main-wrap">
+      <article class="article">
+        <div class="chapter-kicker">L3 · 投入优先级：高频查表</div>
+        <h1 id="l3-llvm-工具库-投入优先级-高频查表">L3 LLVM 工具库（投入优先级：高频查表）</h1>
+<blockquote><p><strong>在 MLIR 中的落点</strong>：几乎所有 Pass / Builder / Pattern 函数签名<br /><strong>学习心态</strong>：不要试图一口气背完所有 API！先通过下面的小例子搞懂<strong>“为什么 LLVM/MLIR 不用 <code>std::string</code> / <code>std::vector</code> 而要自己造一套工具类”</strong>，然后把文末的速查表当字典，写代码或读源码时随查随用。</p></blockquote>
+<hr />
+<h2 id="3-1-为什么-mlir-到处都是-stringref-arrayref-smallvector">3.1 为什么 MLIR 到处都是 <code>StringRef</code>、<code>ArrayRef</code>、<code>SmallVector</code>？</h2>
+<p>编译器有一个非常鲜明的运行特征：<strong>要创建和传递海量“很短的字符串”和“只有 1~4 个元素的数组”</strong>（比如一个操作的名字 <code>&quot;arith.addi&quot;</code>、一个操作的 2 个操作数、一个张量的 4 维形状 <code>[1, 3, 224, 224]</code>）。</p>
+<p>如果每次都用标准库的 <code>std::string</code> 和 <code>std::vector</code>：</p>
+<ol><li><code>std::string</code> 传参容易不小心触发堆内存分配和拷贝；</li><li><code>std::vector</code> 哪怕只装 2 个元素，也要向操作系统申请一次堆内存；</li><li><code>std::unordered_map</code> 底层是链表节点，内存碎片多、CPU 缓存命中率低；</li><li>LLVM/MLIR <strong>禁用 C++ 异常</strong>，而且 LLVM 15 时代官方基线还是 C++14（当时标准库连 <code>std::string_view</code> 和 <code>std::optional</code> 都还没有！）。</li></ol>
+<p>于是 LLVM 自己打造了一套极致追求零开销的“标准库强化版”。</p>
+<hr />
+<h2 id="3-2-纯-c-零依赖演示-亲眼看懂-4-大核心工具类的原理">3.2 纯 C++ 零依赖演示：亲眼看懂 4 大核心工具类的原理</h2>
+<p>不用装几 GB 的 LLVM，我们用不到 100 行标准 C++17 把 <code>StringRef</code>、<code>ArrayRef</code>、<code>SmallVector</code>、<code>LogicalResult</code>、<code>FailureOr</code> 的内部原理完整模拟了出来。</p>
+<p>完整可运行源码见 <a class="code-file-link" href="examples.html#L3_01_llvm_utils_demo.cpp" data-example-file="L3_01_llvm_utils_demo.cpp" title="点击在弹窗中查看完整源码">📄 examples/L3_01_llvm_utils_demo.cpp</a>。</p>
+<h3 id="实测输出">实测输出</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== 1. StringRef + ArrayRef（统一接收 vector / C 数组，零拷贝）==
+  op=&quot;tosa.conv2d&quot;, shape=[1x3x224x224]
+    -&gt; LogicalResult: success()
+  op=&quot;linalg.matmul&quot;, shape=[16x64]
+    -&gt; LogicalResult: success()
+  空名字校验 -&gt; LogicalResult: failure()
+
+== 2. SmallVector&lt;int, 4&gt;（&lt;=4 在栈上，&gt;4 自动升堆）==
+  放入 3 个元素: size=3, 是否还在栈上=true
+  放入 5 个元素: size=5, 是否还在栈上=false
+
+== 3. FailureOr&lt;int&gt; / std::optional（不用异常表达“可能失败”）==
+  parse(32) -&gt; has_value=true, value=32
+  parse(-8) -&gt; has_value=false</code></pre></div>
+<h3 id="你要立刻记住的-3-个使用细节">你要立刻记住的 3 个使用细节</h3>
+<ol><li><strong><code>StringRef</code> 和 <code>ArrayRef</code> 是“视图（View）”</strong>：它们只存 <code>(指针, 长度)</code>，<strong>按值传递就是零拷贝</strong>（所以你在 MLIR 里永远看到 <code>void foo(StringRef name, ArrayRef&lt;Value&gt; ops)</code>，<strong>不需要写</strong> <code>const StringRef &amp;</code>！）。<blockquote><p>⚠️ <strong>新手高频坑（悬空视图）</strong>：因为 <code>StringRef</code> 不拥有内存，下面这种写法是严重 Bug：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-ty">llvm</span>::<span class="tok-ty">StringRef</span> badName() {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> local = <span class="tok-str">&quot;arith.addi&quot;</span>;
+  <span class="tok-kw">return</span> local;  <span class="tok-com">// 错！local 离开函数就销毁，StringRef 指向了无效内存！</span>
+}</code></pre></div>
+<p>只要字符串是函数里临时拼出来的，请直接按值返回 <code>std::string</code>。</p></blockquote></li><li><strong><code>SmallVector&lt;T, N&gt;</code></strong>：当不确定到底存多少个元素，但 99% 的情况不超过 <code>N</code> 个时就用它；函数参数如果只是要读，尽量接收 <code>ArrayRef&lt;T&gt;</code>，或者接收 <code>SmallVectorImpl&lt;T&gt; &amp;</code>（这样不用关心调用者的 <code>N</code> 是 4 还是 8）。</li><li><strong><code>LogicalResult</code></strong>：判断成功/失败请用 MLIR 提供的辅助函数 <code>succeeded(res)</code> / <code>failed(res)</code>，语义一目了然。</li></ol>
+<hr />
+<h2 id="3-3-llvm-mlir-高频工具类速查表">3.3 LLVM / MLIR 高频工具类速查表</h2>
+<div class="table-wrap"><table><thead><tr><th>名字</th><th>所属命名空间</th><th>标准库近似平替</th><th>一句话解释 &amp; 为什么 MLIR 用它</th></tr></thead><tbody><tr><td><code>StringRef</code></td><td><code>llvm::</code></td><td><code>std::string_view</code></td><td>只读字符串窗口：只存指针和长度，不拷贝、不拥有内存</td></tr><tr><td><code>ArrayRef&lt;T&gt;</code></td><td><code>llvm::</code></td><td><code>std::span&lt;const T&gt;</code></td><td>只读数组视图：零拷贝传参，可无缝接 <code>vector</code> / <code>SmallVector</code> / C 数组</td></tr><tr><td><code>SmallVector&lt;T, N&gt;</code></td><td><code>llvm::</code></td><td><code>std::vector&lt;T&gt;</code></td><td><span class="math">≤ N</span> 个元素住栈上，超了才自动搬到堆上，大幅减少堆分配</td></tr><tr><td><code>DenseMap&lt;K, V&gt;</code></td><td><code>llvm::</code></td><td><code>std::unordered_map</code></td><td>开放寻址紧凑哈希表：更省内存、CPU 缓存友好、查找更快</td></tr><tr><td><code>SmallPtrSet&lt;T*, N&gt;</code></td><td><code>llvm::</code></td><td><code>std::unordered_set</code></td><td>专存指针的小集合，小数据不进堆</td></tr><tr><td><code>Optional&lt;T&gt;</code></td><td><code>llvm::</code></td><td><code>std::optional&lt;T&gt;</code></td><td>可空的 <code>T</code>（LLVM 15 基线 C++14 时使用；LLVM 16+ 已逐步迁回 <code>std::optional</code>）</td></tr><tr><td><code>LogicalResult</code></td><td><code>mlir::</code></td><td><code>bool</code>（强语义）</td><td>表达 <code>success()</code> / <code>failure()</code>，替代被禁用的 C++ 异常</td></tr><tr><td><code>FailureOr&lt;T&gt;</code></td><td><code>mlir::</code></td><td><code>std::optional&lt;T&gt;</code></td><td>成功时携带返回值 <code>T</code>，失败时返回 <code>failure()</code></td></tr><tr><td><code>MLIRContext</code></td><td><code>mlir::</code></td><td>—</td><td>所有 <code>Type</code> / <code>Attribute</code> / 方言的“户口本”，提供唯一化与生命周期管理</td></tr><tr><td><code>OpBuilder</code></td><td><code>mlir::</code></td><td>—</td><td>IR 的“组装工人”，维护插入点并 <code>create&lt;Op&gt;(loc, ...)</code>（详见 L4.1 实战）</td></tr></tbody></table></div>
+<blockquote><p><strong>版本小贴士</strong>：LLVM 15（许多 Linux 发行版软件源里的默认版本）的 C++ 基线是 <strong>C++14</strong>；从 <strong>LLVM 16</strong> 起升到 <strong>C++17</strong>。因此看旧文章里的 <code>llvm::Optional</code> 和看新源码里的 <code>std::optional</code>，其实是同一回事。</p></blockquote>
+<h3 id="本章动手练习-附参考提示">本章动手练习（附参考提示）</h3>
+<ol><li>在 <code>examples/L3_01_llvm_utils_demo.cpp</code> 里，把 <code>SmallVector&lt;int, 4&gt;</code> 改成 <code>SmallVector&lt;int, 6&gt;</code>，看看放入 5 个元素时 <code>isOnStack()</code> 的变化。</li><li>给 <code>ArrayRef</code> 增加一个 <code>operator[](std::size_t idx) const</code> 下标访问方法，并在 <code>main()</code> 里打印 <code>shape[0]</code>。</li></ol>
+<details><summary>点击查看练习参考思路</summary><ul><li><strong>练习 1</strong>：改成 <code>SmallVector&lt;int, 6&gt;</code> 后，放入 5 个元素时 <code>5 &lt;= 6</code>，<code>isOnStack()</code> 依然是 <code>true</code>，零堆分配。</li><li><strong>练习 2</strong>：在 <code>ArrayRef</code> 的 <code>public:</code> 区域加一行即可：<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">const</span> T &<span class="tok-kw">operator</span>[](<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> idx) <span class="tok-kw">const</span> { <span class="tok-kw">return</span> data_[idx]; }</code></pre></div></li></ul></details>
+<hr />
+<p>👉 下一站（核心重点）：<a href="L4.html">L4 MLIR 专有模式与设计思路（核心重点）</a></p>
+        <nav class="pager"><a class="pager-prev" href="L2.html"><span class="pager-dir">← 上一章</span><span class="pager-title">L2 现代惯用法（读懂即可）</span></a><a class="pager-next" href="L4.html"><span class="pager-dir">下一章 →</span><span class="pager-title">L4 MLIR 设计模式（核心重点）</span></a></nav>
+      </article>
+      <aside class="toc-aside"><div class="toc-sticky"><div class="toc-title">本页大纲</div><ul id="toc-list" class="toc-list"></ul></div></aside>
+    </main>
+  </div>
+  <div id="code-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+  <div class="modal-panel">
+    <div class="modal-header">
+      <span id="modal-filename" class="modal-filename">examples/</span>
+      <div style="display:flex;gap:8px;">
+        <button id="modal-copy" type="button" class="copy-btn">复制源码</button>
+        <button id="modal-close" type="button" class="copy-btn">关闭 (ESC)</button>
+      </div>
+    </div>
+    <div id="modal-cmd" class="modal-cmd"></div>
+    <div class="modal-body"><pre><code id="modal-code"></code></pre></div>
+  </div>
+</div>
+  <script src="examples-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

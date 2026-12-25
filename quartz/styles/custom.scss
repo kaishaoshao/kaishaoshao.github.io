@@ -2084,11 +2084,28 @@ p.alan-notes-portal-desc {
   background: linear-gradient(135deg, #1e66f5 50%, #89b4fa 50%);
 }
 
-
 /* ============================================================================
-   Dedicated Section Hub Pages (Notes / Tutorials / Skills)
+   Dedicated Section Hub Pages & Per-Project Explorer Isolation
    ============================================================================ */
-.center:has(.hub-page) .page-listing {
+/* 三个专题首页（Notes / Tutorials / Skills）：彻底隐藏 Explorer、默认文件夹清单与冗余属性框 */
+body[data-slug="notes/index"],
+body[data-slug="tutorials/index"],
+body[data-slug="skills/index"] {
+  .explorer,
+  .page-listing,
+  .note-properties,
+  .content-meta {
+    display: none !important;
+  }
+}
+
+/* 进入某个项目内部文章时，左侧 Explorer 只显示当前项目自己的目录树，不再把三个项目混在一起 */
+body[data-slug^="notes/"] .explorer-ul > li:has(> .folder-container[data-folderpath^="tutorials"]),
+body[data-slug^="notes/"] .explorer-ul > li:has(> .folder-container[data-folderpath^="skills"]),
+body[data-slug^="tutorials/"] .explorer-ul > li:has(> .folder-container[data-folderpath^="notes"]),
+body[data-slug^="tutorials/"] .explorer-ul > li:has(> .folder-container[data-folderpath^="skills"]),
+body[data-slug^="skills/"] .explorer-ul > li:has(> .folder-container[data-folderpath^="notes"]),
+body[data-slug^="skills/"] .explorer-ul > li:has(> .folder-container[data-folderpath^="tutorials"]) {
   display: none !important;
 }
 

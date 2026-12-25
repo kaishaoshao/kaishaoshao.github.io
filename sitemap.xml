@@ -59,72 +59,144 @@
     <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/05-l5-progressive-lowering</loc>
     <lastmod>2026-12-24T16:00:00.000Z</lastmod>
   </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-01-namespace</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-02-class-and-object</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-03-const-ref-and-pointer</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-04-templates</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-05-move-semantics</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-06-unique-ptr-raii</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-07-minimal-ir</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l1-08-lambda-and-virtual</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l2-01-template-specialization</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l2-02-crtp-and-traits</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l3-01-llvm-utils-demo</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l4-01-rtti-and-interning</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l4-02-walk-and-rewrite</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l4-03-ownership-and-error</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l4-04-nested-ir-and-builder</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/l5-01-progressive-lowering</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/examples/ops-td</loc>
+    <lastmod>2026-12-24T16:00:00.000Z</lastmod>
+  </url><url>
     <loc>https://kaishaoshao.github.io/tutorials/mlir-cpp-tutorial/</loc>
     <lastmod>2026-12-24T16:00:00.000Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/arch/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llm/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llvm/llvm_code_generation/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/llvm/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/mlir/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/opt/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/notes/riscv/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/skills/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tutorials/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/llm</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/0.0.1</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/compiler</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/llvm</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/gcc</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/mlir</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/tools</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/cpp</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/tutorial</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/lowering</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/example</loc>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/l1</loc>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/l2</loc>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/l3</loc>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/l4</loc>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
+  </url><url>
+    <loc>https://kaishaoshao.github.io/tags/l5</loc>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url><url>
     <loc>https://kaishaoshao.github.io/tags/</loc>
-    <lastmod>2026-12-25T14:55:09.103Z</lastmod>
+    <lastmod>2026-12-25T15:25:15.776Z</lastmod>
   </url></urlset>

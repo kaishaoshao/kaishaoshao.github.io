@@ -32,7 +32,7 @@ tags:
 
 不用装几 GB 的 LLVM，我们用不到 100 行标准 C++17 把 `StringRef`、`ArrayRef`、`SmallVector`、`LogicalResult`、`FailureOr` 的内部原理完整模拟了出来。
 
-完整可运行源码见 [`examples/L3_01_llvm_utils_demo.cpp`](/static/mlir-cpp-tutorial/examples/L3_01_llvm_utils_demo.cpp)。
+完整可运行源码见 [`examples/L3_01_llvm_utils_demo.cpp`](./examples/l3-01-llvm-utils-demo)。
 
 ### 实测输出
 ```text

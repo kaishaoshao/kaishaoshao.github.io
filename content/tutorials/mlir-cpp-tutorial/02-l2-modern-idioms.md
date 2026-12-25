@@ -32,7 +32,7 @@ tags:
 - **现代 C++17 写法（直观）**：`if constexpr (std::is_integral_v<T>) { ... }`；
 - **LLVM/MLIR 老代码写法（经常在头文件里见到）**：`std::enable_if<条件, int>::type = 0`，利用 SFINAE 规则在条件不满足时把某个函数重载屏蔽掉。看到 `enable_if` 不用怕，直接把它心里翻译成**“只有满足尖括号里条件的类型才能调用我”**即可！
 
-### 完整可运行代码：[`examples/L2_01_template_specialization.cpp`](/static/mlir-cpp-tutorial/examples/L2_01_template_specialization.cpp)
+### 完整可运行代码：[`examples/L2_01_template_specialization.cpp`](./examples/l2-01-template-specialization)
 
 ### 实测输出
 ```text
@@ -76,7 +76,7 @@ public:
 现在我们把它拆成两个极好懂的概念：
 
 ### 概念 A：CRTP（奇异递归模板模式）—— 和 L1.8 的虚函数正面对比！
-还记得 L1.8 [`L1_08_lambda_and_virtual.cpp`](/static/mlir-cpp-tutorial/examples/L1_08_lambda_and_virtual.cpp) 里实测的数字吗？
+还记得 L1.8 [`L1_08_lambda_and_virtual.cpp`](./examples/l1-08-lambda-and-virtual) 里实测的数字吗？
 - 用传统 `virtual` 虚函数：`VirtualAddOp` 只有两个 `int`（8 字节），却膨胀成了 **16 字节**（多了 8 字节隐藏虚表指针 `vptr`），且每次调用都要运行期查虚表；
 - 而 **CRTP** 把派生类自己作为模板参数传给基类：`class AddOp : public Op<AddOp>`。基类在编译期就知道派生类叫 `ConcreteType`，直接用 `static_cast<ConcreteType *>(this)` 静态转过去调用派生类方法——**彻底干掉虚表指针，零运行时开销！**
 
@@ -85,7 +85,7 @@ public:
 - 得益于 C++ 的**空基类优化（EBO）**，继承这些空标签类**占 0 字节内存**；
 - 却能在编译期用 `std::is_base_of<Trait, OpT>::value` 查出“这个操作有没有副作用（`Pure`）”、“满不满足交换律（`Commutative`）”。
 
-### 完整可运行代码：[`examples/L2_02_crtp_and_traits.cpp`](/static/mlir-cpp-tutorial/examples/L2_02_crtp_and_traits.cpp)
+### 完整可运行代码：[`examples/L2_02_crtp_and_traits.cpp`](./examples/l2-02-crtp-and-traits)
 
 ### 实测输出（对比 L1.8 的 16 字节，看最后三行零开销铁证！）
 ```text

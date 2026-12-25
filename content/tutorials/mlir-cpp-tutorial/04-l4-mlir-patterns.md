@@ -39,7 +39,7 @@ flowchart TD
 3. **`OpBuilder`（IR 组装工人）**：你不会直接手动 `new Operation` 往 `Block` 里塞，而是先 `builder.setInsertionPointToEnd(&block)` 指定插入点，再调用 `builder.create<...>(loc, ...)`。
 4. **Def-Use 链与 RAUW（`replaceAllUsesWith`）**：每个 SSA `Value` 自己记录着“谁用了我”。想把所有用到 `%0` 的地方全部替换成 `%2`，不需要扫遍整个程序，直接顺着 Use 链 $O(\text{uses})$ 改完即可！
 
-### 完整可运行代码：[`examples/L4_04_nested_ir_and_builder.cpp`](/static/mlir-cpp-tutorial/examples/L4_04_nested_ir_and_builder.cpp)
+### 完整可运行代码：[`examples/L4_04_nested_ir_and_builder.cpp`](./examples/l4-04-nested-ir-and-builder)
 
 ### 实测输出
 ```text
@@ -98,7 +98,7 @@ LLVM/MLIR 禁用 C++ 原生 RTTI 和 `dynamic_cast`（太慢、需要虚表）�
 | `dyn_cast<T>(v)` | 是 `T` 就返回目标类型，不是就返回空 | 不确定类型、且命中后要访问成员时（**切忌先 `isa` 再 `cast`**） |
 | `cast<T>(v)` | 强转成目标类型，转错在 Debug 下 `assert` 崩溃 | 你逻辑上 100% 确定它就是 `T` 时 |
 
-### 完整可运行代码：[`examples/L4_01_rtti_and_interning.cpp`](/static/mlir-cpp-tutorial/examples/L4_01_rtti_and_interning.cpp)
+### 完整可运行代码：[`examples/L4_01_rtti_and_interning.cpp`](./examples/l4-01-rtti-and-interning)
 
 ### 实测输出
 ```text
@@ -162,7 +162,7 @@ flowchart TD
 
 我们在 L2 看到的那些超长 `OpTrait::NOperands<2>::Impl` 模板，其实都是 **TableGen (ODS)** 从 `.td` 文件自动生成的。
 
-完整 `.td` 文件见 [`examples/ops.td`](/static/mlir-cpp-tutorial/examples/ops.td)（注意：实际编写必须使用**半角美元符 `$`**）：
+完整 `.td` 文件见 [`examples/ops.td`](./examples/ops-td)（注意：实际编写必须使用**半角美元符 `$`**）：
 
 ```tablegen
 include "mlir/IR/OpBase.td"
@@ -204,7 +204,7 @@ def My_ConstantOp : My_Op<"constant", []> {
 
 > ⚠️ **写真实 Pattern 的铁律**：在 `matchAndRewrite` 里面修改或删除 IR 时，**必须通过 `PatternRewriter` 完成**（如 `rewriter.replaceOp(op, keep)`、`rewriter.eraseOp(op)`），**绝不能绕开 `rewriter` 直接 `op->erase()`**！因为贪心驱动器内部维护着工作队列，绕开它删节点会立刻触发悬空指针崩溃。
 
-### 完整可运行代码：[`examples/L4_02_walk_and_rewrite.cpp`](/static/mlir-cpp-tutorial/examples/L4_02_walk_and_rewrite.cpp)
+### 完整可运行代码：[`examples/L4_02_walk_and_rewrite.cpp`](./examples/l4-02-walk-and-rewrite)
 
 ### 实测输出
 ```text
@@ -236,7 +236,7 @@ def My_ConstantOp : My_Op<"constant", []> {
 1. **红线一（所有权清晰，绝不手写 `delete`）**：`MLIRContext` → `Module`（`OwningOpRef`）→ `Region` → `Block` → `Operation`，全部用 `std::unique_ptr` 表达树状所有权；只读传 `const &`，移交所有权用 `std::move`。
 2. **红线二（禁用 C++ 异常，用返回值表达错误）**：规则没匹配返回 `LogicalResult`，带值返回用 `FailureOr<T>` / `Result<T>`，严重错误用 `llvm::Error` / `emitError()`。
 
-### 完整可运行代码：[`examples/L4_03_ownership_and_error.cpp`](/static/mlir-cpp-tutorial/examples/L4_03_ownership_and_error.cpp)
+### 完整可运行代码：[`examples/L4_03_ownership_and_error.cpp`](./examples/l4-03-ownership-and-error)
 
 ### 实测输出（观察自动级联析构顺序）
 ```text

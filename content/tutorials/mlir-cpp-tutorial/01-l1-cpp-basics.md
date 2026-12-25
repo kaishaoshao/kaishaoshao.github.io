@@ -21,7 +21,7 @@ tags:
 - `std::string`：C++ 标准库（`std`）里的字符串；
 - `mlir::arith::AddIOp`：`mlir` 里的 `arith` 方言里的整数加法操作。
 
-### 完整可运行代码：[`examples/L1_01_namespace.cpp`](/static/mlir-cpp-tutorial/examples/L1_01_namespace.cpp)
+### 完整可运行代码：[`examples/L1_01_namespace.cpp`](./examples/l1-01-namespace)
 
 ```cpp
 namespace arith {
@@ -61,7 +61,7 @@ struct AddOp {
 4. **函数末尾的 `const`**：如 `int getNumOperands() const`，向编译器承诺“我只读不改”。
 5. **`static` 成员**：属于整个类，所有对象共用同一份数据（不需要创建对象就能用 `MiniOp::getAliveCount()` 访问）。
 
-### 完整可运行代码：[`examples/L1_02_class_and_object.cpp`](/static/mlir-cpp-tutorial/examples/L1_02_class_and_object.cpp)
+### 完整可运行代码：[`examples/L1_02_class_and_object.cpp`](./examples/l1-02-class-and-object)
 
 ### 实测输出（重点观察 `op2` 先于 `op1` 析构）
 ```text
@@ -91,7 +91,7 @@ struct ValueInfo: %0 : i32
 | `T &x` | **可写外号** | **否（零拷贝）** | 是 | 否 | 需要在函数内修改调用者的 `Block`、`OpBuilder` |
 | `const T *p` / `T *p` | **门牌号纸条** | **否（只传地址）** | 视 `const` 而定 | **能（`nullptr`）** | `Operation *`、`dyn_cast` 返回值（可能为空） |
 
-### 完整可运行代码：[`examples/L1_03_const_ref_and_pointer.cpp`](/static/mlir-cpp-tutorial/examples/L1_03_const_ref_and_pointer.cpp)
+### 完整可运行代码：[`examples/L1_03_const_ref_and_pointer.cpp`](./examples/l1-03-const-ref-and-pointer)
 
 ### 实测输出（对比内存地址与拷贝计数！）
 ```text
@@ -127,7 +127,7 @@ struct ValueInfo: %0 : i32
   2. **类模板**：`template <typename T> class Box`（使用时写 `Box<int>`）；
   3. **带整数参数的类模板**：`template <typename T, std::size_t N> class FixedBuffer` —— 这就是 MLIR 里 `llvm::SmallVector<mlir::Value, 4>` 中那个 `4` 的由来！
 
-### 完整可运行代码：[`examples/L1_04_templates.cpp`](/static/mlir-cpp-tutorial/examples/L1_04_templates.cpp)
+### 完整可运行代码：[`examples/L1_04_templates.cpp`](./examples/l1-04-templates)
 
 ### 实测输出
 ```text
@@ -155,7 +155,7 @@ struct ValueInfo: %0 : i32
 
 **小白最常误解的一点**：`std::move(x)` 本身**并不搬运任何字节**，它只是一张“授权书”，告诉编译器：“`x` 我后面不要了，请把它当成右值，优先调用移动构造函数！”
 
-### 完整可运行代码：[`examples/L1_05_move_semantics.cpp`](/static/mlir-cpp-tutorial/examples/L1_05_move_semantics.cpp)
+### 完整可运行代码：[`examples/L1_05_move_semantics.cpp`](./examples/l1-05-move-semantics)
 
 ### 实测输出
 ```text
@@ -184,7 +184,7 @@ struct ValueInfo: %0 : i32
   - 规则 2：**只能用 `std::move(p)` 移交所有权**，移交后原指针 `p` 自动变成 `nullptr`；
   - 规则 3：**只借用不抢所有权时**，传 `*p`（`const T &`）或 `p.get()`（`T *`）。
 
-### 完整可运行代码：[`examples/L1_06_unique_ptr_raii.cpp`](/static/mlir-cpp-tutorial/examples/L1_06_unique_ptr_raii.cpp)
+### 完整可运行代码：[`examples/L1_06_unique_ptr_raii.cpp`](./examples/l1-06-unique-ptr-raii)
 
 ### 实测输出
 ```text
@@ -209,7 +209,7 @@ struct ValueInfo: %0 : i32
 学完上面 6 个必会语法，你现在**已经能用纯 C++ 搭出一个会打印 MLIR 风格 IR 的骨架**了！  
 一个最小 SSA IR 就三样东西：`Value`（值）、`Operation`（操作）、`Block`（基本块）。
 
-完整源码见 [`examples/L1_07_minimal_ir.cpp`](/static/mlir-cpp-tutorial/examples/L1_07_minimal_ir.cpp)，真实运行输出：
+完整源码见 [`examples/L1_07_minimal_ir.cpp`](./examples/l1-07-minimal-ir)，真实运行输出：
 
 ```text
 func.func @demo(%0: i32, %1: i32) -> i32 {
@@ -248,7 +248,7 @@ func.func @demo(%0: i32, %1: i32) -> i32 {
    - `enum class OpKind { Add, Mul }`：强类型枚举，必须写 `OpKind::Add`，不污染外部命名空间；
    - `std::optional<T>`：表示“可能有值，也可能为空（`std::nullopt`）”，替代不安全的 `-1` 魔法值。
 
-### 完整可运行代码：[`examples/L1_08_lambda_and_virtual.cpp`](/static/mlir-cpp-tutorial/examples/L1_08_lambda_and_virtual.cpp)
+### 完整可运行代码：[`examples/L1_08_lambda_and_virtual.cpp`](./examples/l1-08-lambda-and-virtual)
 
 ### 实测输出
 ```text

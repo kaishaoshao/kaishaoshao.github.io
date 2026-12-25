@@ -73,39 +73,39 @@ g++ -std=c++17 -O2 -Wall -Wextra L1_01_namespace.cpp -o L1_01_namespace
 ### L1 语言基础（必会）
 | 文件 | 讲解的核心语法 |
 | --- | --- |
-| [`examples/L1_01_namespace.cpp`](/static/mlir-cpp-tutorial/examples/L1_01_namespace.cpp) | 命名空间 `namespace`、`::` 限定符、嵌套命名空间、局部 `using` |
-| [`examples/L1_02_class_and_object.cpp`](/static/mlir-cpp-tutorial/examples/L1_02_class_and_object.cpp) | `struct`/`class`、初始化列表、构造与逆序析构、`const` 方法、`static` |
-| [`examples/L1_03_const_ref_and_pointer.cpp`](/static/mlir-cpp-tutorial/examples/L1_03_const_ref_and_pointer.cpp) | 值传递 vs 指针 `*` vs 引用 `&` vs 零拷贝借用 `const &`（打印地址与拷贝次数） |
-| [`examples/L1_04_templates.cpp`](/static/mlir-cpp-tutorial/examples/L1_04_templates.cpp) | 函数模板、类模板、带整数容量 `N` 的类模板 |
-| [`examples/L1_05_move_semantics.cpp`](/static/mlir-cpp-tutorial/examples/L1_05_move_semantics.cpp) | 拷贝构造 vs 移动构造、`std::move` 与右值引用 `&&` |
-| [`examples/L1_06_unique_ptr_raii.cpp`](/static/mlir-cpp-tutorial/examples/L1_06_unique_ptr_raii.cpp) | `std::unique_ptr`、`std::make_unique`、RAII 自动释放、禁止拷贝与移交所有权 |
-| [`examples/L1_07_minimal_ir.cpp`](/static/mlir-cpp-tutorial/examples/L1_07_minimal_ir.cpp) | L1 综合实战：搭出最小 SSA IR（Value / Operation / Block）并暴露 9 次拷贝问题 |
-| [`examples/L1_08_lambda_and_virtual.cpp`](/static/mlir-cpp-tutorial/examples/L1_08_lambda_and_virtual.cpp) | Lambda 捕获、`virtual`/`override`/虚表代价（16 字节），以及 `auto`/`enum class`/`std::optional` |
+| [`examples/L1_01_namespace.cpp`](./examples/l1-01-namespace) | 命名空间 `namespace`、`::` 限定符、嵌套命名空间、局部 `using` |
+| [`examples/L1_02_class_and_object.cpp`](./examples/l1-02-class-and-object) | `struct`/`class`、初始化列表、构造与逆序析构、`const` 方法、`static` |
+| [`examples/L1_03_const_ref_and_pointer.cpp`](./examples/l1-03-const-ref-and-pointer) | 值传递 vs 指针 `*` vs 引用 `&` vs 零拷贝借用 `const &`（打印地址与拷贝次数） |
+| [`examples/L1_04_templates.cpp`](./examples/l1-04-templates) | 函数模板、类模板、带整数容量 `N` 的类模板 |
+| [`examples/L1_05_move_semantics.cpp`](./examples/l1-05-move-semantics) | 拷贝构造 vs 移动构造、`std::move` 与右值引用 `&&` |
+| [`examples/L1_06_unique_ptr_raii.cpp`](./examples/l1-06-unique-ptr-raii) | `std::unique_ptr`、`std::make_unique`、RAII 自动释放、禁止拷贝与移交所有权 |
+| [`examples/L1_07_minimal_ir.cpp`](./examples/l1-07-minimal-ir) | L1 综合实战：搭出最小 SSA IR（Value / Operation / Block）并暴露 9 次拷贝问题 |
+| [`examples/L1_08_lambda_and_virtual.cpp`](./examples/l1-08-lambda-and-virtual) | Lambda 捕获、`virtual`/`override`/虚表代价（16 字节），以及 `auto`/`enum class`/`std::optional` |
 
 ### L2 现代惯用法（读懂即可）
 | 文件 | 讲解的核心语法 |
 | --- | --- |
-| [`examples/L2_01_template_specialization.cpp`](/static/mlir-cpp-tutorial/examples/L2_01_template_specialization.cpp) | 模板全特化 / 偏特化、`if constexpr` 与 `std::enable_if` 编译期分支 |
-| [`examples/L2_02_crtp_and_traits.cpp`](/static/mlir-cpp-tutorial/examples/L2_02_crtp_and_traits.cpp) | CRTP、Traits 空标签类、对比 L1.8 验证零虚表开销（8 字节） |
+| [`examples/L2_01_template_specialization.cpp`](./examples/l2-01-template-specialization) | 模板全特化 / 偏特化、`if constexpr` 与 `std::enable_if` 编译期分支 |
+| [`examples/L2_02_crtp_and_traits.cpp`](./examples/l2-02-crtp-and-traits) | CRTP、Traits 空标签类、对比 L1.8 验证零虚表开销（8 字节） |
 
 ### L3 LLVM 工具库（高频查表）
 | 文件 | 讲解的核心内容 |
 | --- | --- |
-| [`examples/L3_01_llvm_utils_demo.cpp`](/static/mlir-cpp-tutorial/examples/L3_01_llvm_utils_demo.cpp) | 纯 C++ 模拟 `StringRef` / `ArrayRef` / `SmallVector` / `LogicalResult` / `FailureOr` |
+| [`examples/L3_01_llvm_utils_demo.cpp`](./examples/l3-01-llvm-utils-demo) | 纯 C++ 模拟 `StringRef` / `ArrayRef` / `SmallVector` / `LogicalResult` / `FailureOr` |
 
 ### L4 MLIR 专有模式与设计思路（核心重点）
 | 文件 | 讲解的核心内容 |
 | --- | --- |
-| [`examples/L4_01_rtti_and_interning.cpp`](/static/mlir-cpp-tutorial/examples/L4_01_rtti_and_interning.cpp) | `classof` + `isa`/`dyn_cast`/`cast` 三件套 + `MLIRContext` 类型唯一化（$O(1)$ 指针比较） |
-| [`examples/ops.td`](/static/mlir-cpp-tutorial/examples/ops.td) | TableGen (ODS) 21 行操作定义示例（使用标准半角 `$`） |
-| [`examples/L4_02_walk_and_rewrite.cpp`](/static/mlir-cpp-tutorial/examples/L4_02_walk_and_rewrite.cpp) | `walk` + Lambda 遍历、`RewritePattern` 与不动点贪心重写 |
-| [`examples/L4_03_ownership_and_error.cpp`](/static/mlir-cpp-tutorial/examples/L4_03_ownership_and_error.cpp) | 树状 RAII 级联析构、禁用拷贝的 `std::move`、无异常 `Result<T>` 错误处理 |
-| [`examples/L4_04_nested_ir_and_builder.cpp`](/static/mlir-cpp-tutorial/examples/L4_04_nested_ir_and_builder.cpp) | 五层嵌套 IR（Region/Block/Op）、Operand vs Attribute、Location、`OpBuilder` 与 Def-Use 链（RAUW） |
+| [`examples/L4_01_rtti_and_interning.cpp`](./examples/l4-01-rtti-and-interning) | `classof` + `isa`/`dyn_cast`/`cast` 三件套 + `MLIRContext` 类型唯一化（$O(1)$ 指针比较） |
+| [`examples/ops.td`](./examples/ops-td) | TableGen (ODS) 21 行操作定义示例（使用标准半角 `$`） |
+| [`examples/L4_02_walk_and_rewrite.cpp`](./examples/l4-02-walk-and-rewrite) | `walk` + Lambda 遍历、`RewritePattern` 与不动点贪心重写 |
+| [`examples/L4_03_ownership_and_error.cpp`](./examples/l4-03-ownership-and-error) | 树状 RAII 级联析构、禁用拷贝的 `std::move`、无异常 `Result<T>` 错误处理 |
+| [`examples/L4_04_nested_ir_and_builder.cpp`](./examples/l4-04-nested-ir-and-builder) | 五层嵌套 IR（Region/Block/Op）、Operand vs Attribute、Location、`OpBuilder` 与 Def-Use 链（RAUW） |
 
 ### L5 MLIR 渐进式降级思路（核心重点）
 | 文件 | 讲解的核心内容 |
 | --- | --- |
-| [`examples/L5_01_progressive_lowering.cpp`](/static/mlir-cpp-tutorial/examples/L5_01_progressive_lowering.cpp) | 迷你渐进式降级引擎：`ConversionTarget`、`TypeConverter`、`OpAdaptor`、`unrealized_conversion_cast` 与 `reconcile` 消除 |
+| [`examples/L5_01_progressive_lowering.cpp`](./examples/l5-01-progressive-lowering) | 迷你渐进式降级引擎：`ConversionTarget`、`TypeConverter`、`OpAdaptor`、`unrealized_conversion_cast` 与 `reconcile` 消除 |
 
 ---
 

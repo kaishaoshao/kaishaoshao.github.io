@@ -92,7 +92,7 @@ LogicalResult matchAndRewrite(
 
 ## 5.4 纯 C++ 零依赖实战：亲手跑通迷你渐进式降级引擎
 
-完整可运行源码见 [`examples/L5_01_progressive_lowering.cpp`](/static/mlir-cpp-tutorial/examples/L5_01_progressive_lowering.cpp)。  
+完整可运行源码见 [`examples/L5_01_progressive_lowering.cpp`](./examples/l5-01-progressive-lowering)。  
 它用纯 C++17 完整实现了上面的四大件，并演示了 **两趟降级（`high` → `mid` → `low`）+ 胶水自动插入 + `reconcileUnrealizedCasts` 撕胶水 + 漏写规则被 `FullConversion` 拦住**的全过程！
 
 ### 实测输出（逐段细看每一步的变化！）

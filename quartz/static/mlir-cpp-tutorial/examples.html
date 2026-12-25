@@ -1,0 +1,2112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>代码实验室 · MLIR C++ 零基础教程</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="progress-bar"></div>
+  <header class="mobile-header">
+    <button id="mobile-menu-btn" type="button" class="icon-btn">☰ 目录</button>
+    <a class="mobile-brand" href="index.html">MLIR × C++ 教程</a>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">IR</span>
+      <div>
+        <div class="brand-title">MLIR × C++ 教程</div>
+        <div class="brand-sub">L0 ~ L5 零基础分层实战</div>
+      </div>
+    </a>
+  </div>
+  <div class="sidebar-search">
+    <input id="nav-search" type="search" placeholder="筛选章节..." aria-label="筛选章节" />
+  </div>
+  <nav class="nav-scroll">
+    <div class="nav-group-label">学习路径</div>
+    <a class="nav-link" href="index.html"><span>首页总览</span></a><a class="nav-link" href="L0.html"><span>L0 名词扫盲</span><span class="nav-pill pill-pre">先读一遍</span></a><a class="nav-link" href="L1.html"><span>L1 语言基础</span><span class="nav-pill pill-must">必会</span></a><a class="nav-link" href="L2.html"><span>L2 现代惯用法</span><span class="nav-pill pill-read">读懂即可</span></a><a class="nav-link" href="L3.html"><span>L3 LLVM 工具库</span><span class="nav-pill pill-ref">高频查表</span></a><a class="nav-link" href="L4.html"><span>L4 MLIR 设计模式</span><span class="nav-pill pill-core">核心重点</span></a><a class="nav-link" href="L5.html"><span>L5 渐进式降级</span><span class="nav-pill pill-core">核心重点</span></a>
+    <div class="nav-group-label">实战源码</div>
+    <a class="nav-link active" href="examples.html"><span>全部 17 份代码实验室</span><span class="nav-pill pill-pre">Code</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <span>C++17 · 零依赖</span>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </div>
+</aside>
+    <main class="main-wrap">
+      <article class="article">
+        <div class="chapter-kicker">Code Lab · 全部完整源码</div>
+        <h1>代码实验室（全部 16 个 C++17 示例 + TableGen）</h1><p>每一个 <code>.cpp</code> 文件都是<strong>单文件、零外部依赖</strong>的完整程序，已通过 <code>g++ -std=c++17 -O2 -Wall -Wextra</code> 零警告验证。点击下方标签按层级筛选，或直接一键复制代码。</p><div class="filter-bar"><button type="button" class="filter-btn active" data-filter-tier="ALL">全部 (17)</button><button type="button" class="filter-btn" data-filter-tier="L1">L1 语言基础 (8)</button><button type="button" class="filter-btn" data-filter-tier="L2">L2 现代惯用法 (2)</button><button type="button" class="filter-btn" data-filter-tier="L3">L3 LLVM 工具库 (1)</button><button type="button" class="filter-btn" data-filter-tier="L4">L4 MLIR 设计 (5)</button><button type="button" class="filter-btn" data-filter-tier="L5">L5 渐进式降级 (1)</button></div><section id="L1_01_namespace.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_01_namespace">L1_01_namespace.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_01_namespace.cpp —— L1 语言基础：命名空间（namespace）与 :: 作用域解析符</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_01_namespace.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_01_namespace.cpp —— L1 语言基础：命名空间（namespace）与 :: 作用域解析符</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_01_namespace.cpp -o L1_01_namespace &amp;&amp; ./L1_01_namespace</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+
+<span class="tok-com">// 场景：在真实 MLIR 里，不同方言（Dialect）都可能有同名的操作，比如 AddOp。</span>
+<span class="tok-com">// 命名空间相当于给每个模块加上“姓氏”，彻底避免名字冲突。</span>
+
+<span class="tok-kw">namespace</span> arith {
+<span class="tok-kw">struct</span> <span class="tok-ty">AddOp</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> desc() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> <span class="tok-str">&quot;arith::AddOp (标量整数/浮点加法)&quot;</span>; }
+};
+}  <span class="tok-com">// namespace arith</span>
+
+<span class="tok-kw">namespace</span> tensor {
+<span class="tok-kw">struct</span> <span class="tok-ty">AddOp</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> desc() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> <span class="tok-str">&quot;tensor::AddOp (张量逐元素加法)&quot;</span>; }
+};
+}  <span class="tok-com">// namespace tensor</span>
+
+<span class="tok-com">// 命名空间还可以嵌套（MLIR 中常见 mlir::arith::AddIOp）</span>
+<span class="tok-kw">namespace</span> <span class="tok-ty">mlir</span> {
+<span class="tok-kw">namespace</span> detail {
+<span class="tok-kw">int</span> version() { <span class="tok-kw">return</span> <span class="tok-num">17</span>; }
+}  <span class="tok-com">// namespace detail</span>
+}  <span class="tok-com">// namespace mlir</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-com">// 1. 完整限定名（推荐在头文件中使用，清晰且绝不冲突）</span>
+  arith::<span class="tok-ty">AddOp</span> a;
+  tensor::<span class="tok-ty">AddOp</span> t;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;1. 完整限定名访问:\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;   &quot;</span> << a.desc() << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;   &quot;</span> << t.desc() << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-com">// 2. 嵌套命名空间访问</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;2. 嵌套命名空间:\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;   mlir::detail::version() = &quot;</span> << <span class="tok-ty">mlir</span>::detail::version() << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-com">// 3. using 声明：只引入某一个具体名字（比 using namespace 更安全）</span>
+  {
+    <span class="tok-kw">using</span> arith::<span class="tok-ty">AddOp</span>;
+    <span class="tok-ty">AddOp</span> localAdd;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;3. 局部 using 声明:\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;   &quot;</span> << localAdd.desc() << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_02_class_and_object.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_02_class_and_object">L1_02_class_and_object.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_02_class_and_object.cpp —— L1 语言基础：类与对象、构造/析构、初始化列表、static 与访问控制</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_02_class_and_object.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_02_class_and_object.cpp —— L1 语言基础：类与对象、构造/析构、初始化列表、static 与访问控制</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_02_class_and_object.cpp -o L1_02_class_and_object &amp;&amp; ./L1_02_class_and_object</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+
+<span class="tok-com">// 1. struct：默认成员全部 public（公开），常用于简单的数据包</span>
+<span class="tok-kw">struct</span> ValueInfo {
+  <span class="tok-kw">unsigned</span> id;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> typeName;
+};
+
+<span class="tok-com">// 2. class：默认成员全部 private（私有），用来封装数据和保护内部状态</span>
+<span class="tok-kw">class</span> MiniOp {
+ <span class="tok-kw">private</span>:
+  <span class="tok-com">// 成员变量（习惯在末尾加下划线 _ 区分局部变量）</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name_;
+  <span class="tok-kw">int</span> numOperands_;
+
+  <span class="tok-com">// static 静态成员：属于整个“类”，所有对象共享同一份计数器</span>
+  <span class="tok-kw">static</span> <span class="tok-kw">int</span> aliveCount_;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-com">// 构造函数：对象诞生时自动调用</span>
+  <span class="tok-com">// 冒号后面是“成员初始化列表”：直接用初值构造每个成员，比在 {} 里赋值更高效</span>
+  MiniOp(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> name, <span class="tok-kw">int</span> numOperands)
+      : name_(<span class="tok-ty">std</span>::move(name)), numOperands_(numOperands) {
+    ++aliveCount_;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [构造] 创建操作 &quot;</span> << name_
+              << <span class="tok-str">&quot;（当前存活对象数 = &quot;</span> << aliveCount_ << <span class="tok-str">&quot;）\n&quot;</span>;
+  }
+
+  <span class="tok-com">// 析构函数：对象离开作用域 {} 被销毁时自动调用，名字固定是 ~类名</span>
+  ~MiniOp() {
+    --aliveCount_;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [析构] 销毁操作 &quot;</span> << name_
+              << <span class="tok-str">&quot;（当前存活对象数 = &quot;</span> << aliveCount_ << <span class="tok-str">&quot;）\n&quot;</span>;
+  }
+
+  <span class="tok-com">// 成员函数末尾的 const 表示“只读承诺”：这个函数绝不会修改对象内部数据</span>
+  <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &getName() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> name_; }
+  <span class="tok-kw">int</span> getNumOperands() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> numOperands_; }
+
+  <span class="tok-com">// 静态成员函数：不依赖具体对象，可以直接 MiniOp::getAliveCount() 调用</span>
+  <span class="tok-kw">static</span> <span class="tok-kw">int</span> getAliveCount() { <span class="tok-kw">return</span> aliveCount_; }
+};
+
+<span class="tok-com">// 静态成员变量必须在类外部定义一次</span>
+<span class="tok-kw">int</span> MiniOp::aliveCount_ = <span class="tok-num">0</span>;
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-com">// 使用 struct</span>
+  ValueInfo v{<span class="tok-num">0</span>, <span class="tok-str">&quot;i32&quot;</span>};
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;struct ValueInfo: %&quot;</span> << v.id << <span class="tok-str">&quot; : &quot;</span> << v.typeName << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;进入作用域前，存活对象数 = &quot;</span> << MiniOp::getAliveCount() << <span class="tok-str">&quot;\n&quot;</span>;
+  {
+    <span class="tok-com">// 在栈上创建两个对象（object）</span>
+    MiniOp op1(<span class="tok-str">&quot;arith.addi&quot;</span>, <span class="tok-num">2</span>);
+    MiniOp op2(<span class="tok-str">&quot;arith.constant&quot;</span>, <span class="tok-num">0</span>);
+
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  读取 op1: name=&quot;</span> << op1.getName()
+              << <span class="tok-str">&quot;, operands=&quot;</span> << op1.getNumOperands() << <span class="tok-str">&quot;\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  读取 op2: name=&quot;</span> << op2.getName()
+              << <span class="tok-str">&quot;, operands=&quot;</span> << op2.getNumOperands() << <span class="tok-str">&quot;\n&quot;</span>;
+    <span class="tok-com">// 即将离开大括号：C++ 保证按“先构造、后析构”的逆序自动销毁 op2，再销毁 op1</span>
+  }
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;离开作用域后，存活对象数 = &quot;</span> << MiniOp::getAliveCount() << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_03_const_ref_and_pointer.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_03_const_ref_and_pointer">L1_03_const_ref_and_pointer.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_03_const_ref_and_pointer.cpp —— L1 语言基础：值传递 vs 指针(*) vs 引用(&amp;) vs 零拷贝借用(const &amp;)</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_03_const_ref_and_pointer.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_03_const_ref_and_pointer.cpp —— L1 语言基础：值传递 vs 指针(*) vs 引用(&amp;) vs 零拷贝借用(const &amp;)</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_03_const_ref_and_pointer.cpp -o L1_03_const_ref_and_pointer &amp;&amp; ./L1_03_const_ref_and_pointer</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+
+<span class="tok-com">// 一个“能记录自己被拷贝了几次”的小结构体</span>
+<span class="tok-kw">struct</span> BigIRNode {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+  <span class="tok-kw">static</span> <span class="tok-kw">int</span> copyCount;
+
+  <span class="tok-kw">explicit</span> BigIRNode(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> n) : name(<span class="tok-ty">std</span>::move(n)) {}
+
+  <span class="tok-com">// 拷贝构造函数：每复印一次，copyCount 加 1</span>
+  BigIRNode(<span class="tok-kw">const</span> BigIRNode &other) : name(other.name) {
+    ++copyCount;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;    [警告] 触发了一次拷贝！node=&quot;</span> << name << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+};
+<span class="tok-kw">int</span> BigIRNode::copyCount = <span class="tok-num">0</span>;
+
+<span class="tok-com">// 方式 1：按值传递（Pass by Value）—— 会把整个对象完整复印一份</span>
+<span class="tok-kw">void</span> readByValue(BigIRNode node) {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  readByValue    看到: &quot;</span> << node.name
+            << <span class="tok-str">&quot; (副本地址=&quot;</span> << &node << <span class="tok-str">&quot;)\n&quot;</span>;
+}
+
+<span class="tok-com">// 方式 2：按常量引用传递（const &amp;）—— MLIR 最常用的“零拷贝只读借用”！</span>
+<span class="tok-kw">void</span> readByConstRef(<span class="tok-kw">const</span> BigIRNode &node) {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  readByConstRef 看到: &quot;</span> << node.name
+            << <span class="tok-str">&quot; (原件地址=&quot;</span> << &node << <span class="tok-str">&quot;)\n&quot;</span>;
+  <span class="tok-com">// node.name = &quot;hack&quot;;  // &lt;-- 取消注释会编译报错：const 禁止修改！</span>
+}
+
+<span class="tok-com">// 方式 3：按非常量引用传递（&amp;）—— 不拷贝，且允许直接修改原件</span>
+<span class="tok-kw">void</span> renameByRef(BigIRNode &node, <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &newName) {
+  node.name = newName;
+}
+
+<span class="tok-com">// 方式 4：按指针传递（*）—— 不拷贝，且允许传 nullptr（表示“可能没有这个对象”）</span>
+<span class="tok-kw">void</span> inspectByPointer(<span class="tok-kw">const</span> BigIRNode *ptr) {
+  <span class="tok-kw">if</span> (ptr == <span class="tok-kw">nullptr</span>) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  inspectByPointer: 收到空指针 (nullptr)，安全跳过\n&quot;</span>;
+    <span class="tok-kw">return</span>;
+  }
+  <span class="tok-com">// 指针访问成员用箭头 -&gt;，对象和引用访问成员用点 .</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  inspectByPointer 看到: &quot;</span> << ptr->name
+            << <span class="tok-str">&quot; (地址=&quot;</span> << ptr << <span class="tok-str">&quot;)\n&quot;</span>;
+}
+
+<span class="tok-kw">int</span> main() {
+  BigIRNode op(<span class="tok-str">&quot;arith.muli&quot;</span>);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;原对象 op 的内存地址 = &quot;</span> << &op << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. 按值传递（会复印）==\n&quot;</span>;
+  readByValue(op);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  当前累计拷贝次数 = &quot;</span> << BigIRNode::copyCount << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 2. const &amp; 零拷贝只读借用（地址相同，0 拷贝）==\n&quot;</span>;
+  readByConstRef(op);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  当前累计拷贝次数 = &quot;</span> << BigIRNode::copyCount << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 3. 非 const 引用修改原件 ==\n&quot;</span>;
+  renameByRef(op, <span class="tok-str">&quot;arith.addi&quot;</span>);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  修改后 op.name = &quot;</span> << op.name << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 4. 指针传递（可以指向对象，也可以为空 nullptr）==\n&quot;</span>;
+  inspectByPointer(&op);      <span class="tok-com">// &amp;op 表示“取 op 的内存地址”</span>
+  inspectByPointer(<span class="tok-kw">nullptr</span>);  <span class="tok-com">// 表示“没有对象”</span>
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_04_templates.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_04_templates">L1_04_templates.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_04_templates.cpp —— L1 语言基础：模板入门（函数模板与类模板）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_04_templates.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_04_templates.cpp —— L1 语言基础：模板入门（函数模板与类模板）</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_04_templates.cpp -o L1_04_templates &amp;&amp; ./L1_04_templates</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-com">// 1. 函数模板：把“数据类型”变成参数 T</span>
+<span class="tok-com">//    编译器会在编译期根据你传入的实参，自动把 T 替换成 int / double / std::string</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+T maxValue(<span class="tok-kw">const</span> T &a, <span class="tok-kw">const</span> T &b) {
+  <span class="tok-kw">return</span> (a > b) ? a : b;
+}
+
+<span class="tok-com">// 2. 类模板：给容器/包装器做“通用模具”</span>
+<span class="tok-com">//    真实 MLIR 里的 ArrayRef&lt;T&gt;、SmallVector&lt;T, N&gt;、FailureOr&lt;T&gt; 都是类模板！</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+<span class="tok-kw">class</span> Box {
+ <span class="tok-kw">private</span>:
+  T item_;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">explicit</span> Box(T item) : item_(<span class="tok-ty">std</span>::move(item)) {}
+  <span class="tok-kw">const</span> T &get() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> item_; }
+};
+
+<span class="tok-com">// 3. 带“非类型模板参数”（例如整数 N）的类模板</span>
+<span class="tok-com">//    这就是 llvm::SmallVector&lt;int, 4&gt; 里那个 4 的由来！</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T, <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> N>
+<span class="tok-kw">class</span> FixedBuffer {
+ <span class="tok-kw">private</span>:
+  T data_[N];  <span class="tok-com">// 编译期就确定大小，直接分配在栈上，零堆内存开销</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> count_ = <span class="tok-num">0</span>;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">bool</span> push(<span class="tok-kw">const</span> T &val) {
+    <span class="tok-kw">if</span> (count_ >= N) <span class="tok-kw">return</span> <span class="tok-kw">false</span>;
+    data_[count_++] = val;
+    <span class="tok-kw">return</span> <span class="tok-kw">true</span>;
+  }
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> size() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> count_; }
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> capacity() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> N; }
+  <span class="tok-kw">const</span> T &at(<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> idx) <span class="tok-kw">const</span> { <span class="tok-kw">return</span> data_[idx]; }
+};
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. 函数模板（编译器自动推导 T）==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  maxValue(3, 7)             = &quot;</span> << maxValue(<span class="tok-num">3</span>, <span class="tok-num">7</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  maxValue(2.5, 1.8)         = &quot;</span> << maxValue(<span class="tok-num">2.5</span>, <span class="tok-num">1.8</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  maxValue(\&quot;addi\&quot;, \&quot;muli\&quot;)   = &quot;</span>
+            << maxValue(<span class="tok-ty">std</span>::<span class="tok-ty">string</span>(<span class="tok-str">&quot;addi&quot;</span>), <span class="tok-ty">std</span>::<span class="tok-ty">string</span>(<span class="tok-str">&quot;muli&quot;</span>)) << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 2. 类模板（手动用尖括号 &lt;...&gt; 指定 T）==\n&quot;</span>;
+  Box<<span class="tok-kw">int</span>> intBox(<span class="tok-num">42</span>);
+  Box<<span class="tok-ty">std</span>::<span class="tok-ty">string</span>> strBox(<span class="tok-str">&quot;mlir::Operation&quot;</span>);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  intBox = &quot;</span> << intBox.get() << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  strBox = &quot;</span> << strBox.get() << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 3. 带整数容量 N 的类模板（类似 SmallVector&lt;T, N&gt;）==\n&quot;</span>;
+  FixedBuffer<<span class="tok-kw">int</span>, <span class="tok-num">4</span>> buf;
+  buf.push(<span class="tok-num">10</span>);
+  buf.push(<span class="tok-num">20</span>);
+  buf.push(<span class="tok-num">30</span>);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  size=&quot;</span> << buf.size() << <span class="tok-str">&quot;, capacity=&quot;</span> << buf.capacity()
+            << <span class="tok-str">&quot;, elements=[&quot;</span>;
+  <span class="tok-kw">for</span> (<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> i = <span class="tok-num">0</span>; i < buf.size(); ++i) {
+    <span class="tok-kw">if</span> (i > <span class="tok-num">0</span>) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+    <span class="tok-ty">std</span>::cout << buf.at(i);
+  }
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;]\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_05_move_semantics.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_05_move_semantics">L1_05_move_semantics.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_05_move_semantics.cpp —— L1 语言基础：移动语义（std::move、拷贝构造 vs 移动构造）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_05_move_semantics.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_05_move_semantics.cpp —— L1 语言基础：移动语义（std::move、拷贝构造 vs 移动构造）</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_05_move_semantics.cpp -o L1_05_move_semantics &amp;&amp; ./L1_05_move_semantics</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;  // std::move</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-kw">class</span> OpPayload {
+ <span class="tok-kw">public</span>:
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-kw">int</span>> operands;
+
+  <span class="tok-kw">static</span> <span class="tok-kw">int</span> copyCount;
+  <span class="tok-kw">static</span> <span class="tok-kw">int</span> moveCount;
+
+  OpPayload(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> n, <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-kw">int</span>> ops)
+      : name(<span class="tok-ty">std</span>::move(n)), operands(<span class="tok-ty">std</span>::move(ops)) {}
+
+  <span class="tok-com">// 拷贝构造（参数是 const &amp;）：老老实实把字符串和数组全部重新分配并复制一遍</span>
+  OpPayload(<span class="tok-kw">const</span> OpPayload &other)
+      : name(other.name), operands(other.operands) {
+    ++copyCount;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [拷贝构造] 复印了一份 \&quot;&quot;</span> << name << <span class="tok-str">&quot;\&quot;\n&quot;</span>;
+  }
+
+  <span class="tok-com">// 移动构造（参数是 &amp;&amp;，右值引用）：直接把对方的内部指针“过户”过来，几乎零开销！</span>
+  OpPayload(OpPayload &&other) <span class="tok-kw">noexcept</span>
+      : name(<span class="tok-ty">std</span>::move(other.name)), operands(<span class="tok-ty">std</span>::move(other.operands)) {
+    ++moveCount;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [移动构造] 直接搬走了 \&quot;&quot;</span> << name << <span class="tok-str">&quot;\&quot; 的内部资源\n&quot;</span>;
+  }
+};
+
+<span class="tok-kw">int</span> OpPayload::copyCount = <span class="tok-num">0</span>;
+<span class="tok-kw">int</span> OpPayload::moveCount = <span class="tok-num">0</span>;
+
+<span class="tok-kw">int</span> main() {
+  OpPayload original(<span class="tok-str">&quot;linalg.matmul&quot;</span>, {<span class="tok-num">0</span>, <span class="tok-num">1</span>, <span class="tok-num">2</span>});
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. 拷贝：original 保持完好，但多花了一份内存 ==\n&quot;</span>;
+  OpPayload copied = original;  <span class="tok-com">// 触发拷贝构造</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  拷贝后 original.name = \&quot;&quot;</span> << original.name
+            << <span class="tok-str">&quot;\&quot;, operands.size() = &quot;</span> << original.operands.size() << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  拷贝后 copied.name   = \&quot;&quot;</span> << copied.name
+            << <span class="tok-str">&quot;\&quot;, operands.size() = &quot;</span> << copied.operands.size() << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 2. 移动：用 std::move 声明“original 我不要了，请直接搬走” ==\n&quot;</span>;
+  <span class="tok-com">// 注意：std::move 本身不搬数据，它只是把左值 original 标记成“可以被搬走的右值”</span>
+  OpPayload moved = <span class="tok-ty">std</span>::move(original);  <span class="tok-com">// 触发移动构造</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  移动后 original.name = \&quot;&quot;</span> << original.name
+            << <span class="tok-str">&quot;\&quot;, operands.size() = &quot;</span> << original.operands.size()
+            << <span class="tok-str">&quot;  (已被掏空)\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  移动后 moved.name    = \&quot;&quot;</span> << moved.name
+            << <span class="tok-str">&quot;\&quot;, operands.size() = &quot;</span> << moved.operands.size() << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;统计：拷贝次数 = &quot;</span> << OpPayload::copyCount
+            << <span class="tok-str">&quot;，移动次数 = &quot;</span> << OpPayload::moveCount << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_06_unique_ptr_raii.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_06_unique_ptr_raii">L1_06_unique_ptr_raii.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_06_unique_ptr_raii.cpp —— L1 语言基础：std::unique_ptr 与 RAII 生命周期管理</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_06_unique_ptr_raii.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_06_unique_ptr_raii.cpp —— L1 语言基础：std::unique_ptr 与 RAII 生命周期管理</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_06_unique_ptr_raii.cpp -o L1_06_unique_ptr_raii &amp;&amp; ./L1_06_unique_ptr_raii</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;   // std::unique_ptr, std::make_unique</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;  // std::move</span>
+
+<span class="tok-kw">struct</span> IRBlock {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> label;
+
+  <span class="tok-kw">explicit</span> IRBlock(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> l) : label(<span class="tok-ty">std</span>::move(l)) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [堆上分配] 创建基本块 &quot;</span> << label << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+
+  ~IRBlock() {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [自动释放] 销毁基本块 &quot;</span> << label << <span class="tok-str">&quot;（无需手写 delete）\n&quot;</span>;
+  }
+};
+
+<span class="tok-com">// 只想借用查看，不需要所有权 -&gt; 传 const &amp; 或普通指针 *</span>
+<span class="tok-kw">void</span> printBlock(<span class="tok-kw">const</span> IRBlock &blk) {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  借用查看: ^&quot;</span> << blk.label << <span class="tok-str">&quot;\n&quot;</span>;
+}
+
+<span class="tok-com">// 要接管所有权 -&gt; 参数直接收 std::unique_ptr&lt;IRBlock&gt;</span>
+<span class="tok-kw">void</span> takeOwnership(<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><IRBlock> owner) {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  takeOwnership 接管了 ^&quot;</span> << owner->label << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-com">// 函数结束时，owner 离开作用域，自动销毁 ^entry！</span>
+}
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. std::make_unique 创建独占智能指针 ==\n&quot;</span>;
+  {
+    <span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><IRBlock> blk = <span class="tok-ty">std</span>::make_unique<IRBlock>(<span class="tok-str">&quot;bb0&quot;</span>);
+    printBlock(*blk);  <span class="tok-com">// *blk 解引用，以 const &amp; 零拷贝借给函数用</span>
+    <span class="tok-com">// 离开大括号时，blk 自动释放堆上的 IRBlock(&quot;bb0&quot;)</span>
+  }
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  已离开第 1 个作用域，bb0 已被自动清理\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 2. 所有权禁止拷贝，只能用 std::move 移交 ==\n&quot;</span>;
+  {
+    <span class="tok-kw">auto</span> entry = <span class="tok-ty">std</span>::make_unique<IRBlock>(<span class="tok-str">&quot;entry&quot;</span>);
+    <span class="tok-com">// auto copy = entry;  // &lt;-- 取消注释会编译报错：unique_ptr 禁止拷贝！</span>
+
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  移交前 entry 是否为空: &quot;</span>
+              << (entry == <span class="tok-kw">nullptr</span> ? <span class="tok-str">&quot;是&quot;</span> : <span class="tok-str">&quot;否&quot;</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+    takeOwnership(<span class="tok-ty">std</span>::move(entry));  <span class="tok-com">// 显式交出所有权</span>
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  移交后 entry 是否为空: &quot;</span>
+              << (entry == <span class="tok-kw">nullptr</span> ? <span class="tok-str">&quot;是&quot;</span> : <span class="tok-str">&quot;否&quot;</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_07_minimal_ir.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_07_minimal_ir">L1_07_minimal_ir.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_07_minimal_ir.cpp —— L1.7 综合实战：只用最基础的 C++ 搭出一个最小 SSA IR</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_07_minimal_ir.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_07_minimal_ir.cpp —— L1.7 综合实战：只用最基础的 C++ 搭出一个最小 SSA IR</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_07_minimal_ir.cpp -o L1_07_minimal_ir &amp;&amp; ./L1_07_minimal_ir</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;  // std::move</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-com">// 1. 命名空间（namespace）：相当于给代码加“姓氏”，MLIR 上游所有东西都在 mlir:: 下</span>
+<span class="tok-kw">namespace</span> toy {
+
+<span class="tok-com">// 2. 值（Value）：SSA 世界里每个值都有唯一编号和类型，例如 %0 : i32</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Value</span> {
+  <span class="tok-kw">unsigned</span> id;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> type;
+
+  <span class="tok-com">// 静态成员：整个程序共享一份，用来统计 Value 一共被拷贝了多少次</span>
+  <span class="tok-kw">static</span> <span class="tok-kw">int</span> copy_count;
+
+  <span class="tok-com">// 普通构造函数（使用“成员初始化列表”，比在函数体里赋值更高效）</span>
+  <span class="tok-ty">Value</span>(<span class="tok-kw">unsigned</span> id, <span class="tok-ty">std</span>::<span class="tok-ty">string</span> type) : id(id), type(<span class="tok-ty">std</span>::move(type)) {}
+
+  <span class="tok-com">// 拷贝构造函数：每当发生“复印一份 Value”时，自动执行这里</span>
+  <span class="tok-ty">Value</span>(<span class="tok-kw">const</span> <span class="tok-ty">Value</span> &other) : id(other.id), type(other.type) {
+    ++copy_count;
+  }
+
+  <span class="tok-com">// 移动构造函数：直接“搬走”资源，不增加拷贝次数</span>
+  <span class="tok-ty">Value</span>(<span class="tok-ty">Value</span> &&other) <span class="tok-kw">noexcept</span> : id(other.id), type(<span class="tok-ty">std</span>::move(other.type)) {}
+};
+
+<span class="tok-com">// 静态成员变量需要在类外定义并初始化</span>
+<span class="tok-kw">int</span> <span class="tok-ty">Value</span>::copy_count = <span class="tok-num">0</span>;
+
+<span class="tok-com">// 3. 操作（Operation）：由“名字 + 操作数列表 + 结果列表”组成</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> operands;  <span class="tok-com">// 值语义：直接把 Value 存进来</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> results;
+
+  <span class="tok-ty">Operation</span>(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> name, <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> ops, <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> res)
+      : name(<span class="tok-ty">std</span>::move(name)),
+        operands(<span class="tok-ty">std</span>::move(ops)),
+        results(<span class="tok-ty">std</span>::move(res)) {}
+};
+
+<span class="tok-com">// 4. 基本块（Block）：按顺序排列的一串操作</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Block</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Operation</span>> ops;
+
+  <span class="tok-com">// 把操作“移动”进 vector，避免额外拷贝整个 Operation</span>
+  <span class="tok-kw">void</span> push(<span class="tok-ty">Operation</span> op) { ops.push_back(<span class="tok-ty">std</span>::move(op)); }
+};
+
+<span class="tok-com">// 打印函数：注意参数是 const &amp;（常量引用），只读不拷贝！</span>
+<span class="tok-kw">void</span> printDemoFunction(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> &args, <span class="tok-kw">const</span> <span class="tok-ty">Block</span> &block) {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;func.func @demo(&quot;</span>;
+  <span class="tok-kw">for</span> (<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> i = <span class="tok-num">0</span>; i < args.size(); ++i) {
+    <span class="tok-kw">if</span> (i > <span class="tok-num">0</span>) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;%&quot;</span> << args[i].id << <span class="tok-str">&quot;: &quot;</span> << args[i].type;
+  }
+  <span class="tok-kw">const</span> <span class="tok-ty">Value</span> &retVal = block.ops.back().results.front();
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;) -&gt; &quot;</span> << retVal.type << <span class="tok-str">&quot; {\n&quot;</span>;
+
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op : block.ops) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  &quot;</span>;
+    <span class="tok-kw">if</span> (!op.results.empty()) {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;%&quot;</span> << op.results[<span class="tok-num">0</span>].id << <span class="tok-str">&quot; = &quot;</span>;
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\&quot;&quot;</span> << op.name << <span class="tok-str">&quot;\&quot;(&quot;</span>;
+    <span class="tok-kw">for</span> (<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> i = <span class="tok-num">0</span>; i < op.operands.size(); ++i) {
+      <span class="tok-kw">if</span> (i > <span class="tok-num">0</span>) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;%&quot;</span> << op.operands[i].id;
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;) : (&quot;</span>;
+    <span class="tok-kw">for</span> (<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> i = <span class="tok-num">0</span>; i < op.operands.size(); ++i) {
+      <span class="tok-kw">if</span> (i > <span class="tok-num">0</span>) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+      <span class="tok-ty">std</span>::cout << op.operands[i].type;
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;) -&gt; &quot;</span> << op.results[<span class="tok-num">0</span>].type << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  return %&quot;</span> << retVal.id << <span class="tok-str">&quot; : &quot;</span> << retVal.type << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;}\n&quot;</span>;
+}
+
+}  <span class="tok-com">// namespace toy</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy;
+
+  <span class="tok-com">// 定义两个函数参数：%0: i32, %1: i32</span>
+  <span class="tok-ty">Value</span> arg0{<span class="tok-num">0</span>, <span class="tok-str">&quot;i32&quot;</span>};
+  <span class="tok-ty">Value</span> arg1{<span class="tok-num">1</span>, <span class="tok-str">&quot;i32&quot;</span>};
+
+  <span class="tok-com">// 拼装两条 IR 指令：</span>
+  <span class="tok-com">//   %2 = arith.addi %0, %1</span>
+  <span class="tok-com">//   %3 = arith.muli %2, %1</span>
+  <span class="tok-ty">Block</span> block;
+  block.push(<span class="tok-ty">Operation</span>(<span class="tok-str">&quot;arith.addi&quot;</span>, {arg0, arg1}, {<span class="tok-ty">Value</span>{<span class="tok-num">2</span>, <span class="tok-str">&quot;i32&quot;</span>}}));
+  block.push(<span class="tok-ty">Operation</span>(<span class="tok-str">&quot;arith.muli&quot;</span>, {<span class="tok-ty">Value</span>{<span class="tok-num">2</span>, <span class="tok-str">&quot;i32&quot;</span>}, arg1}, {<span class="tok-ty">Value</span>{<span class="tok-num">3</span>, <span class="tok-str">&quot;i32&quot;</span>}}));
+
+  <span class="tok-com">// 打印 IR（注意：这里用初始化列表传 args 也会拷贝 arg0/arg1，为了纯粹统计 IR 构造开销，先记录拷贝数）</span>
+  <span class="tok-kw">int</span> ir_build_copies = <span class="tok-ty">Value</span>::copy_count;
+
+  printDemoFunction({arg0, arg1}, block);
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n[统计] 构造这两条 IR 期间，Value 对象共被拷贝 &quot;</span>
+            << ir_build_copies << <span class="tok-str">&quot; 次\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;[统计] 加上打印传参后，累计拷贝 &quot;</span> << <span class="tok-ty">Value</span>::copy_count << <span class="tok-str">&quot; 次\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;[统计] 基本块里存了 &quot;</span> << block.ops.size()
+            << <span class="tok-str">&quot; 个 Operation，每个 Operation 都揣着自己的 Value 副本\n&quot;</span>;
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L1_08_lambda_and_virtual.cpp" class="example-card" data-tier="L1"><h2 id="ex-L1_08_lambda_and_virtual">L1_08_lambda_and_virtual.cpp <span class="nav-pill pill-pre">L1</span></h2><p>L1_08_lambda_and_virtual.cpp —— L1 补齐高频基础：Lambda、传统虚函数多态，以及 auto/enum class/std::optional</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L1_08_lambda_and_virtual.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L1_08_lambda_and_virtual.cpp —— L1 补齐高频基础：Lambda、传统虚函数多态，以及 auto/enum class/std::optional</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L1_08_lambda_and_virtual.cpp -o L1_08_lambda_and_virtual &amp;&amp; ./L1_08_lambda_and_virtual</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;</span>
+<span class="tok-prep">#include &lt;optional&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;type_traits&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 1. enum class（强类型枚举）+ std::optional（可能为空的返回值）</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">enum</span> <span class="tok-kw">class</span> OpKind { Add, Mul, Const };
+
+<span class="tok-com">// 用 std::optional&lt;int&gt; 表达“可能查得到，也可能查不到”，比返回 -1 更安全清晰</span>
+<span class="tok-ty">std</span>::<span class="tok-ty">optional</span><<span class="tok-kw">int</span>> lookupConstant(OpKind kind) {
+  <span class="tok-kw">if</span> (kind == OpKind::Const) <span class="tok-kw">return</span> <span class="tok-num">42</span>;
+  <span class="tok-kw">return</span> <span class="tok-ty">std</span>::nullopt;  <span class="tok-com">// 表示“没有值”</span>
+}
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 2. 传统面向对象继承 + 虚函数（virtual / override / 纯虚函数 = 0）</span>
+<span class="tok-com">//    学完这里，去 L2 看 CRTP 时你就能一眼体会“去掉虚表指针”是什么意思！</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">struct</span> BaseOp {
+  <span class="tok-com">// 虚析构函数：凡是有虚函数的基类，必须写 virtual ~BaseOp()，</span>
+  <span class="tok-com">// 否则通过基类指针销毁派生类对象时会漏调派生类析构函数！</span>
+  <span class="tok-kw">virtual</span> ~BaseOp() = <span class="tok-kw">default</span>;
+
+  <span class="tok-com">// 纯虚函数（= 0）：规定“所有派生类必须自己实现 print()”</span>
+  <span class="tok-kw">virtual</span> <span class="tok-kw">void</span> print() <span class="tok-kw">const</span> = <span class="tok-num">0</span>;
+};
+
+<span class="tok-kw">struct</span> VirtualAddOp : BaseOp {
+  <span class="tok-kw">int</span> lhs;
+  <span class="tok-kw">int</span> rhs;
+
+  VirtualAddOp(<span class="tok-kw">int</span> a, <span class="tok-kw">int</span> b) : lhs(a), rhs(b) {}
+
+  <span class="tok-com">// override：让编译器帮忙检查“我确实重写了基类的虚函数”，防拼写错误</span>
+  <span class="tok-kw">void</span> print() <span class="tok-kw">const</span> <span class="tok-kw">override</span> {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [virtual] my.add(&quot;</span> << lhs << <span class="tok-str">&quot;, &quot;</span> << rhs << <span class="tok-str">&quot;)\n&quot;</span>;
+  }
+};
+
+<span class="tok-kw">struct</span> VirtualLoadOp : BaseOp {
+  <span class="tok-kw">int</span> addr;
+  <span class="tok-kw">explicit</span> VirtualLoadOp(<span class="tok-kw">int</span> a) : addr(a) {}
+
+  <span class="tok-kw">void</span> print() <span class="tok-kw">const</span> <span class="tok-kw">override</span> {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [virtual] my.load(%addr&quot;</span> << addr << <span class="tok-str">&quot;)\n&quot;</span>;
+  }
+};
+
+<span class="tok-com">// 接收 Lambda 回调的通用遍历函数（这就是 MLIR 里 op-&gt;walk(...) 的写法原型）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> Func>
+<span class="tok-kw">void</span> forEachOp(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><BaseOp>> &ops, Func callback) {
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &opPtr : ops) {  <span class="tok-com">// 范围 for + auto 自动推导类型 + const &amp; 零拷贝</span>
+    callback(*opPtr);
+  }
+}
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. enum class + std::optional ==\n&quot;</span>;
+  <span class="tok-kw">auto</span> v1 = lookupConstant(OpKind::Const);
+  <span class="tok-kw">auto</span> v2 = lookupConstant(OpKind::Add);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  Const 查表: has_value=&quot;</span> << <span class="tok-ty">std</span>::boolalpha << v1.has_value()
+            << <span class="tok-str">&quot;, value=&quot;</span> << *v1 << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  Add   查表: has_value=&quot;</span> << v2.has_value() << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 2. 传统虚函数多态 + Lambda 回调 ==\n&quot;</span>;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><BaseOp>> ops;
+  ops.push_back(<span class="tok-ty">std</span>::make_unique<VirtualAddOp>(<span class="tok-num">3</span>, <span class="tok-num">4</span>));
+  ops.push_back(<span class="tok-ty">std</span>::make_unique<VirtualLoadOp>(<span class="tok-num">8</span>));
+
+  <span class="tok-kw">int</span> visited = <span class="tok-num">0</span>;
+  <span class="tok-com">// Lambda 表达式：[&amp;visited] 按引用捕获外部变量，(const BaseOp &amp;op) 是回调参数</span>
+  forEachOp(ops, [&visited](<span class="tok-kw">const</span> BaseOp &op) {
+    op.print();  <span class="tok-com">// 运行期通过虚表分派到 VirtualAddOp 或 VirtualLoadOp</span>
+    ++visited;
+  });
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  Lambda 共访问了 &quot;</span> << visited << <span class="tok-str">&quot; 个操作\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 3. 虚函数表的代价（对比 L2_02 的 CRTP！）==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  sizeof(VirtualAddOp)         = &quot;</span> << <span class="tok-kw">sizeof</span>(VirtualAddOp)
+            << <span class="tok-str">&quot; 字节 (两个 int 只要 8 字节，多出 8 字节是隐藏的虚表指针 vptr!)\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  sizeof(VirtualLoadOp)        = &quot;</span> << <span class="tok-kw">sizeof</span>(VirtualLoadOp)
+            << <span class="tok-str">&quot; 字节 (一个 int 只要 4 字节，含 vptr + 内存对齐变成 16 字节!)\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  is_polymorphic&lt;VirtualAddOp&gt; = &quot;</span>
+            << <span class="tok-ty">std</span>::is_polymorphic<VirtualAddOp>::value << <span class="tok-str">&quot; (多态类型)\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L2_01_template_specialization.cpp" class="example-card" data-tier="L2"><h2 id="ex-L2_01_template_specialization">L2_01_template_specialization.cpp <span class="nav-pill pill-pre">L2</span></h2><p>L2_01_template_specialization.cpp —— L2 现代惯用法：模板特化 + 编译期分支（if constexpr / enable_if）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L2_01_template_specialization.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L2_01_template_specialization.cpp —— L2 现代惯用法：模板特化 + 编译期分支（if constexpr / enable_if）</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L2_01_template_specialization.cpp -o L2_01_template_specialization &amp;&amp; ./L2_01_template_specialization</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;type_traits&gt;</span>
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 1. 模板特化（Template Specialization）：给“通用模具”写特定类型的“特例版本”</span>
+<span class="tok-com">//    在 MLIR 里，像 TypeID、DenseMapInfo&lt;T&gt;、AttrOrTypePrinter 都大量用模板特化</span>
+<span class="tok-com">// ============================================================================</span>
+
+<span class="tok-com">// 通用模板（兜底版本）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+<span class="tok-kw">struct</span> TypeName {
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *get() { <span class="tok-kw">return</span> <span class="tok-str">&quot;unknown&quot;</span>; }
+};
+
+<span class="tok-com">// 全特化版本：当 T == int 时，走这里</span>
+<span class="tok-kw">template</span> <>
+<span class="tok-kw">struct</span> TypeName<<span class="tok-kw">int</span>> {
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *get() { <span class="tok-kw">return</span> <span class="tok-str">&quot;i32&quot;</span>; }
+};
+
+<span class="tok-com">// 全特化版本：当 T == float 时，走这里</span>
+<span class="tok-kw">template</span> <>
+<span class="tok-kw">struct</span> TypeName<<span class="tok-kw">float</span>> {
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *get() { <span class="tok-kw">return</span> <span class="tok-str">&quot;f32&quot;</span>; }
+};
+
+<span class="tok-com">// 偏特化版本：只要 T 是“某种类型的指针 U*”，都走这里</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> U>
+<span class="tok-kw">struct</span> TypeName<U *> {
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *get() { <span class="tok-kw">return</span> <span class="tok-str">&quot;ptr&lt;...&gt;&quot;</span>; }
+};
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 2. 编译期分支：C++17 的 if constexpr vs 传统 std::enable_if</span>
+<span class="tok-com">// ============================================================================</span>
+
+<span class="tok-com">// C++17 写法（直观推荐）：不成立的分支在编译期直接丢弃，根本不会生成机器码</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+<span class="tok-kw">void</span> describeNumber(T value) {
+  <span class="tok-kw">if</span> <span class="tok-kw">constexpr</span> (<span class="tok-ty">std</span>::is_integral_v<T>) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [if constexpr] &quot;</span> << value << <span class="tok-str">&quot; 是整数类型 -&gt; 可做位运算\n&quot;</span>;
+  } <span class="tok-kw">else</span> <span class="tok-kw">if</span> <span class="tok-kw">constexpr</span> (<span class="tok-ty">std</span>::is_floating_point_v<T>) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [if constexpr] &quot;</span> << value << <span class="tok-str">&quot; 是浮点类型 -&gt; 走 IEEE-754\n&quot;</span>;
+  } <span class="tok-kw">else</span> {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [if constexpr] 其他类型\n&quot;</span>;
+  }
+}
+
+<span class="tok-com">// 传统 C++14/LLVM 老代码常见写法：std::enable_if（条件不满足时把该函数重载屏蔽掉）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T, <span class="tok-kw">typename</span> <span class="tok-ty">std</span>::enable_if<<span class="tok-ty">std</span>::is_integral<T>::value, <span class="tok-kw">int</span>>::type = <span class="tok-num">0</span>>
+<span class="tok-kw">const</span> <span class="tok-kw">char</span> *kindByEnableIf(T) {
+  <span class="tok-kw">return</span> <span class="tok-str">&quot;整数重载命中 (enable_if)&quot;</span>;
+}
+
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T, <span class="tok-kw">typename</span> <span class="tok-ty">std</span>::enable_if<<span class="tok-ty">std</span>::is_floating_point<T>::value, <span class="tok-kw">int</span>>::type = <span class="tok-num">0</span>>
+<span class="tok-kw">const</span> <span class="tok-kw">char</span> *kindByEnableIf(T) {
+  <span class="tok-kw">return</span> <span class="tok-str">&quot;浮点重载命中 (enable_if)&quot;</span>;
+}
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. 模板特化（根据类型在编译期分派）==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  TypeName&lt;int&gt;    = &quot;</span> << TypeName<<span class="tok-kw">int</span>>::get() << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  TypeName&lt;float&gt;  = &quot;</span> << TypeName<<span class="tok-kw">float</span>>::get() << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  TypeName&lt;int*&gt;   = &quot;</span> << TypeName<<span class="tok-kw">int</span> *>::get() << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  TypeName&lt;double&gt; = &quot;</span> << TypeName<<span class="tok-kw">double</span>>::get() << <span class="tok-str">&quot;\n\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 2. 编译期分支（if constexpr）==\n&quot;</span>;
+  describeNumber(<span class="tok-num">42</span>);
+  describeNumber(<span class="tok-num">3.14f</span>);
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 3. 老代码里常见的 std::enable_if ==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  kindByEnableIf(42)    = &quot;</span> << kindByEnableIf(<span class="tok-num">42</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  kindByEnableIf(3.14f) = &quot;</span> << kindByEnableIf(<span class="tok-num">3.14f</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L2_02_crtp_and_traits.cpp" class="example-card" data-tier="L2"><h2 id="ex-L2_02_crtp_and_traits">L2_02_crtp_and_traits.cpp <span class="nav-pill pill-pre">L2</span></h2><p>L2_02_crtp_and_traits.cpp —— L2.3：CRTP 与 Traits，MLIR 的零开销抽象灵魂</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L2_02_crtp_and_traits.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L2_02_crtp_and_traits.cpp —— L2.3：CRTP 与 Traits，MLIR 的零开销抽象灵魂</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L2_02_crtp_and_traits.cpp -o L2_02_crtp_and_traits &amp;&amp; ./L2_02_crtp_and_traits</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;type_traits&gt;  // std::is_base_of, std::is_polymorphic</span>
+
+<span class="tok-kw">namespace</span> toy_crtp {
+
+<span class="tok-com">// 1. Traits：一组空结构体，只用来给操作贴“能力标签”</span>
+<span class="tok-com">//    得益于 C++ 的空基类优化（EBO），继承它们不占额外内存！</span>
+<span class="tok-kw">struct</span> Pure {};         <span class="tok-com">// 无副作用</span>
+<span class="tok-kw">struct</span> Commutative {};  <span class="tok-com">// 操作数可交换（a + b == b + a）</span>
+
+<span class="tok-com">// 2. CRTP 基类：派生类把自己作为模板参数 ConcreteType 传进来</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> ConcreteType>
+<span class="tok-kw">class</span> <span class="tok-ty">Op</span> {
+ <span class="tok-kw">public</span>:
+  <span class="tok-com">// 编译期向下转型：没有任何虚函数表和运行时开销</span>
+  ConcreteType &self() { <span class="tok-kw">return</span> *<span class="tok-kw">static_cast</span><ConcreteType *>(<span class="tok-kw">this</span>); }
+  <span class="tok-kw">const</span> ConcreteType &self() <span class="tok-kw">const</span> {
+    <span class="tok-kw">return</span> *<span class="tok-kw">static_cast</span><<span class="tok-kw">const</span> ConcreteType *>(<span class="tok-kw">this</span>);
+  }
+
+  <span class="tok-com">// 统一接口只写一次，分派到派生类的 printImpl()</span>
+  <span class="tok-kw">void</span> print() <span class="tok-kw">const</span> { self().printImpl(); }
+
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *name() { <span class="tok-kw">return</span> ConcreteType::getName(); }
+};
+
+<span class="tok-com">// 3. 具体操作：继承 CRTP 基类 + 贴上需要的 Trait 标签</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">AddOp</span> : <span class="tok-ty">Op</span><<span class="tok-ty">AddOp</span>>, Pure, Commutative {
+  <span class="tok-kw">int</span> lhs;
+  <span class="tok-kw">int</span> rhs;
+
+  <span class="tok-ty">AddOp</span>(<span class="tok-kw">int</span> a, <span class="tok-kw">int</span> b) : lhs(a), rhs(b) {}
+
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *getName() { <span class="tok-kw">return</span> <span class="tok-str">&quot;my.add&quot;</span>; }
+  <span class="tok-kw">void</span> printImpl() <span class="tok-kw">const</span> {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  &quot;</span> << getName() << <span class="tok-str">&quot;(&quot;</span> << lhs << <span class="tok-str">&quot;, &quot;</span> << rhs << <span class="tok-str">&quot;)\n&quot;</span>;
+  }
+};
+
+<span class="tok-kw">struct</span> LoadOp : <span class="tok-ty">Op</span><LoadOp> {  <span class="tok-com">// 读内存不是 Pure，也不可交换，所以不贴那两个标签</span>
+  <span class="tok-kw">int</span> addr;
+
+  <span class="tok-kw">explicit</span> LoadOp(<span class="tok-kw">int</span> a) : addr(a) {}
+
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *getName() { <span class="tok-kw">return</span> <span class="tok-str">&quot;my.load&quot;</span>; }
+  <span class="tok-kw">void</span> printImpl() <span class="tok-kw">const</span> {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  &quot;</span> << getName() << <span class="tok-str">&quot;(%addr&quot;</span> << addr << <span class="tok-str">&quot;)\n&quot;</span>;
+  }
+};
+
+<span class="tok-com">// 4. 编译期查询：检查某个 OpT 是否贴了某个 Trait 标签</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> OpT, <span class="tok-kw">typename</span> Trait>
+<span class="tok-kw">constexpr</span> <span class="tok-kw">bool</span> hasTrait() {
+  <span class="tok-kw">return</span> <span class="tok-ty">std</span>::is_base_of<Trait, OpT>::value;
+}
+
+<span class="tok-com">// 5. 演示 C++17 编译期分支（if constexpr）：只对带 Commutative 标签的操作生效</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> OpT>
+<span class="tok-kw">void</span> describeOptimization(<span class="tok-kw">const</span> OpT &) {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [&quot;</span> << OpT::name() << <span class="tok-str">&quot;] &quot;</span>;
+  <span class="tok-kw">if</span> <span class="tok-kw">constexpr</span> (hasTrait<OpT, Commutative>()) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;支持交换律，可以把常量操作数统一挪到右边！\n&quot;</span>;
+  } <span class="tok-kw">else</span> {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;不支持交换律，不能随便交换操作数。\n&quot;</span>;
+  }
+}
+
+}  <span class="tok-com">// namespace toy_crtp</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_crtp;
+
+  <span class="tok-ty">AddOp</span> add(<span class="tok-num">3</span>, <span class="tok-num">4</span>);
+  LoadOp load(<span class="tok-num">8</span>);
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== CRTP：接口只写一次，派生类自动获得 ==\n&quot;</span>;
+  add.print();
+  load.print();
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== Traits：能力编码进类型，编译期可查 ==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-ty">std</span>::boolalpha;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  hasTrait&lt;AddOp, Pure&gt;()        = &quot;</span> << hasTrait<<span class="tok-ty">AddOp</span>, Pure>()
+            << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  hasTrait&lt;LoadOp, Pure&gt;()       = &quot;</span> << hasTrait<LoadOp, Pure>()
+            << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  hasTrait&lt;AddOp, Commutative&gt;() = &quot;</span>
+            << hasTrait<<span class="tok-ty">AddOp</span>, Commutative>() << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 编译期分支（if constexpr）==\n&quot;</span>;
+  describeOptimization(add);
+  describeOptimization(load);
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 零开销证据 ==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  sizeof(AddOp)         = &quot;</span> << <span class="tok-kw">sizeof</span>(<span class="tok-ty">AddOp</span>)
+            << <span class="tok-str">&quot; 字节 (正好两个 int，没有多余字节)\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  sizeof(LoadOp)        = &quot;</span> << <span class="tok-kw">sizeof</span>(LoadOp)
+            << <span class="tok-str">&quot; 字节 (正好一个 int)\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  is_polymorphic&lt;AddOp&gt; = &quot;</span>
+            << <span class="tok-ty">std</span>::is_polymorphic<<span class="tok-ty">AddOp</span>>::value
+            << <span class="tok-str">&quot;  (没有虚函数表!)\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L3_01_llvm_utils_demo.cpp" class="example-card" data-tier="L3"><h2 id="ex-L3_01_llvm_utils_demo">L3_01_llvm_utils_demo.cpp <span class="nav-pill pill-pre">L3</span></h2><p>L3_01_llvm_utils_demo.cpp —— L3 LLVM 工具库核心思想演示（纯 C++17 零依赖模拟）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L3_01_llvm_utils_demo.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L3_01_llvm_utils_demo.cpp —— L3 LLVM 工具库核心思想演示（纯 C++17 零依赖模拟）</span>
+<span class="tok-com">// 让你不装 LLVM 也能看懂 StringRef / ArrayRef / SmallVector / LogicalResult 的原理</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L3_01_llvm_utils_demo.cpp -o L3_01_llvm_utils_demo &amp;&amp; ./L3_01_llvm_utils_demo</span>
+<span class="tok-prep">
+#include &lt;cstddef&gt;</span>
+<span class="tok-prep">#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;optional&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;string_view&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-kw">namespace</span> toy_llvm {
+
+<span class="tok-com">// 1. 模拟 llvm::StringRef（本质就是 C++17 的 std::string_view：指针 + 长度，不拷贝、不拥有内存）</span>
+<span class="tok-kw">using</span> <span class="tok-ty">StringRef</span> = <span class="tok-ty">std</span>::<span class="tok-ty">string_view</span>;
+
+<span class="tok-com">// 2. 模拟 llvm::ArrayRef&lt;T&gt;（只读数组视图：指针 + 元素个数）</span>
+<span class="tok-com">//    不管是 std::vector 还是 C 风格数组，传给它都是零拷贝！</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+<span class="tok-kw">class</span> <span class="tok-ty">ArrayRef</span> {
+  <span class="tok-kw">const</span> T *data_ = <span class="tok-kw">nullptr</span>;
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> size_ = <span class="tok-num">0</span>;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-ty">ArrayRef</span>() = <span class="tok-kw">default</span>;
+  <span class="tok-ty">ArrayRef</span>(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><T> &vec) : data_(vec.data()), size_(vec.size()) {}
+
+  <span class="tok-kw">template</span> <<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> N>
+  <span class="tok-ty">ArrayRef</span>(<span class="tok-kw">const</span> T (&arr)[N]) : data_(arr), size_(N) {}
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> size() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> size_; }
+  <span class="tok-kw">const</span> T *begin() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> data_; }
+  <span class="tok-kw">const</span> T *end() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> data_ + size_; }
+};
+
+<span class="tok-com">// 3. 模拟 llvm::SmallVector&lt;T, N&gt;（小数据放栈上，超过 N 才转堆上）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T, <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> InlineCap>
+<span class="tok-kw">class</span> <span class="tok-ty">SmallVector</span> {
+  T inlineBuf_[InlineCap];
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> inlineSize_ = <span class="tok-num">0</span>;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><T> heapBuf_;
+  <span class="tok-kw">bool</span> onHeap_ = <span class="tok-kw">false</span>;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">void</span> push_back(<span class="tok-kw">const</span> T &val) {
+    <span class="tok-kw">if</span> (!onHeap_) {
+      <span class="tok-kw">if</span> (inlineSize_ < InlineCap) {
+        inlineBuf_[inlineSize_++] = val;
+        <span class="tok-kw">return</span>;
+      }
+      <span class="tok-com">// 超过栈内容量，一次性迁移到堆上</span>
+      heapBuf_.assign(inlineBuf_, inlineBuf_ + inlineSize_);
+      onHeap_ = <span class="tok-kw">true</span>;
+    }
+    heapBuf_.push_back(val);
+  }
+
+  <span class="tok-kw">bool</span> isOnStack() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> !onHeap_; }
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> size() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> onHeap_ ? heapBuf_.size() : inlineSize_; }
+};
+
+<span class="tok-com">// 4. 模拟 mlir::LogicalResult 与 mlir::FailureOr&lt;T&gt;</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">LogicalResult</span> {
+  <span class="tok-kw">bool</span> succeeded;
+  <span class="tok-kw">static</span> <span class="tok-ty">LogicalResult</span> success() { <span class="tok-kw">return</span> {<span class="tok-kw">true</span>}; }
+  <span class="tok-kw">static</span> <span class="tok-ty">LogicalResult</span> failure() { <span class="tok-kw">return</span> {<span class="tok-kw">false</span>}; }
+};
+
+<span class="tok-kw">inline</span> <span class="tok-kw">bool</span> succeeded(<span class="tok-ty">LogicalResult</span> r) { <span class="tok-kw">return</span> r.succeeded; }
+<span class="tok-kw">inline</span> <span class="tok-kw">bool</span> failed(<span class="tok-ty">LogicalResult</span> r) { <span class="tok-kw">return</span> !r.succeeded; }
+
+<span class="tok-com">// 带值的成功/失败（类似 mlir::FailureOr&lt;T&gt;）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+<span class="tok-kw">using</span> <span class="tok-ty">FailureOr</span> = <span class="tok-ty">std</span>::<span class="tok-ty">optional</span><T>;
+
+}  <span class="tok-com">// namespace toy_llvm</span>
+
+<span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_llvm;
+
+<span class="tok-com">// 函数签名对比真实 MLIR：参数是 StringRef 和 ArrayRef，按值传递但完全零拷贝！</span>
+<span class="tok-ty">LogicalResult</span> printOpSignature(<span class="tok-ty">StringRef</span> opName, <span class="tok-ty">ArrayRef</span><<span class="tok-kw">int</span>> shape) {
+  <span class="tok-kw">if</span> (opName.empty()) <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::failure();
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  op=\&quot;&quot;</span> << opName << <span class="tok-str">&quot;\&quot;, shape=[&quot;</span>;
+  <span class="tok-kw">bool</span> first = <span class="tok-kw">true</span>;
+  <span class="tok-kw">for</span> (<span class="tok-kw">int</span> dim : shape) {
+    <span class="tok-kw">if</span> (!first) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;x&quot;</span>;
+    <span class="tok-ty">std</span>::cout << dim;
+    first = <span class="tok-kw">false</span>;
+  }
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;]\n&quot;</span>;
+  <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::success();
+}
+
+<span class="tok-ty">FailureOr</span><<span class="tok-kw">int</span>> parsePositiveBitWidth(<span class="tok-kw">int</span> bits) {
+  <span class="tok-kw">if</span> (bits <= <span class="tok-num">0</span>) <span class="tok-kw">return</span> <span class="tok-ty">std</span>::nullopt;
+  <span class="tok-kw">return</span> bits;
+}
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. StringRef + ArrayRef（统一接收 vector / C 数组，零拷贝）==\n&quot;</span>;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-kw">int</span>> vecShape = {<span class="tok-num">1</span>, <span class="tok-num">3</span>, <span class="tok-num">224</span>, <span class="tok-num">224</span>};
+  <span class="tok-kw">int</span> cArrayShape[] = {<span class="tok-num">16</span>, <span class="tok-num">64</span>};
+
+  <span class="tok-kw">if</span> (succeeded(printOpSignature(<span class="tok-str">&quot;tosa.conv2d&quot;</span>, vecShape))) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;    -&gt; LogicalResult: success()\n&quot;</span>;
+  }
+  <span class="tok-kw">if</span> (succeeded(printOpSignature(<span class="tok-str">&quot;linalg.matmul&quot;</span>, cArrayShape))) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;    -&gt; LogicalResult: success()\n&quot;</span>;
+  }
+  <span class="tok-kw">if</span> (failed(printOpSignature(<span class="tok-str">&quot;&quot;</span>, vecShape))) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  空名字校验 -&gt; LogicalResult: failure()\n&quot;</span>;
+  }
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 2. SmallVector&lt;int, 4&gt;（&lt;=4 在栈上，&gt;4 自动升堆）==\n&quot;</span>;
+  <span class="tok-ty">SmallVector</span><<span class="tok-kw">int</span>, <span class="tok-num">4</span>> dims;
+  dims.push_back(<span class="tok-num">1</span>);
+  dims.push_back(<span class="tok-num">3</span>);
+  dims.push_back(<span class="tok-num">224</span>);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  放入 3 个元素: size=&quot;</span> << dims.size()
+            << <span class="tok-str">&quot;, 是否还在栈上=&quot;</span> << <span class="tok-ty">std</span>::boolalpha << dims.isOnStack() << <span class="tok-str">&quot;\n&quot;</span>;
+  dims.push_back(<span class="tok-num">224</span>);
+  dims.push_back(<span class="tok-num">8</span>);  <span class="tok-com">// 第 5 个元素触发升堆</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  放入 5 个元素: size=&quot;</span> << dims.size()
+            << <span class="tok-str">&quot;, 是否还在栈上=&quot;</span> << dims.isOnStack() << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 3. FailureOr&lt;int&gt; / std::optional（不用异常表达“可能失败”）==\n&quot;</span>;
+  <span class="tok-kw">auto</span> ok = parsePositiveBitWidth(<span class="tok-num">32</span>);
+  <span class="tok-kw">auto</span> bad = parsePositiveBitWidth(-<span class="tok-num">8</span>);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  parse(32) -&gt; has_value=&quot;</span> << ok.has_value()
+            << <span class="tok-str">&quot;, value=&quot;</span> << *ok << <span class="tok-str">&quot;\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  parse(-8) -&gt; has_value=&quot;</span> << bad.has_value() << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L4_01_rtti_and_interning.cpp" class="example-card" data-tier="L4"><h2 id="ex-L4_01_rtti_and_interning">L4_01_rtti_and_interning.cpp <span class="nav-pill pill-pre">L4</span></h2><p>L4_01_rtti_and_interning.cpp —— L4.2 &amp; L4.3：MLIR 的两个“反常识”设计</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L4_01_rtti_and_interning.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L4_01_rtti_and_interning.cpp —— L4.2 &amp; L4.3：MLIR 的两个“反常识”设计</span>
+<span class="tok-com">//   (A) 不用 dynamic_cast，改用 classof + isa / dyn_cast / cast</span>
+<span class="tok-com">//   (B) 类型唯一化（Interning）：指针相等 == 类型相等</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L4_01_rtti_and_interning.cpp -o L4_01_rtti_and_interning &amp;&amp; ./L4_01_rtti_and_interning</span>
+<span class="tok-prep">
+#include &lt;cassert&gt;</span>
+<span class="tok-prep">#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;unordered_map&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 部分 A：LLVM/MLIR 风格的轻量级类型判断（不依赖 C++ RTTI / 虚函数表）</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">namespace</span> toy_rtti {
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+  <span class="tok-kw">explicit</span> <span class="tok-ty">Operation</span>(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> n) : name(<span class="tok-ty">std</span>::move(n)) {}
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">AddOp</span> : <span class="tok-ty">Operation</span> {
+  <span class="tok-kw">int</span> lhs, rhs;
+  <span class="tok-ty">AddOp</span>(<span class="tok-kw">int</span> a, <span class="tok-kw">int</span> b) : <span class="tok-ty">Operation</span>(<span class="tok-str">&quot;my.add&quot;</span>), lhs(a), rhs(b) {}
+
+  <span class="tok-com">// 每个派生类自己声明“我认哪种 Operation”</span>
+  <span class="tok-kw">static</span> <span class="tok-kw">bool</span> classof(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> *op) { <span class="tok-kw">return</span> op->name == <span class="tok-str">&quot;my.add&quot;</span>; }
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">ConstantOp</span> : <span class="tok-ty">Operation</span> {
+  <span class="tok-kw">int</span> value;
+  <span class="tok-kw">explicit</span> <span class="tok-ty">ConstantOp</span>(<span class="tok-kw">int</span> v) : <span class="tok-ty">Operation</span>(<span class="tok-str">&quot;my.constant&quot;</span>), value(v) {}
+
+  <span class="tok-kw">static</span> <span class="tok-kw">bool</span> classof(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> *op) { <span class="tok-kw">return</span> op->name == <span class="tok-str">&quot;my.constant&quot;</span>; }
+};
+
+<span class="tok-com">// 三个核心模板函数 —— 这就是 LLVM/MLIR 里 isa / dyn_cast / cast 的本质</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">class</span> To, <span class="tok-kw">class</span> From>
+<span class="tok-kw">bool</span> isa(<span class="tok-kw">const</span> From *v) {
+  <span class="tok-kw">return</span> v != <span class="tok-kw">nullptr</span> && To::classof(v);
+}
+
+<span class="tok-kw">template</span> <<span class="tok-kw">class</span> To, <span class="tok-kw">class</span> From>
+To *dyn_cast(From *v) {
+  <span class="tok-kw">return</span> isa<To>(v) ? <span class="tok-kw">static_cast</span><To *>(v) : <span class="tok-kw">nullptr</span>;
+}
+
+<span class="tok-kw">template</span> <<span class="tok-kw">class</span> To, <span class="tok-kw">class</span> From>
+To *cast(From *v) {
+  assert(isa<To>(v) && <span class="tok-str">&quot;cast 用错了类型！&quot;</span>);
+  <span class="tok-kw">return</span> <span class="tok-kw">static_cast</span><To *>(v);
+}
+
+}  <span class="tok-com">// namespace toy_rtti</span>
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 部分 B：类型唯一化（Type Interning）与 MLIRContext</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">namespace</span> toy_type {
+
+<span class="tok-com">// 真正存放类型数据的地方（整个程序里每种类型只存一份）</span>
+<span class="tok-kw">struct</span> TypeStorage {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+};
+
+<span class="tok-com">// 暴露给用户的 Type：只是一个轻量的“指针句柄”</span>
+<span class="tok-kw">class</span> <span class="tok-ty">Type</span> {
+  <span class="tok-kw">const</span> TypeStorage *storage_;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">explicit</span> <span class="tok-ty">Type</span>(<span class="tok-kw">const</span> TypeStorage *s) : storage_(s) {}
+
+  <span class="tok-com">// 核心魔法：类型相等 == 指针地址相等，O(1) 整数比较，不用逐字符比字符串！</span>
+  <span class="tok-kw">bool</span> <span class="tok-kw">operator</span>==(<span class="tok-ty">Type</span> other) <span class="tok-kw">const</span> { <span class="tok-kw">return</span> storage_ == other.storage_; }
+  <span class="tok-kw">bool</span> <span class="tok-kw">operator</span>!=(<span class="tok-ty">Type</span> other) <span class="tok-kw">const</span> { <span class="tok-kw">return</span> storage_ != other.storage_; }
+
+  <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &name() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> storage_->name; }
+  <span class="tok-kw">const</span> <span class="tok-kw">void</span> *rawPtr() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> <span class="tok-kw">static_cast</span><<span class="tok-kw">const</span> <span class="tok-kw">void</span> *>(storage_); }
+};
+
+<span class="tok-com">// MLIRContext：相当于“类型户口本”，集中拥有所有 TypeStorage 的生命周期</span>
+<span class="tok-kw">class</span> <span class="tok-ty">MLIRContext</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><TypeStorage>> pool_;
+  <span class="tok-ty">std</span>::<span class="tok-ty">unordered_map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">Type</span>> cache_;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-ty">Type</span> get(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &typeName) {
+    <span class="tok-kw">auto</span> it = cache_.find(typeName);
+    <span class="tok-kw">if</span> (it != cache_.end()) {
+      <span class="tok-kw">return</span> it->second;  <span class="tok-com">// 命中缓存：直接返回指向同一份实体的句柄</span>
+    }
+    pool_.push_back(<span class="tok-ty">std</span>::make_unique<TypeStorage>(TypeStorage{typeName}));
+    <span class="tok-ty">Type</span> handle{pool_.back().get()};
+    cache_.emplace(typeName, handle);
+    <span class="tok-kw">return</span> handle;
+  }
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> uniqueCount() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> pool_.size(); }
+};
+
+}  <span class="tok-com">// namespace toy_type</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== (A) isa / dyn_cast / cast ==\n&quot;</span>;
+  {
+    <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_rtti;
+
+    <span class="tok-ty">AddOp</span> add(<span class="tok-num">3</span>, <span class="tok-num">4</span>);
+    <span class="tok-ty">ConstantOp</span> cst(<span class="tok-num">42</span>);
+
+    <span class="tok-com">// 用基类指针统一存放不同操作</span>
+    <span class="tok-ty">Operation</span> *op1 = &add;
+    <span class="tok-ty">Operation</span> *op2 = &cst;
+
+    <span class="tok-kw">if</span> (isa<<span class="tok-ty">AddOp</span>>(op1)) {
+      <span class="tok-kw">auto</span> *a = cast<<span class="tok-ty">AddOp</span>>(op1);
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  isa&lt;AddOp&gt;(op1) -&gt; 命中: &quot;</span> << a->name << <span class="tok-str">&quot;(&quot;</span> << a->lhs
+                << <span class="tok-str">&quot;, &quot;</span> << a->rhs << <span class="tok-str">&quot;)\n&quot;</span>;
+    }
+
+    <span class="tok-com">// 规范用法：不要先 isa 再 cast，不确定类型时直接 dyn_cast！</span>
+    <span class="tok-kw">if</span> (<span class="tok-kw">auto</span> *c = dyn_cast<<span class="tok-ty">ConstantOp</span>>(op1)) {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  dyn_cast&lt;ConstantOp&gt;(op1) -&gt; 命中，值 = &quot;</span> << c->value
+                << <span class="tok-str">&quot;\n&quot;</span>;
+    } <span class="tok-kw">else</span> {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  dyn_cast&lt;ConstantOp&gt;(op1) -&gt; 未命中，返回 nullptr\n&quot;</span>;
+    }
+
+    <span class="tok-kw">if</span> (<span class="tok-kw">auto</span> *c = dyn_cast<<span class="tok-ty">ConstantOp</span>>(op2)) {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  dyn_cast&lt;ConstantOp&gt;(op2) -&gt; 命中，值 = &quot;</span> << c->value
+                << <span class="tok-str">&quot;\n&quot;</span>;
+    }
+  }
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== (B) 类型唯一化：指针相等就是类型相等 ==\n&quot;</span>;
+  {
+    <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_type;
+
+    <span class="tok-ty">MLIRContext</span> ctx;
+    <span class="tok-ty">Type</span> i32a = ctx.get(<span class="tok-str">&quot;i32&quot;</span>);
+    <span class="tok-ty">Type</span> i32b = ctx.get(<span class="tok-str">&quot;i32&quot;</span>);
+    <span class="tok-ty">Type</span> f32 = ctx.get(<span class="tok-str">&quot;f32&quot;</span>);
+
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  get() 三次调用后，池中实体数量 = &quot;</span> << ctx.uniqueCount()
+              << <span class="tok-str">&quot;  (i32 只存了一份)\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  i32a == i32b ? &quot;</span> << <span class="tok-ty">std</span>::boolalpha << (i32a == i32b)
+              << <span class="tok-str">&quot;   (比较的只是一个指针，O(1))\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  i32a == f32  ? &quot;</span> << (i32a == f32) << <span class="tok-str">&quot;\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  sizeof(Type) = &quot;</span> << <span class="tok-kw">sizeof</span>(<span class="tok-ty">Type</span>)
+              << <span class="tok-str">&quot; 字节 (值传递拷贝成本极低)\n&quot;</span>;
+  }
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L4_02_walk_and_rewrite.cpp" class="example-card" data-tier="L4"><h2 id="ex-L4_02_walk_and_rewrite">L4_02_walk_and_rewrite.cpp <span class="nav-pill pill-pre">L4</span></h2><p>L4_02_walk_and_rewrite.cpp —— L4.6：遍历（walk）与贪心模式重写（RewritePattern）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L4_02_walk_and_rewrite.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L4_02_walk_and_rewrite.cpp —— L4.6：遍历（walk）与贪心模式重写（RewritePattern）</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L4_02_walk_and_rewrite.cpp -o L4_02_walk_and_rewrite &amp;&amp; ./L4_02_walk_and_rewrite</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;</span>
+<span class="tok-prep">#include &lt;optional&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-kw">namespace</span> toy_rewrite {
+
+<span class="tok-com">// MLIR 风格的返回值：不用异常，用 Success / Failure 表达“是否成功匹配并重写”</span>
+<span class="tok-kw">enum</span> <span class="tok-kw">class</span> <span class="tok-ty">LogicalResult</span> { Success, Failure };
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span> {
+  <span class="tok-kw">int</span> result;        <span class="tok-com">// 结果编号，例如 %2 对应 2</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;  <span class="tok-com">// &quot;const&quot;, &quot;add&quot;, &quot;mul&quot;</span>
+  <span class="tok-kw">int</span> lhs = -<span class="tok-num">1</span>;      <span class="tok-com">// 左操作数编号</span>
+  <span class="tok-kw">int</span> rhs = -<span class="tok-num">1</span>;      <span class="tok-com">// 右操作数编号</span>
+  <span class="tok-kw">int</span> constVal = <span class="tok-num">0</span>;  <span class="tok-com">// 仅当 name == &quot;const&quot; 时有效</span>
+  <span class="tok-kw">bool</span> erased = <span class="tok-kw">false</span>;
+};
+
+<span class="tok-kw">using</span> <span class="tok-ty">Block</span> = <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Operation</span>>;
+
+<span class="tok-com">// 遍历助手：对基本块里每个“未被删除”的操作执行回调 fn（常配合 Lambda 使用）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> Func>
+<span class="tok-kw">void</span> walk(<span class="tok-ty">Block</span> &block, Func fn) {
+  <span class="tok-kw">for</span> (<span class="tok-ty">Operation</span> &op : block) {
+    <span class="tok-kw">if</span> (!op.erased) {
+      fn(op);
+    }
+  }
+}
+
+<span class="tok-com">// 辅助查询：如果编号为 id 的值是一个常量，返回它的整数值；否则返回 std::nullopt</span>
+<span class="tok-ty">std</span>::<span class="tok-ty">optional</span><<span class="tok-kw">int</span>> findConst(<span class="tok-kw">const</span> <span class="tok-ty">Block</span> &block, <span class="tok-kw">int</span> id) {
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op : block) {
+    <span class="tok-kw">if</span> (!op.erased && op.result == id && op.name == <span class="tok-str">&quot;const&quot;</span>) {
+      <span class="tok-kw">return</span> op.constVal;
+    }
+  }
+  <span class="tok-kw">return</span> <span class="tok-ty">std</span>::nullopt;
+}
+
+<span class="tok-com">// 重写模式接口（类似 MLIR 的 mlir::RewritePattern）</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">RewritePattern</span> {
+  <span class="tok-kw">virtual</span> ~<span class="tok-ty">RewritePattern</span>() = <span class="tok-kw">default</span>;
+  <span class="tok-kw">virtual</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *patternName() <span class="tok-kw">const</span> = <span class="tok-num">0</span>;
+  <span class="tok-kw">virtual</span> <span class="tok-ty">LogicalResult</span> matchAndRewrite(<span class="tok-ty">Block</span> &block, <span class="tok-ty">Operation</span> &op) = <span class="tok-num">0</span>;
+};
+
+<span class="tok-com">// 模式 1：x + 0 -&gt; x  或  0 + x -&gt; x</span>
+<span class="tok-kw">struct</span> AddZeroFold : <span class="tok-ty">RewritePattern</span> {
+  <span class="tok-kw">const</span> <span class="tok-kw">char</span> *patternName() <span class="tok-kw">const</span> <span class="tok-kw">override</span> { <span class="tok-kw">return</span> <span class="tok-str">&quot;add-zero-fold&quot;</span>; }
+
+  <span class="tok-ty">LogicalResult</span> matchAndRewrite(<span class="tok-ty">Block</span> &block, <span class="tok-ty">Operation</span> &op) <span class="tok-kw">override</span> {
+    <span class="tok-kw">if</span> (op.name != <span class="tok-str">&quot;add&quot;</span>) <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Failure;
+
+    <span class="tok-kw">int</span> keep = -<span class="tok-num">1</span>;
+    <span class="tok-kw">if</span> (findConst(block, op.rhs) == <span class="tok-num">0</span>) {
+      keep = op.lhs;
+    } <span class="tok-kw">else</span> <span class="tok-kw">if</span> (findConst(block, op.lhs) == <span class="tok-num">0</span>) {
+      keep = op.rhs;
+    } <span class="tok-kw">else</span> {
+      <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Failure;
+    }
+
+    <span class="tok-com">// 用 walk + Lambda，把后续所有引用了 op.result 的地方替换成 keep</span>
+    walk(block, [&](<span class="tok-ty">Operation</span> &user) {
+      <span class="tok-kw">if</span> (user.lhs == op.result) user.lhs = keep;
+      <span class="tok-kw">if</span> (user.rhs == op.result) user.rhs = keep;
+    });
+    op.erased = <span class="tok-kw">true</span>;
+    <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Success;
+  }
+};
+
+<span class="tok-com">// 模式 2：x * 1 -&gt; x  或  1 * x -&gt; x</span>
+<span class="tok-kw">struct</span> MulOneFold : <span class="tok-ty">RewritePattern</span> {
+  <span class="tok-kw">const</span> <span class="tok-kw">char</span> *patternName() <span class="tok-kw">const</span> <span class="tok-kw">override</span> { <span class="tok-kw">return</span> <span class="tok-str">&quot;mul-one-fold&quot;</span>; }
+
+  <span class="tok-ty">LogicalResult</span> matchAndRewrite(<span class="tok-ty">Block</span> &block, <span class="tok-ty">Operation</span> &op) <span class="tok-kw">override</span> {
+    <span class="tok-kw">if</span> (op.name != <span class="tok-str">&quot;mul&quot;</span>) <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Failure;
+
+    <span class="tok-kw">int</span> keep = -<span class="tok-num">1</span>;
+    <span class="tok-kw">if</span> (findConst(block, op.rhs) == <span class="tok-num">1</span>) {
+      keep = op.lhs;
+    } <span class="tok-kw">else</span> <span class="tok-kw">if</span> (findConst(block, op.lhs) == <span class="tok-num">1</span>) {
+      keep = op.rhs;
+    } <span class="tok-kw">else</span> {
+      <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Failure;
+    }
+
+    walk(block, [&](<span class="tok-ty">Operation</span> &user) {
+      <span class="tok-kw">if</span> (user.lhs == op.result) user.lhs = keep;
+      <span class="tok-kw">if</span> (user.rhs == op.result) user.rhs = keep;
+    });
+    op.erased = <span class="tok-kw">true</span>;
+    <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Success;
+  }
+};
+
+<span class="tok-com">// 贪心驱动器（类似 MLIR 的 applyPatternsAndFoldGreedily）：反复运行直到不动点</span>
+<span class="tok-kw">int</span> applyGreedy(<span class="tok-ty">Block</span> &block,
+                <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">RewritePattern</span>>> &patterns) {
+  <span class="tok-kw">int</span> totalFolds = <span class="tok-num">0</span>;
+  <span class="tok-kw">int</span> round = <span class="tok-num">0</span>;
+  <span class="tok-kw">bool</span> changed = <span class="tok-kw">true</span>;
+
+  <span class="tok-kw">while</span> (changed) {
+    changed = <span class="tok-kw">false</span>;
+    ++round;
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &p : patterns) {
+      <span class="tok-kw">for</span> (<span class="tok-ty">Operation</span> &op : block) {
+        <span class="tok-kw">if</span> (!op.erased &&
+            p->matchAndRewrite(block, op) == <span class="tok-ty">LogicalResult</span>::Success) {
+          <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  第 &quot;</span> << round << <span class="tok-str">&quot; 轮: 模式 &quot;</span> << p->patternName()
+                    << <span class="tok-str">&quot; 命中 %&quot;</span> << op.result << <span class="tok-str">&quot; -&gt; 已折叠\n&quot;</span>;
+          changed = <span class="tok-kw">true</span>;
+          ++totalFolds;
+        }
+      }
+    }
+  }
+  <span class="tok-kw">return</span> totalFolds;
+}
+
+<span class="tok-kw">void</span> printBlock(<span class="tok-kw">const</span> <span class="tok-ty">Block</span> &block) {
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op : block) {
+    <span class="tok-kw">if</span> (op.erased) <span class="tok-kw">continue</span>;
+    <span class="tok-kw">if</span> (op.name == <span class="tok-str">&quot;const&quot;</span>) {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  %&quot;</span> << op.result << <span class="tok-str">&quot; = const &quot;</span> << op.constVal << <span class="tok-str">&quot;\n&quot;</span>;
+    } <span class="tok-kw">else</span> {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  %&quot;</span> << op.result << <span class="tok-str">&quot; = &quot;</span> << op.name << <span class="tok-str">&quot; %&quot;</span> << op.lhs
+                << <span class="tok-str">&quot;, %&quot;</span> << op.rhs << <span class="tok-str">&quot;\n&quot;</span>;
+    }
+  }
+}
+
+<span class="tok-kw">int</span> countAlive(<span class="tok-kw">const</span> <span class="tok-ty">Block</span> &block) {
+  <span class="tok-kw">int</span> count = <span class="tok-num">0</span>;
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op : block) {
+    <span class="tok-kw">if</span> (!op.erased) ++count;
+  }
+  <span class="tok-kw">return</span> count;
+}
+
+}  <span class="tok-com">// namespace toy_rewrite</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_rewrite;
+
+  <span class="tok-com">// 构造一段待优化的 IR：</span>
+  <span class="tok-com">//   %0 = const 0</span>
+  <span class="tok-com">//   %1 = const 7</span>
+  <span class="tok-com">//   %2 = add %1, %0     &lt;-- 可折叠为 %1</span>
+  <span class="tok-com">//   %3 = mul %2, %1     &lt;-- %2 被替换为 %1，变成 mul %1, %1</span>
+  <span class="tok-com">//   %4 = const 1</span>
+  <span class="tok-com">//   %5 = mul %3, %4     &lt;-- 可折叠为 %3</span>
+  <span class="tok-ty">Block</span> block = {
+      {<span class="tok-num">0</span>, <span class="tok-str">&quot;const&quot;</span>, -<span class="tok-num">1</span>, -<span class="tok-num">1</span>, <span class="tok-num">0</span>, <span class="tok-kw">false</span>},
+      {<span class="tok-num">1</span>, <span class="tok-str">&quot;const&quot;</span>, -<span class="tok-num">1</span>, -<span class="tok-num">1</span>, <span class="tok-num">7</span>, <span class="tok-kw">false</span>},
+      {<span class="tok-num">2</span>, <span class="tok-str">&quot;add&quot;</span>, <span class="tok-num">1</span>, <span class="tok-num">0</span>, <span class="tok-num">0</span>, <span class="tok-kw">false</span>},
+      {<span class="tok-num">3</span>, <span class="tok-str">&quot;mul&quot;</span>, <span class="tok-num">2</span>, <span class="tok-num">1</span>, <span class="tok-num">0</span>, <span class="tok-kw">false</span>},
+      {<span class="tok-num">4</span>, <span class="tok-str">&quot;const&quot;</span>, -<span class="tok-num">1</span>, -<span class="tok-num">1</span>, <span class="tok-num">1</span>, <span class="tok-kw">false</span>},
+      {<span class="tok-num">5</span>, <span class="tok-str">&quot;mul&quot;</span>, <span class="tok-num">3</span>, <span class="tok-num">4</span>, <span class="tok-num">0</span>, <span class="tok-kw">false</span>},
+  };
+
+  <span class="tok-kw">int</span> beforeCount = countAlive(block);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 优化前 ==\n&quot;</span>;
+  printBlock(block);
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">RewritePattern</span>>> patterns;
+  patterns.push_back(<span class="tok-ty">std</span>::make_unique<AddZeroFold>());
+  patterns.push_back(<span class="tok-ty">std</span>::make_unique<MulOneFold>());
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 模式重写（跑到不动点）==\n&quot;</span>;
+  <span class="tok-kw">int</span> folds = applyGreedy(block, patterns);
+
+  <span class="tok-kw">int</span> afterCount = countAlive(block);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 优化后 ==\n&quot;</span>;
+  printBlock(block);
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n共折叠 &quot;</span> << folds << <span class="tok-str">&quot; 次；IR 从 &quot;</span> << beforeCount
+            << <span class="tok-str">&quot; 个操作缩减到 &quot;</span> << afterCount << <span class="tok-str">&quot; 个。\n&quot;</span>;
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L4_03_ownership_and_error.cpp" class="example-card" data-tier="L4"><h2 id="ex-L4_03_ownership_and_error">L4_03_ownership_and_error.cpp <span class="nav-pill pill-pre">L4</span></h2><p>L4_03_ownership_and_error.cpp —— L4.7：编译器代码的两条红线（RAII 所有权 + 无异常错误处理）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L4_03_ownership_and_error.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L4_03_ownership_and_error.cpp —— L4.7：编译器代码的两条红线（RAII 所有权 + 无异常错误处理）</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L4_03_ownership_and_error.cpp -o L4_03_ownership_and_error &amp;&amp; ./L4_03_ownership_and_error</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;</span>
+<span class="tok-prep">#include &lt;optional&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-kw">namespace</span> toy_raii {
+
+<span class="tok-com">// 1. 树状所有权：Module 拥有 Region，Region 拥有多个 Operation</span>
+<span class="tok-com">//    绝不手写 new / delete，全部交给 std::unique_ptr 自动释放！</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+  <span class="tok-kw">int</span> numOperands;
+
+  <span class="tok-ty">Operation</span>(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> n, <span class="tok-kw">int</span> k) : name(<span class="tok-ty">std</span>::move(n)), numOperands(k) {}
+  ~<span class="tok-ty">Operation</span>() { <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;    [析构] &quot;</span> << name << <span class="tok-str">&quot; 释放\n&quot;</span>; }
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Region</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Operation</span>>> ops;
+
+  <span class="tok-kw">void</span> add(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> name, <span class="tok-kw">int</span> nOps) {
+    ops.push_back(<span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Operation</span>>(<span class="tok-ty">std</span>::move(name), nOps));
+  }
+
+  ~<span class="tok-ty">Region</span>() {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [析构] Region 释放，里面 &quot;</span> << ops.size()
+              << <span class="tok-str">&quot; 个操作随之释放\n&quot;</span>;
+    <span class="tok-com">// 离开这里时，vector 自动销毁里面的每个 unique_ptr&lt;Operation&gt;</span>
+  }
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Module</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Region</span>> body;
+
+  <span class="tok-ty">Module</span>() : body(<span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Region</span>>()) {}
+  ~<span class="tok-ty">Module</span>() { <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;[析构] Module 释放\n&quot;</span>; }
+};
+
+<span class="tok-com">// 2. 失败用返回值表达，而不是 throw 异常（类似 MLIR 的 FailureOr&lt;T&gt;）</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> T>
+<span class="tok-kw">class</span> Result {
+  <span class="tok-ty">std</span>::<span class="tok-ty">optional</span><T> value_;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> error_;
+
+  Result() = <span class="tok-kw">default</span>;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">static</span> Result success(T v) {
+    Result r;
+    r.value_ = <span class="tok-ty">std</span>::move(v);
+    <span class="tok-kw">return</span> r;
+  }
+
+  <span class="tok-kw">static</span> Result failure(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> msg) {
+    Result r;
+    r.error_ = <span class="tok-ty">std</span>::move(msg);
+    <span class="tok-kw">return</span> r;
+  }
+
+  <span class="tok-kw">bool</span> ok() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> value_.has_value(); }
+  T &value() { <span class="tok-kw">return</span> *value_; }
+  <span class="tok-kw">const</span> T &value() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> *value_; }
+  <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &error() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> error_; }
+};
+
+Result<<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Module</span>>> buildModule(<span class="tok-kw">int</span> nOps) {
+  <span class="tok-kw">if</span> (nOps <= <span class="tok-num">0</span>) {
+    <span class="tok-kw">return</span> Result<<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Module</span>>>::failure(<span class="tok-str">&quot;操作数量必须为正数&quot;</span>);
+  }
+  <span class="tok-kw">auto</span> m = <span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Module</span>>();
+  <span class="tok-kw">for</span> (<span class="tok-kw">int</span> i = <span class="tok-num">0</span>; i < nOps; ++i) {
+    m->body->add(<span class="tok-str">&quot;arith.addi&quot;</span>, <span class="tok-num">2</span>);
+  }
+  <span class="tok-kw">return</span> Result<<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Module</span>>>::success(<span class="tok-ty">std</span>::move(m));
+}
+
+}  <span class="tok-com">// namespace toy_raii</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_raii;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 成功的构建（注意离开作用域时的析构顺序）==\n&quot;</span>;
+  {
+    <span class="tok-kw">auto</span> res = buildModule(<span class="tok-num">3</span>);
+    <span class="tok-kw">if</span> (res.ok()) {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  构建成功，操作数 = &quot;</span> << res.value()->body->ops.size()
+                << <span class="tok-str">&quot;\n&quot;</span>;
+    }
+  }  <span class="tok-com">// &lt;-- res 在此处离开作用域，自动触发 Module -&gt; Region -&gt; Operation 级联析构</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  —— 离开作用域，整棵 IR 自动释放，零泄漏\n&quot;</span>;
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 失败的构建：不抛异常，返回错误信息 ==\n&quot;</span>;
+  {
+    <span class="tok-kw">auto</span> bad = buildModule(<span class="tok-num">0</span>);
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  ok() = &quot;</span> << <span class="tok-ty">std</span>::boolalpha << bad.ok() << <span class="tok-str">&quot;\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  错误信息 = &quot;</span> << bad.error() << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 所有权只能移动，不能拷贝（编译器帮你拦错）==\n&quot;</span>;
+  {
+    <span class="tok-kw">auto</span> a = <span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Module</span>>();
+    <span class="tok-com">// auto c = a;  // &lt;-- 如果取消注释，编译器会直接报错：unique_ptr 禁止拷贝！</span>
+    <span class="tok-kw">auto</span> b = <span class="tok-ty">std</span>::move(a);  <span class="tok-com">// 所有权从 a 转移到 b</span>
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  移动后 a 是否为空: &quot;</span> << (a == <span class="tok-kw">nullptr</span> ? <span class="tok-str">&quot;是&quot;</span> : <span class="tok-str">&quot;否&quot;</span>) << <span class="tok-str">&quot;\n&quot;</span>;
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  移动后 b 是否持有 Module: &quot;</span> << (b != <span class="tok-kw">nullptr</span> ? <span class="tok-str">&quot;是&quot;</span> : <span class="tok-str">&quot;否&quot;</span>)
+              << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L4_04_nested_ir_and_builder.cpp" class="example-card" data-tier="L4"><h2 id="ex-L4_04_nested_ir_and_builder">L4_04_nested_ir_and_builder.cpp <span class="nav-pill pill-pre">L4</span></h2><p>L4_04_nested_ir_and_builder.cpp —— L4 设计思路补强：</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L4_04_nested_ir_and_builder.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L4_04_nested_ir_and_builder.cpp —— L4 设计思路补强：</span>
+<span class="tok-com">//   1. MLIR 的五层嵌套 IR（Operation -&gt; Region -&gt; Block -&gt; Operation）</span>
+<span class="tok-com">//   2. Operand（SSA 动态值）vs Attribute（编译期静态属性）+ Location（源码位置）</span>
+<span class="tok-com">//   3. OpBuilder（维护插入点 + create 创建操作）</span>
+<span class="tok-com">//   4. 递归 walk() 与 Def-Use 链（replaceAllUsesWith / RAUW）</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L4_04_nested_ir_and_builder.cpp -o L4_04_nested_ir_and_builder &amp;&amp; ./L4_04_nested_ir_and_builder</span>
+<span class="tok-prep">
+#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;map&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-kw">namespace</span> toy_mlir {
+
+<span class="tok-com">// 1. Location：源码位置（真实 MLIR 里几乎每次 builder.create&lt;Op&gt;(loc, ...) 都要传它）</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Location</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> file;
+  <span class="tok-kw">int</span> line;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> str() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> file + <span class="tok-str">&quot;:&quot;</span> + <span class="tok-ty">std</span>::to_string(line); }
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span>;
+<span class="tok-kw">struct</span> <span class="tok-ty">Block</span>;
+<span class="tok-kw">struct</span> <span class="tok-ty">Region</span>;
+
+<span class="tok-com">// 2. Value + Def-Use 链：每个值记录“谁定义了我”以及“哪些操作使用了我”</span>
+<span class="tok-kw">struct</span> ValueImpl {
+  <span class="tok-kw">unsigned</span> id;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> type;
+  <span class="tok-com">// Use 列表：记录 (使用者 Operation*, 第几个操作数槽位)</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::pair<<span class="tok-ty">Operation</span> *, <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span>>> uses;
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Value</span> {
+  ValueImpl *impl = <span class="tok-kw">nullptr</span>;
+  <span class="tok-kw">unsigned</span> id() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> impl->id; }
+  <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &type() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> impl->type; }
+};
+
+<span class="tok-com">// 3. Operation：既可以有 Operands（运行期 SSA 值）和 Attributes（编译期静态属性），</span>
+<span class="tok-com">//               还可以嵌套自己的 Regions（例如 func.func、scf.for、scf.if）！</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;
+  <span class="tok-ty">Location</span> loc;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> operands;                  <span class="tok-com">// 动态 SSA 输入</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">std</span>::<span class="tok-ty">string</span>> attrs;     <span class="tok-com">// 编译期静态属性（如常量值、步长、函数名）</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> results;                   <span class="tok-com">// 产生的 SSA 结果</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Region</span>>> regions; <span class="tok-com">// 嵌套子区域！</span>
+
+  <span class="tok-ty">Operation</span>(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> n, <span class="tok-ty">Location</span> l) : name(<span class="tok-ty">std</span>::move(n)), loc(<span class="tok-ty">std</span>::move(l)) {}
+
+  <span class="tok-com">// 添加一个操作数，并自动把自己登记到该 Value 的 Def-Use 链上</span>
+  <span class="tok-kw">void</span> addOperand(<span class="tok-ty">Value</span> v) {
+    <span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> slot = operands.size();
+    operands.push_back(v);
+    v.impl->uses.push_back({<span class="tok-kw">this</span>, slot});
+  }
+
+  <span class="tok-kw">void</span> setAttr(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &key, <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &val) {
+    attrs[key] = val;
+  }
+
+  <span class="tok-ty">Region</span> &addRegion();
+};
+
+<span class="tok-com">// 4. Block：基本块，按顺序持有一串 Operation</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Block</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Operation</span>>> ops;
+};
+
+<span class="tok-com">// 5. Region：区域，持有若干 Block（最常见是 1 个 Block）</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">Region</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">Block</span>>> blocks;
+
+  <span class="tok-ty">Block</span> &addBlock() {
+    blocks.push_back(<span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Block</span>>());
+    <span class="tok-kw">return</span> *blocks.back();
+  }
+};
+
+<span class="tok-kw">inline</span> <span class="tok-ty">Region</span> &<span class="tok-ty">Operation</span>::addRegion() {
+  regions.push_back(<span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Region</span>>());
+  <span class="tok-kw">return</span> *regions.back();
+}
+
+<span class="tok-com">// 6. RAUW（replaceAllUsesWith）：顺着 Def-Use 链直接修改所有使用者，不需要全局扫描！</span>
+<span class="tok-kw">void</span> replaceAllUsesWith(<span class="tok-ty">Value</span> oldVal, <span class="tok-ty">Value</span> newVal) {
+  <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> [userOp, slot] : oldVal.impl->uses) {
+    userOp->operands[slot] = newVal;
+    newVal.impl->uses.push_back({userOp, slot});
+  }
+  oldVal.impl->uses.clear();
+}
+
+<span class="tok-com">// 7. 递归 walk：因为 Operation 可以嵌套 Region -&gt; Block -&gt; Operation，</span>
+<span class="tok-com">//    用 walk 可以自动走完任意深度的嵌套树！</span>
+<span class="tok-kw">template</span> <<span class="tok-kw">typename</span> Func>
+<span class="tok-kw">void</span> walk(<span class="tok-ty">Operation</span> &op, Func &&fn) {
+  <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &region : op.regions) {
+    <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &block : region->blocks) {
+      <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &nestedOp : block->ops) {
+        walk(*nestedOp, fn);  <span class="tok-com">// 后序遍历（先子后父），这也是 MLIR walk 默认顺序</span>
+      }
+    }
+  }
+  fn(op);
+}
+
+<span class="tok-com">// 8. OpBuilder：MLIR 的“组装工人”，维护插入点并负责创建 Operation</span>
+<span class="tok-kw">class</span> <span class="tok-ty">OpBuilder</span> {
+  <span class="tok-ty">Block</span> *insertBlock_ = <span class="tok-kw">nullptr</span>;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><ValueImpl>> valuePool_;
+  <span class="tok-kw">unsigned</span> nextId_ = <span class="tok-num">0</span>;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">void</span> setInsertionPointToEnd(<span class="tok-ty">Block</span> *blk) { insertBlock_ = blk; }
+
+  <span class="tok-ty">Operation</span> *create(<span class="tok-ty">Location</span> loc, <span class="tok-ty">std</span>::<span class="tok-ty">string</span> opName,
+                    <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> &operands = {},
+                    <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>> &resultTypes = {},
+                    <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">std</span>::<span class="tok-ty">string</span>> &attrs = {}) {
+    <span class="tok-kw">auto</span> op = <span class="tok-ty">std</span>::make_unique<<span class="tok-ty">Operation</span>>(<span class="tok-ty">std</span>::move(opName), <span class="tok-ty">std</span>::move(loc));
+    <span class="tok-kw">for</span> (<span class="tok-ty">Value</span> v : operands) op->addOperand(v);
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &[k, v] : attrs) op->setAttr(k, v);
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &ty : resultTypes) {
+      valuePool_.push_back(<span class="tok-ty">std</span>::make_unique<ValueImpl>(ValueImpl{nextId_++, ty, {}}));
+      op->results.push_back(<span class="tok-ty">Value</span>{valuePool_.back().get()});
+    }
+    <span class="tok-ty">Operation</span> *raw = op.get();
+    <span class="tok-kw">if</span> (insertBlock_) {
+      insertBlock_->ops.push_back(<span class="tok-ty">std</span>::move(op));
+    }
+    <span class="tok-kw">return</span> raw;
+  }
+};
+
+<span class="tok-com">// 递归打印嵌套 IR</span>
+<span class="tok-kw">void</span> printOp(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op, <span class="tok-kw">int</span> indent = <span class="tok-num">0</span>) {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> pad(indent, <span class="tok-str">&#x27; &#x27;</span>);
+  <span class="tok-ty">std</span>::cout << pad;
+  <span class="tok-kw">if</span> (!op.results.empty()) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;%&quot;</span> << op.results[<span class="tok-num">0</span>].id() << <span class="tok-str">&quot; = &quot;</span>;
+  }
+  <span class="tok-ty">std</span>::cout << op.name;
+  <span class="tok-kw">if</span> (!op.operands.empty()) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;(&quot;</span>;
+    <span class="tok-kw">for</span> (<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> i = <span class="tok-num">0</span>; i < op.operands.size(); ++i) {
+      <span class="tok-kw">if</span> (i > <span class="tok-num">0</span>) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;%&quot;</span> << op.operands[i].id();
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;)&quot;</span>;
+  }
+  <span class="tok-kw">if</span> (!op.attrs.empty()) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot; {&quot;</span>;
+    <span class="tok-kw">bool</span> first = <span class="tok-kw">true</span>;
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &[k, v] : op.attrs) {
+      <span class="tok-kw">if</span> (!first) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+      <span class="tok-ty">std</span>::cout << k << <span class="tok-str">&quot; = &quot;</span> << v;
+      first = <span class="tok-kw">false</span>;
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;}&quot;</span>;
+  }
+  <span class="tok-kw">if</span> (!op.results.empty()) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot; : &quot;</span> << op.results[<span class="tok-num">0</span>].type();
+  }
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  // loc(&quot;</span> << op.loc.str() << <span class="tok-str">&quot;)&quot;</span>;
+
+  <span class="tok-kw">if</span> (op.regions.empty()) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n&quot;</span>;
+    <span class="tok-kw">return</span>;
+  }
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot; {\n&quot;</span>;
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &region : op.regions) {
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &block : region->blocks) {
+      <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &nested : block->ops) {
+        printOp(*nested, indent + <span class="tok-num">2</span>);
+      }
+    }
+  }
+  <span class="tok-ty">std</span>::cout << pad << <span class="tok-str">&quot;}\n&quot;</span>;
+}
+
+}  <span class="tok-com">// namespace toy_mlir</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_mlir;
+
+  <span class="tok-ty">OpBuilder</span> builder;
+
+  <span class="tok-com">// 顶层 Operation：func.func（在 MLIR 里，函数本身也是一个带 Region 的 Operation！）</span>
+  <span class="tok-ty">Operation</span> funcOp(<span class="tok-str">&quot;func.func&quot;</span>, {<span class="tok-str">&quot;demo.py&quot;</span>, <span class="tok-num">1</span>});
+  funcOp.setAttr(<span class="tok-str">&quot;sym_name&quot;</span>, <span class="tok-str">&quot;@loop_demo&quot;</span>);
+  <span class="tok-ty">Block</span> &funcBody = funcOp.addRegion().addBlock();
+
+  <span class="tok-com">// 用 OpBuilder 在函数体末尾依次插入指令</span>
+  builder.setInsertionPointToEnd(&funcBody);
+  <span class="tok-ty">Operation</span> *c1 = builder.create({<span class="tok-str">&quot;demo.py&quot;</span>, <span class="tok-num">2</span>}, <span class="tok-str">&quot;arith.constant&quot;</span>, {}, {<span class="tok-str">&quot;i32&quot;</span>},
+                                 {{<span class="tok-str">&quot;value&quot;</span>, <span class="tok-str">&quot;1&quot;</span>}});
+  <span class="tok-ty">Operation</span> *c2 = builder.create({<span class="tok-str">&quot;demo.py&quot;</span>, <span class="tok-num">3</span>}, <span class="tok-str">&quot;arith.constant&quot;</span>, {}, {<span class="tok-str">&quot;i32&quot;</span>},
+                                 {{<span class="tok-str">&quot;value&quot;</span>, <span class="tok-str">&quot;2&quot;</span>}});
+  <span class="tok-ty">Operation</span> *c99 = builder.create({<span class="tok-str">&quot;demo.py&quot;</span>, <span class="tok-num">4</span>}, <span class="tok-str">&quot;arith.constant&quot;</span>, {}, {<span class="tok-str">&quot;i32&quot;</span>},
+                                  {{<span class="tok-str">&quot;value&quot;</span>, <span class="tok-str">&quot;99&quot;</span>}});
+
+  <span class="tok-com">// 嵌套 Operation：scf.for（循环也是 Operation，内部再嵌一个 Region -&gt; Block！）</span>
+  <span class="tok-ty">Operation</span> *forOp = builder.create({<span class="tok-str">&quot;demo.py&quot;</span>, <span class="tok-num">5</span>}, <span class="tok-str">&quot;scf.for&quot;</span>, {}, {},
+                                    {{<span class="tok-str">&quot;lower&quot;</span>, <span class="tok-str">&quot;0&quot;</span>}, {<span class="tok-str">&quot;upper&quot;</span>, <span class="tok-str">&quot;4&quot;</span>}, {<span class="tok-str">&quot;step&quot;</span>, <span class="tok-str">&quot;1&quot;</span>}});
+  <span class="tok-ty">Block</span> &loopBody = forOp->addRegion().addBlock();
+
+  <span class="tok-com">// 把 OpBuilder 的插入点切换到循环体内部</span>
+  builder.setInsertionPointToEnd(&loopBody);
+  builder.create({<span class="tok-str">&quot;demo.py&quot;</span>, <span class="tok-num">6</span>}, <span class="tok-str">&quot;arith.addi&quot;</span>,
+                 {c1->results[<span class="tok-num">0</span>], c2->results[<span class="tok-num">0</span>]}, {<span class="tok-str">&quot;i32&quot;</span>});
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 1. OpBuilder 构建出的嵌套 IR（注意 Attribute vs Operand 与 loc）==\n&quot;</span>;
+  printOp(funcOp);
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 2. 递归 walk（后序遍历：自动深入 scf.for 内部，无需手写递归）==\n&quot;</span>;
+  walk(funcOp, [](<span class="tok-ty">Operation</span> &op) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  visit: &quot;</span> << op.name << <span class="tok-str">&quot; @ &quot;</span> << op.loc.str() << <span class="tok-str">&quot;\n&quot;</span>;
+  });
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 3. Def-Use 链 RAUW：把所有用到 %0 的地方 O(uses) 直接替换成 %2 ==\n&quot;</span>;
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  替换前 %0 的使用者数量 = &quot;</span> << c1->results[<span class="tok-num">0</span>].impl->uses.size()
+            << <span class="tok-str">&quot;\n&quot;</span>;
+  replaceAllUsesWith(c1->results[<span class="tok-num">0</span>], c99->results[<span class="tok-num">0</span>]);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  替换后 %0 的使用者数量 = &quot;</span> << c1->results[<span class="tok-num">0</span>].impl->uses.size()
+            << <span class="tok-str">&quot;，%2 的使用者数量 = &quot;</span> << c99->results[<span class="tok-num">0</span>].impl->uses.size() << <span class="tok-str">&quot;\n&quot;</span>;
+  printOp(funcOp);
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="L5_01_progressive_lowering.cpp" class="example-card" data-tier="L5"><h2 id="ex-L5_01_progressive_lowering">L5_01_progressive_lowering.cpp <span class="nav-pill pill-pre">L5</span></h2><p>L5_01_progressive_lowering.cpp —— L5 核心实战：迷你渐进式降级（Progressive Lowering）与 Dialect Conversion 引擎</p><div class="code-block"><div class="code-block-header"><span class="code-lang">C++17 · L5_01_progressive_lowering.cpp</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// L5_01_progressive_lowering.cpp —— L5 核心实战：迷你渐进式降级（Progressive Lowering）与 Dialect Conversion 引擎</span>
+<span class="tok-com">// 零依赖模拟 MLIR 降级四大件：</span>
+<span class="tok-com">//   1. ConversionTarget（Legal / Illegal / DynamicallyLegal 合法性声明）</span>
+<span class="tok-com">//   2. TypeConverter（跨层类型转换：vec&lt;4xi32&gt; -&gt; memref&lt;4xi32&gt; -&gt; !llvm.ptr）</span>
+<span class="tok-com">//   3. OpConversionPattern + OpAdaptor（从 adaptor 拿转换后的新类型操作数！）</span>
+<span class="tok-com">//   4. Partial / Full Conversion + builtin.unrealized_conversion_cast + reconcileUnrealizedCasts</span>
+<span class="tok-com">// 编译运行：g++ -std=c++17 -O2 -Wall -Wextra L5_01_progressive_lowering.cpp -o L5_01_progressive_lowering &amp;&amp; ./L5_01_progressive_lowering</span>
+<span class="tok-prep">
+#include &lt;functional&gt;</span>
+<span class="tok-prep">#include &lt;iostream&gt;</span>
+<span class="tok-prep">#include &lt;map&gt;</span>
+<span class="tok-prep">#include &lt;memory&gt;</span>
+<span class="tok-prep">#include &lt;set&gt;</span>
+<span class="tok-prep">#include &lt;string&gt;</span>
+<span class="tok-prep">#include &lt;utility&gt;</span>
+<span class="tok-prep">#include &lt;vector&gt;</span>
+
+<span class="tok-kw">namespace</span> toy_lowering {
+
+<span class="tok-kw">enum</span> <span class="tok-kw">class</span> <span class="tok-ty">LogicalResult</span> { Success, Failure };
+<span class="tok-kw">inline</span> <span class="tok-kw">bool</span> succeeded(<span class="tok-ty">LogicalResult</span> r) { <span class="tok-kw">return</span> r == <span class="tok-ty">LogicalResult</span>::Success; }
+<span class="tok-kw">inline</span> <span class="tok-kw">bool</span> failed(<span class="tok-ty">LogicalResult</span> r) { <span class="tok-kw">return</span> r == <span class="tok-ty">LogicalResult</span>::Failure; }
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Value</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> name;  <span class="tok-com">// 如 &quot;%0&quot;</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> type;  <span class="tok-com">// 如 &quot;vec&lt;4xi32&gt;&quot; / &quot;memref&lt;4xi32&gt;&quot; / &quot;!llvm.ptr&quot;</span>
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">Operation</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> dialect;  <span class="tok-com">// 如 &quot;high&quot;, &quot;mid&quot;, &quot;low&quot;, &quot;func&quot;, &quot;builtin&quot;</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> opName;   <span class="tok-com">// 如 &quot;const&quot;, &quot;vec_add&quot;, &quot;loop_add&quot;, &quot;llvm_add&quot;, &quot;return&quot;</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> operands;
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> results;
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> fullName() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> dialect + <span class="tok-str">&quot;.&quot;</span> + opName; }
+};
+
+<span class="tok-kw">using</span> <span class="tok-ty">Block</span> = <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Operation</span>>;
+
+<span class="tok-kw">void</span> printBlock(<span class="tok-kw">const</span> <span class="tok-ty">Block</span> &block) {
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &op : block) {
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  &quot;</span>;
+    <span class="tok-kw">if</span> (!op.results.empty()) {
+      <span class="tok-ty">std</span>::cout << op.results[<span class="tok-num">0</span>].name << <span class="tok-str">&quot; = &quot;</span>;
+    }
+    <span class="tok-ty">std</span>::cout << op.fullName() << <span class="tok-str">&quot;(&quot;</span>;
+    <span class="tok-kw">for</span> (<span class="tok-ty">std</span>::<span class="tok-ty">size_t</span> i = <span class="tok-num">0</span>; i < op.operands.size(); ++i) {
+      <span class="tok-kw">if</span> (i > <span class="tok-num">0</span>) <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;, &quot;</span>;
+      <span class="tok-ty">std</span>::cout << op.operands[i].name << <span class="tok-str">&quot; : &quot;</span> << op.operands[i].type;
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;)&quot;</span>;
+    <span class="tok-kw">if</span> (!op.results.empty()) {
+      <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot; -&gt; &quot;</span> << op.results[<span class="tok-num">0</span>].type;
+    }
+    <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n&quot;</span>;
+  }
+}
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 1. TypeConverter：负责把旧方言类型映射成新方言类型</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">class</span> <span class="tok-ty">TypeConverter</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">std</span>::<span class="tok-ty">string</span>> rules_;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">void</span> addConversion(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> fromType, <span class="tok-ty">std</span>::<span class="tok-ty">string</span> toType) {
+    rules_[<span class="tok-ty">std</span>::move(fromType)] = <span class="tok-ty">std</span>::move(toType);
+  }
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> convertType(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &ty) <span class="tok-kw">const</span> {
+    <span class="tok-kw">auto</span> it = rules_.find(ty);
+    <span class="tok-kw">return</span> (it != rules_.end()) ? it->second : ty;
+  }
+
+  <span class="tok-kw">bool</span> isLegalType(<span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &ty) <span class="tok-kw">const</span> {
+    <span class="tok-kw">return</span> rules_.find(ty) == rules_.end();
+  }
+};
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 2. ConversionTarget：声明哪些方言合法、哪些非法、哪些按条件动态合法</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">class</span> <span class="tok-ty">ConversionTarget</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">set</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>> legalDialects_;
+  <span class="tok-ty">std</span>::<span class="tok-ty">set</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>> illegalDialects_;
+  <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">std</span>::function<<span class="tok-kw">bool</span>(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &)>> dynamicLegality_;
+
+ <span class="tok-kw">public</span>:
+  <span class="tok-kw">void</span> addLegalDialect(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> d) { legalDialects_.insert(<span class="tok-ty">std</span>::move(d)); }
+  <span class="tok-kw">void</span> addIllegalDialect(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> d) { illegalDialects_.insert(<span class="tok-ty">std</span>::move(d)); }
+  <span class="tok-kw">void</span> addDynamicallyLegalOp(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> fullOpName,
+                             <span class="tok-ty">std</span>::function<<span class="tok-kw">bool</span>(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &)> pred) {
+    dynamicLegality_[<span class="tok-ty">std</span>::move(fullOpName)] = <span class="tok-ty">std</span>::move(pred);
+  }
+
+  <span class="tok-kw">bool</span> isLegal(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op) <span class="tok-kw">const</span> {
+    <span class="tok-com">// 胶水转换操作在局部降级期间允许暂时存在</span>
+    <span class="tok-kw">if</span> (op.fullName() == <span class="tok-str">&quot;builtin.unrealized_conversion_cast&quot;</span>) <span class="tok-kw">return</span> <span class="tok-kw">true</span>;
+    <span class="tok-kw">auto</span> dynIt = dynamicLegality_.find(op.fullName());
+    <span class="tok-kw">if</span> (dynIt != dynamicLegality_.end()) {
+      <span class="tok-kw">return</span> dynIt->second(op);
+    }
+    <span class="tok-kw">if</span> (illegalDialects_.count(op.dialect)) <span class="tok-kw">return</span> <span class="tok-kw">false</span>;
+    <span class="tok-kw">if</span> (legalDialects_.count(op.dialect)) <span class="tok-kw">return</span> <span class="tok-kw">true</span>;
+    <span class="tok-kw">return</span> <span class="tok-kw">false</span>;
+  }
+};
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 3. OpAdaptor &amp; OpConversionPattern：</span>
+<span class="tok-com">//    关键设计：matchAndRewrite 收到的是 adaptor（已转换好类型的新操作数），</span>
+<span class="tok-com">//    而不是直接去读旧 op.operands！</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">struct</span> <span class="tok-ty">OpAdaptor</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> convertedOperands;
+  <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> &getOperands() <span class="tok-kw">const</span> { <span class="tok-kw">return</span> convertedOperands; }
+};
+
+<span class="tok-kw">class</span> ConversionRewriter {
+  <span class="tok-ty">Block</span> &outBlock_;
+  <span class="tok-kw">int</span> &castCounter_;
+
+ <span class="tok-kw">public</span>:
+  ConversionRewriter(<span class="tok-ty">Block</span> &out, <span class="tok-kw">int</span> &counter)
+      : outBlock_(out), castCounter_(counter) {}
+
+  <span class="tok-kw">void</span> emitOp(<span class="tok-ty">Operation</span> op) { outBlock_.push_back(<span class="tok-ty">std</span>::move(op)); }
+
+  <span class="tok-com">// 当新旧方言混用、类型暂时衔接不上时，自动插一个 unrealized_conversion_cast 胶水</span>
+  <span class="tok-ty">Value</span> materializeCast(<span class="tok-kw">const</span> <span class="tok-ty">Value</span> &input, <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> &targetType) {
+    <span class="tok-ty">Value</span> out{<span class="tok-str">&quot;%cast&quot;</span> + <span class="tok-ty">std</span>::to_string(castCounter_++), targetType};
+    outBlock_.push_back(
+        <span class="tok-ty">Operation</span>{<span class="tok-str">&quot;builtin&quot;</span>, <span class="tok-str">&quot;unrealized_conversion_cast&quot;</span>, {input}, {out}});
+    <span class="tok-kw">return</span> out;
+  }
+};
+
+<span class="tok-kw">struct</span> <span class="tok-ty">OpConversionPattern</span> {
+  <span class="tok-kw">virtual</span> ~<span class="tok-ty">OpConversionPattern</span>() = <span class="tok-kw">default</span>;
+  <span class="tok-kw">virtual</span> <span class="tok-ty">std</span>::<span class="tok-ty">string</span> targetOpName() <span class="tok-kw">const</span> = <span class="tok-num">0</span>;
+  <span class="tok-kw">virtual</span> <span class="tok-ty">LogicalResult</span> matchAndRewrite(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op,
+                                        <span class="tok-kw">const</span> <span class="tok-ty">OpAdaptor</span> &adaptor,
+                                        <span class="tok-kw">const</span> <span class="tok-ty">TypeConverter</span> &converter,
+                                        ConversionRewriter &rewriter) <span class="tok-kw">const</span> = <span class="tok-num">0</span>;
+};
+
+<span class="tok-com">// 通用一对一降级模板：演示 L1 模板 + L4 OpConversionPattern 的结合！</span>
+<span class="tok-kw">struct</span> SimpleOpLowering : <span class="tok-ty">OpConversionPattern</span> {
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> fromFullName;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> toDialect;
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> toOpName;
+
+  SimpleOpLowering(<span class="tok-ty">std</span>::<span class="tok-ty">string</span> from, <span class="tok-ty">std</span>::<span class="tok-ty">string</span> d, <span class="tok-ty">std</span>::<span class="tok-ty">string</span> n)
+      : fromFullName(<span class="tok-ty">std</span>::move(from)),
+        toDialect(<span class="tok-ty">std</span>::move(d)),
+        toOpName(<span class="tok-ty">std</span>::move(n)) {}
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">string</span> targetOpName() <span class="tok-kw">const</span> <span class="tok-kw">override</span> { <span class="tok-kw">return</span> fromFullName; }
+
+  <span class="tok-ty">LogicalResult</span> matchAndRewrite(<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op, <span class="tok-kw">const</span> <span class="tok-ty">OpAdaptor</span> &adaptor,
+                                <span class="tok-kw">const</span> <span class="tok-ty">TypeConverter</span> &converter,
+                                ConversionRewriter &rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span> {
+    <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">Value</span>> newResults;
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &r : op.results) {
+      newResults.push_back({r.name, converter.convertType(r.type)});
+    }
+    <span class="tok-com">// 核心：用 adaptor.getOperands()（类型已转换），而不是旧的 op.operands！</span>
+    rewriter.emitOp(
+        <span class="tok-ty">Operation</span>{toDialect, toOpName, adaptor.getOperands(), newResults});
+    <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Success;
+  }
+};
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 4. 驱动器：applyConversion（支持 Partial / Full 两种模式）</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-ty">LogicalResult</span> applyConversion(
+    <span class="tok-ty">Block</span> &block, <span class="tok-kw">const</span> <span class="tok-ty">ConversionTarget</span> &target, <span class="tok-kw">const</span> <span class="tok-ty">TypeConverter</span> &converter,
+    <span class="tok-kw">const</span> <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">OpConversionPattern</span>>> &patterns,
+    <span class="tok-kw">bool</span> fullConversion, <span class="tok-kw">int</span> &globalCastId) {
+  <span class="tok-ty">Block</span> nextBlock;
+  ConversionRewriter rewriter(nextBlock, globalCastId);
+
+  <span class="tok-com">// 记录每个 SSA 值经过本趟转换后变成的新 Value（含新类型）</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">Value</span>> valueMapping;
+
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &op : block) {
+    <span class="tok-kw">if</span> (target.isLegal(op)) {
+      <span class="tok-com">// 合法操作保留；但若它的输入已经被上游降级成新类型，</span>
+      <span class="tok-com">// 局部降级（Partial）会自动插入 unrealized_conversion_cast 胶水！</span>
+      <span class="tok-ty">Operation</span> kept = op;
+      <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &operand : kept.operands) {
+        <span class="tok-kw">auto</span> it = valueMapping.find(operand.name);
+        <span class="tok-kw">if</span> (it != valueMapping.end() && it->second.type != operand.type) {
+          operand = rewriter.materializeCast(it->second, operand.type);
+        }
+      }
+      nextBlock.push_back(<span class="tok-ty">std</span>::move(kept));
+      <span class="tok-kw">continue</span>;
+    }
+
+    <span class="tok-com">// 非法操作：先为它准备 OpAdaptor（把输入转换成新类型，需要时插胶水）</span>
+    <span class="tok-ty">OpAdaptor</span> adaptor;
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &operand : op.operands) {
+      <span class="tok-ty">Value</span> cur = operand;
+      <span class="tok-kw">auto</span> it = valueMapping.find(operand.name);
+      <span class="tok-kw">if</span> (it != valueMapping.end()) cur = it->second;
+
+      <span class="tok-ty">std</span>::<span class="tok-ty">string</span> desiredTy = converter.convertType(cur.type);
+      <span class="tok-kw">if</span> (cur.type != desiredTy) {
+        cur = rewriter.materializeCast(cur, desiredTy);
+      }
+      adaptor.convertedOperands.push_back(cur);
+    }
+
+    <span class="tok-kw">bool</span> rewritten = <span class="tok-kw">false</span>;
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &pat : patterns) {
+      <span class="tok-kw">if</span> (pat->targetOpName() == op.fullName() &&
+          succeeded(pat->matchAndRewrite(op, adaptor, converter, rewriter))) {
+        rewritten = <span class="tok-kw">true</span>;
+        <span class="tok-kw">if</span> (!op.results.empty()) {
+          <span class="tok-kw">const</span> <span class="tok-kw">auto</span> &emitted = nextBlock.back();
+          <span class="tok-kw">if</span> (!emitted.results.empty()) {
+            valueMapping[op.results[<span class="tok-num">0</span>].name] = emitted.results[<span class="tok-num">0</span>];
+          }
+        }
+        <span class="tok-kw">break</span>;
+      }
+    }
+
+    <span class="tok-kw">if</span> (!rewritten) {
+      <span class="tok-kw">if</span> (fullConversion) {
+        <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  [转换失败] FullConversion 发现无法降级的非法操作: &quot;</span>
+                  << op.fullName() << <span class="tok-str">&quot;\n&quot;</span>;
+        <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Failure;
+      }
+      nextBlock.push_back(op);
+    }
+  }
+
+  block = <span class="tok-ty">std</span>::move(nextBlock);
+  <span class="tok-kw">return</span> <span class="tok-ty">LogicalResult</span>::Success;
+}
+
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-com">// 5. 模拟 --reconcile-unrealized-casts：</span>
+<span class="tok-com">//    追踪整条 cast 链，如果绕了一圈又回到原始类型（如 !llvm.ptr -&gt; memref -&gt; vec -&gt; !llvm.ptr），</span>
+<span class="tok-com">//    直接绕过整条链复用源值，并删除所有不再被使用的死胶水 cast！</span>
+<span class="tok-com">// ============================================================================</span>
+<span class="tok-kw">int</span> reconcileUnrealizedCasts(<span class="tok-ty">Block</span> &block) {
+  <span class="tok-com">// 1. 记录每个 cast 输出 -&gt; 它的输入 Value</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">Value</span>> castSource;
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &op : block) {
+    <span class="tok-kw">if</span> (op.fullName() == <span class="tok-str">&quot;builtin.unrealized_conversion_cast&quot;</span>) {
+      castSource[op.results[<span class="tok-num">0</span>].name] = op.operands[<span class="tok-num">0</span>];
+    }
+  }
+
+  <span class="tok-com">// 2. 沿链回溯：如果某个 cast 的最终源值与自己类型完全一致，则可以直接跳过整条链</span>
+  <span class="tok-ty">std</span>::<span class="tok-ty">map</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>, <span class="tok-ty">Value</span>> shortcut;
+  <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &op : block) {
+    <span class="tok-kw">if</span> (op.fullName() != <span class="tok-str">&quot;builtin.unrealized_conversion_cast&quot;</span>) <span class="tok-kw">continue</span>;
+    <span class="tok-kw">const</span> <span class="tok-ty">Value</span> &out = op.results[<span class="tok-num">0</span>];
+    <span class="tok-ty">Value</span> cur = op.operands[<span class="tok-num">0</span>];
+    <span class="tok-kw">while</span> (castSource.count(cur.name)) {
+      cur = castSource[cur.name];
+    }
+    <span class="tok-kw">if</span> (cur.type == out.type) {
+      shortcut[out.name] = cur;
+    }
+  }
+
+  <span class="tok-com">// 3. 把非 cast 操作里用到可抵消 cast 的地方直接改成源值</span>
+  <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &op : block) {
+    <span class="tok-kw">if</span> (op.fullName() == <span class="tok-str">&quot;builtin.unrealized_conversion_cast&quot;</span>) <span class="tok-kw">continue</span>;
+    <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &operand : op.operands) {
+      <span class="tok-kw">auto</span> it = shortcut.find(operand.name);
+      <span class="tok-kw">if</span> (it != shortcut.end()) {
+        operand = it->second;
+      }
+    }
+  }
+
+  <span class="tok-com">// 4. 反复清理没有任何非死操作使用的 unrealized_conversion_cast（死代码消除）</span>
+  <span class="tok-kw">int</span> removed = <span class="tok-num">0</span>;
+  <span class="tok-kw">bool</span> changed = <span class="tok-kw">true</span>;
+  <span class="tok-kw">while</span> (changed) {
+    changed = <span class="tok-kw">false</span>;
+    <span class="tok-ty">std</span>::<span class="tok-ty">set</span><<span class="tok-ty">std</span>::<span class="tok-ty">string</span>> usedNames;
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &op : block) {
+      <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &operand : op.operands) usedNames.insert(operand.name);
+    }
+    <span class="tok-ty">Block</span> next;
+    <span class="tok-kw">for</span> (<span class="tok-kw">auto</span> &op : block) {
+      <span class="tok-kw">if</span> (op.fullName() == <span class="tok-str">&quot;builtin.unrealized_conversion_cast&quot;</span> &&
+          !usedNames.count(op.results[<span class="tok-num">0</span>].name)) {
+        ++removed;
+        changed = <span class="tok-kw">true</span>;
+        <span class="tok-kw">continue</span>;
+      }
+      next.push_back(<span class="tok-ty">std</span>::move(op));
+    }
+    block = <span class="tok-ty">std</span>::move(next);
+  }
+  <span class="tok-kw">return</span> removed;
+}
+
+}  <span class="tok-com">// namespace toy_lowering</span>
+
+<span class="tok-kw">int</span> main() {
+  <span class="tok-kw">using</span> <span class="tok-kw">namespace</span> toy_lowering;
+
+  <span class="tok-kw">int</span> globalCastId = <span class="tok-num">0</span>;
+
+  <span class="tok-com">// 初始高层 IR：全部在 high 方言，类型为 vec&lt;4xi32&gt;</span>
+  <span class="tok-ty">Block</span> ir = {
+      {<span class="tok-str">&quot;high&quot;</span>, <span class="tok-str">&quot;const&quot;</span>, {}, {{<span class="tok-str">&quot;%0&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}},
+      {<span class="tok-str">&quot;high&quot;</span>, <span class="tok-str">&quot;const&quot;</span>, {}, {{<span class="tok-str">&quot;%1&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}},
+      {<span class="tok-str">&quot;high&quot;</span>, <span class="tok-str">&quot;vec_add&quot;</span>, {{<span class="tok-str">&quot;%0&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}, {<span class="tok-str">&quot;%1&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}, {{<span class="tok-str">&quot;%2&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}},
+      {<span class="tok-str">&quot;func&quot;</span>, <span class="tok-str">&quot;return&quot;</span>, {{<span class="tok-str">&quot;%2&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}, {}},
+  };
+
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;== 0. 初始高层 IR（high 方言，操作 vec&lt;4xi32&gt;）==\n&quot;</span>;
+  printBlock(ir);
+
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-com">// 第 1 趟：Partial Conversion（high -&gt; mid；func.return 暂时保持 vec&lt;4xi32&gt;）</span>
+  <span class="tok-com">// 观察框架自动在 mid 和 func.return 之间插入 1 个 unrealized_conversion_cast 胶水！</span>
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-ty">TypeConverter</span> stage1Conv;
+  stage1Conv.addConversion(<span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>, <span class="tok-str">&quot;memref&lt;4xi32&gt;&quot;</span>);
+
+  <span class="tok-ty">ConversionTarget</span> stage1Target;
+  stage1Target.addIllegalDialect(<span class="tok-str">&quot;high&quot;</span>);
+  stage1Target.addLegalDialect(<span class="tok-str">&quot;mid&quot;</span>);
+  stage1Target.addLegalDialect(<span class="tok-str">&quot;func&quot;</span>);  <span class="tok-com">// 第 1 趟暂时保留 func.return 原样</span>
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">OpConversionPattern</span>>> stage1Patterns;
+  stage1Patterns.push_back(
+      <span class="tok-ty">std</span>::make_unique<SimpleOpLowering>(<span class="tok-str">&quot;high.const&quot;</span>, <span class="tok-str">&quot;mid&quot;</span>, <span class="tok-str">&quot;alloc_const&quot;</span>));
+  stage1Patterns.push_back(
+      <span class="tok-ty">std</span>::make_unique<SimpleOpLowering>(<span class="tok-str">&quot;high.vec_add&quot;</span>, <span class="tok-str">&quot;mid&quot;</span>, <span class="tok-str">&quot;loop_add&quot;</span>));
+
+  applyConversion(ir, stage1Target, stage1Conv, stage1Patterns,
+                  <span class="tok-com">/*full=*/</span><span class="tok-kw">false</span>, globalCastId);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 1. 第 1 趟局部降级后（high -&gt; mid；自动插入胶水 cast 衔接 func.return）==\n&quot;</span>;
+  printBlock(ir);
+
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-com">// 第 2 趟：Full Conversion（mid -&gt; low + 动态合法性驱动 func.return 降级到 !llvm.ptr）</span>
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-ty">TypeConverter</span> stage2Conv;
+  stage2Conv.addConversion(<span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>, <span class="tok-str">&quot;!llvm.ptr&quot;</span>);
+  stage2Conv.addConversion(<span class="tok-str">&quot;memref&lt;4xi32&gt;&quot;</span>, <span class="tok-str">&quot;!llvm.ptr&quot;</span>);
+
+  <span class="tok-ty">ConversionTarget</span> stage2Target;
+  stage2Target.addIllegalDialect(<span class="tok-str">&quot;mid&quot;</span>);
+  stage2Target.addLegalDialect(<span class="tok-str">&quot;low&quot;</span>);
+  <span class="tok-com">// DynamicallyLegal：func.return 只有当所有操作数类型合法（已是 !llvm.ptr）时才合法！</span>
+  stage2Target.addDynamicallyLegalOp(<span class="tok-str">&quot;func.return&quot;</span>, [&](<span class="tok-kw">const</span> <span class="tok-ty">Operation</span> &op) {
+    <span class="tok-kw">for</span> (<span class="tok-kw">const</span> <span class="tok-kw">auto</span> &v : op.operands) {
+      <span class="tok-kw">if</span> (!stage2Conv.isLegalType(v.type)) <span class="tok-kw">return</span> <span class="tok-kw">false</span>;
+    }
+    <span class="tok-kw">return</span> <span class="tok-kw">true</span>;
+  });
+
+  <span class="tok-ty">std</span>::<span class="tok-ty">vector</span><<span class="tok-ty">std</span>::<span class="tok-ty">unique_ptr</span><<span class="tok-ty">OpConversionPattern</span>>> stage2Patterns;
+  stage2Patterns.push_back(
+      <span class="tok-ty">std</span>::make_unique<SimpleOpLowering>(<span class="tok-str">&quot;mid.alloc_const&quot;</span>, <span class="tok-str">&quot;low&quot;</span>, <span class="tok-str">&quot;llvm_const&quot;</span>));
+  stage2Patterns.push_back(
+      <span class="tok-ty">std</span>::make_unique<SimpleOpLowering>(<span class="tok-str">&quot;mid.loop_add&quot;</span>, <span class="tok-str">&quot;low&quot;</span>, <span class="tok-str">&quot;llvm_add&quot;</span>));
+  stage2Patterns.push_back(
+      <span class="tok-ty">std</span>::make_unique<SimpleOpLowering>(<span class="tok-str">&quot;func.return&quot;</span>, <span class="tok-str">&quot;func&quot;</span>, <span class="tok-str">&quot;return&quot;</span>));
+
+  applyConversion(ir, stage2Target, stage2Conv, stage2Patterns,
+                  <span class="tok-com">/*full=*/</span><span class="tok-kw">true</span>, globalCastId);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 2. 第 2 趟全量降级后（mid -&gt; low；出现可首尾抵消的胶水 cast 链）==\n&quot;</span>;
+  printBlock(ir);
+
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-com">// 第 3 步：--reconcile-unrealized-casts 撕掉所有互逆胶水，得到纯净底层 IR！</span>
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-kw">int</span> removed = reconcileUnrealizedCasts(ir);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 3. 运行 reconcile-unrealized-casts 后（成功消除 &quot;</span>
+            << removed << <span class="tok-str">&quot; 个胶水 cast！）==\n&quot;</span>;
+  printBlock(ir);
+
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-com">// 第 4 步（反例演示）：漏写降级 Pattern 时，FullConversion 严格拦截报错！</span>
+  <span class="tok-com">// --------------------------------------------------------------------------</span>
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;\n== 4. 反例：故意漏写降级规则时，FullConversion 自动拦截 ==\n&quot;</span>;
+  <span class="tok-ty">Block</span> badIR = {
+      {<span class="tok-str">&quot;high&quot;</span>, <span class="tok-str">&quot;unknown_op&quot;</span>, {{<span class="tok-str">&quot;%x&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}, {{<span class="tok-str">&quot;%y&quot;</span>, <span class="tok-str">&quot;vec&lt;4xi32&gt;&quot;</span>}}},
+  };
+  <span class="tok-kw">auto</span> res = applyConversion(badIR, stage1Target, stage1Conv, stage1Patterns,
+                             <span class="tok-com">/*full=*/</span><span class="tok-kw">true</span>, globalCastId);
+  <span class="tok-ty">std</span>::cout << <span class="tok-str">&quot;  applyFullConversion 结果: &quot;</span>
+            << (failed(res) ? <span class="tok-str">&quot;Failure (成功拦住漏降级的非法操作!)&quot;</span> : <span class="tok-str">&quot;Success&quot;</span>)
+            << <span class="tok-str">&quot;\n&quot;</span>;
+
+  <span class="tok-kw">return</span> <span class="tok-num">0</span>;
+}
+</code></pre></div></section>
+<section id="ops.td" class="example-card" data-tier="L4"><h2 id="ex-ops">ops.td <span class="nav-pill pill-pre">L4</span></h2><p>ops.td —— L4.5：TableGen (ODS) 示例（注意使用半角美元符 $）</p><div class="code-block"><div class="code-block-header"><span class="code-lang">TableGen · ops.td</span><button type="button" class="copy-btn" data-copy-target>复制完整源码</button></div><pre><code><span class="tok-com">// ops.td —— L4.5：TableGen (ODS) 示例（注意使用半角美元符 $）</span>
+<span class="tok-com">// 在安装有 mlir-tblgen 的环境下可运行：</span>
+<span class="tok-com">//   mlir-tblgen -gen-op-decls ops.td -I &lt;mlir-include-dir&gt; -o Ops.h.inc</span>
+<span class="tok-com">//   mlir-tblgen -gen-op-defs  ops.td -I &lt;mlir-include-dir&gt; -o Ops.cpp.inc</span>
+
+<span class="tok-kw">include</span> <span class="tok-str">&quot;mlir/IR/OpBase.td&quot;</span>
+
+<span class="tok-kw">def</span> My_Dialect : <span class="tok-ty">Dialect</span> {
+  <span class="tok-kw">let</span> name = <span class="tok-str">&quot;my&quot;</span>;
+  <span class="tok-kw">let</span> cppNamespace = <span class="tok-str">&quot;::my&quot;</span>;
+}
+
+<span class="tok-kw">class</span> My_Op<<span class="tok-kw">string</span> mnemonic, <span class="tok-kw">list</span><<span class="tok-ty">Trait</span>> traits = []>
+    : <span class="tok-ty">Op</span><My_Dialect, mnemonic, traits>;
+
+<span class="tok-kw">def</span> My_AddOp : My_Op<<span class="tok-str">&quot;add&quot;</span>, []> {
+  <span class="tok-kw">let</span> summary = <span class="tok-str">&quot;add two integers&quot;</span>;
+  <span class="tok-kw">let</span> arguments = (<span class="tok-kw">ins</span> <span class="tok-ty">I32</span>:<span class="tok-op">$lhs</span>, <span class="tok-ty">I32</span>:<span class="tok-op">$rhs</span>);
+  <span class="tok-kw">let</span> results = (<span class="tok-kw">outs</span> <span class="tok-ty">I32</span>:<span class="tok-op">$result</span>);
+}
+
+<span class="tok-kw">def</span> My_ConstantOp : My_Op<<span class="tok-str">&quot;constant&quot;</span>, []> {
+  <span class="tok-kw">let</span> summary = <span class="tok-str">&quot;integer constant&quot;</span>;
+  <span class="tok-kw">let</span> arguments = (<span class="tok-kw">ins</span> <span class="tok-ty">I32Attr</span>:<span class="tok-op">$value</span>);
+  <span class="tok-kw">let</span> results = (<span class="tok-kw">outs</span> <span class="tok-ty">I32</span>:<span class="tok-op">$result</span>);
+}
+</code></pre></div></section>
+        <nav class="pager"><a class="pager-prev" href="L5.html"><span class="pager-dir">← 返回章节</span><span class="pager-title">L5 渐进式降级思路</span></a><a class="pager-next" href="index.html"><span class="pager-dir">回到首页 →</span><span class="pager-title">总览与学习地图</span></a></nav>
+      </article>
+      <aside class="toc-aside"><div class="toc-sticky"><div class="toc-title">本页大纲</div><ul id="toc-list" class="toc-list"></ul></div></aside>
+    </main>
+  </div>
+  <div id="code-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+  <div class="modal-panel">
+    <div class="modal-header">
+      <span id="modal-filename" class="modal-filename">examples/</span>
+      <div style="display:flex;gap:8px;">
+        <button id="modal-copy" type="button" class="copy-btn">复制源码</button>
+        <button id="modal-close" type="button" class="copy-btn">关闭 (ESC)</button>
+      </div>
+    </div>
+    <div id="modal-cmd" class="modal-cmd"></div>
+    <div class="modal-body"><pre><code id="modal-code"></code></pre></div>
+  </div>
+</div>
+  <script src="examples-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

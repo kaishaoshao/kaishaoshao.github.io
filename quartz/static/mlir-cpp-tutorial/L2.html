@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>L2 现代惯用法（读懂即可） · MLIR C++ 零基础教程</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="progress-bar"></div>
+  <header class="mobile-header">
+    <button id="mobile-menu-btn" type="button" class="icon-btn">☰ 目录</button>
+    <a class="mobile-brand" href="index.html">MLIR × C++ 教程</a>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">IR</span>
+      <div>
+        <div class="brand-title">MLIR × C++ 教程</div>
+        <div class="brand-sub">L0 ~ L5 零基础分层实战</div>
+      </div>
+    </a>
+  </div>
+  <div class="sidebar-search">
+    <input id="nav-search" type="search" placeholder="筛选章节..." aria-label="筛选章节" />
+  </div>
+  <nav class="nav-scroll">
+    <div class="nav-group-label">学习路径</div>
+    <a class="nav-link" href="index.html"><span>首页总览</span></a><a class="nav-link" href="L0.html"><span>L0 名词扫盲</span><span class="nav-pill pill-pre">先读一遍</span></a><a class="nav-link" href="L1.html"><span>L1 语言基础</span><span class="nav-pill pill-must">必会</span></a><a class="nav-link active" href="L2.html"><span>L2 现代惯用法</span><span class="nav-pill pill-read">读懂即可</span></a><a class="nav-link" href="L3.html"><span>L3 LLVM 工具库</span><span class="nav-pill pill-ref">高频查表</span></a><a class="nav-link" href="L4.html"><span>L4 MLIR 设计模式</span><span class="nav-pill pill-core">核心重点</span></a><a class="nav-link" href="L5.html"><span>L5 渐进式降级</span><span class="nav-pill pill-core">核心重点</span></a>
+    <div class="nav-group-label">实战源码</div>
+    <a class="nav-link" href="examples.html"><span>全部 17 份代码实验室</span><span class="nav-pill pill-pre">Code</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <span>C++17 · 零依赖</span>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </div>
+</aside>
+    <main class="main-wrap">
+      <article class="article">
+        <div class="chapter-kicker">L2 · 投入优先级：读懂即可</div>
+        <h1 id="l2-现代惯用法-投入优先级-读懂即可">L2 现代惯用法（投入优先级：读懂即可）</h1>
+<blockquote><p><strong>在 MLIR 中的落点</strong>：<code>mlir::Op</code>、<code>OpTrait</code>、<code>OpInterface</code><br /><strong>学习心态（重要！）</strong>：这一层看起来尖括号特别多，很多小白在这里被劝退。但记住优先级是<strong>“读懂即可”</strong>——MLIR 的大部分模板代码都是 TableGen 自动生成的，你不需要自己手写花哨模板，只要打开源码时<strong>能认出它在干什么、不发怵</strong>就过关！</p></blockquote>
+<hr />
+<h2 id="2-1-模板特化-template-specialization-给-通用模具-开特例">2.1 模板特化（Template Specialization）：给“通用模具”开特例</h2>
+<h3 id="名词与原理">名词与原理</h3>
+<p>在 L1 里我们学了模板 <code>template &lt;typename T&gt;</code>，它对所有类型一视同仁。<br />但如果我想：“大部分类型默认返回 <code>unknown</code>，唯独 <code>int</code> 返回 <code>i32</code>、<code>float</code> 返回 <code>f32</code>、任何指针类型 <code>U*</code> 返回 <code>ptr&lt;...&gt;</code>”——这就叫<strong>模板特化</strong>：</p>
+<ul><li><strong>全特化</strong>：把模板参数全部钉死成具体类型，写成 <code>template &lt;&gt; struct TypeName&lt;int&gt; { ... };</code>。</li><li><strong>偏特化</strong>：只限定一部分特征（比如限定它是一个指针 <code>U*</code>），写成 <code>template &lt;typename U&gt; struct TypeName&lt;U *&gt; { ... };</code>。</li></ul>
+<p>在 MLIR 源码里，<code>llvm::DenseMapInfo&lt;T&gt;</code>、<code>mlir::TypeID</code>、<code>mlir::OpTrait::NOperands&lt;N&gt;::Impl</code> 到处都是模板特化。</p>
+<hr />
+<h2 id="2-2-编译期分支-if-constexpr-与-std-enable_if">2.2 编译期分支：<code>if constexpr</code> 与 <code>std::enable_if</code></h2>
+<h3 id="名词与原理-1">名词与原理</h3>
+<p>普通的 <code>if (条件)</code> 是在程序<strong>跑起来之后</strong>判断走哪条路；而<strong>编译期分支</strong>是在<strong>编译阶段</strong>就根据类型特征决定保留哪段代码，另一段直接被编译器扔掉：</p>
+<ul><li><strong>现代 C++17 写法（直观）</strong>：<code>if constexpr (std::is_integral_v&lt;T&gt;) { ... }</code>；</li><li><strong>LLVM/MLIR 老代码写法（经常在头文件里见到）</strong>：<code>std::enable_if&lt;条件, int&gt;::type = 0</code>，利用 SFINAE 规则在条件不满足时把某个函数重载屏蔽掉。看到 <code>enable_if</code> 不用怕，直接把它心里翻译成<strong>“只有满足尖括号里条件的类型才能调用我”</strong>即可！</li></ul>
+<h3 id="完整可运行代码-examples-l2_01_template_specialization-cpp">完整可运行代码：<a class="code-file-link" href="examples.html#L2_01_template_specialization.cpp" data-example-file="L2_01_template_specialization.cpp" title="点击在弹窗中查看完整源码">📄 examples/L2_01_template_specialization.cpp</a></h3>
+<h3 id="实测输出">实测输出</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== 1. 模板特化（根据类型在编译期分派）==
+  TypeName&lt;int&gt;    = i32
+  TypeName&lt;float&gt;  = f32
+  TypeName&lt;int*&gt;   = ptr&lt;...&gt;
+  TypeName&lt;double&gt; = unknown
+
+== 2. 编译期分支（if constexpr）==
+  [if constexpr] 42 是整数类型 -&gt; 可做位运算
+  [if constexpr] 3.14 是浮点类型 -&gt; 走 IEEE-754
+
+== 3. 老代码里常见的 std::enable_if ==
+  kindByEnableIf(42)    = 整数重载命中 (enable_if)
+  kindByEnableIf(3.14f) = 浮点重载命中 (enable_if)</code></pre></div>
+<hr />
+<h2 id="2-3-crtp-与-traits-空标签类-逐行翻译真实-mlir-的-ops-h-inc">2.3 CRTP 与 Traits 空标签类：逐行翻译真实 MLIR 的 <code>Ops.h.inc</code></h2>
+<p>你打开任何一个 MLIR 方言生成的 <code>Ops.h.inc</code>，第一眼都会撞上这段“天书”：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">class</span> <span class="tok-ty">AddOp</span> : <span class="tok-kw">public</span> ::<span class="tok-ty">mlir</span>::<span class="tok-ty">Op</span><
+      <span class="tok-ty">AddOp</span>,
+      ::<span class="tok-ty">mlir</span>::OpTrait::ZeroRegions,
+      ::<span class="tok-ty">mlir</span>::OpTrait::OneResult,
+      ::<span class="tok-ty">mlir</span>::OpTrait::OneTypedResult<::<span class="tok-ty">mlir</span>::IntegerType>::Impl,
+      ::<span class="tok-ty">mlir</span>::OpTrait::ZeroSuccessors,
+      ::<span class="tok-ty">mlir</span>::OpTrait::NOperands<<span class="tok-num">2</span>>::Impl,
+      ::<span class="tok-ty">mlir</span>::OpTrait::OpInvariants> {
+<span class="tok-kw">public</span>:
+  <span class="tok-kw">using</span> <span class="tok-ty">Op</span>::<span class="tok-ty">Op</span>;
+  <span class="tok-kw">using</span> <span class="tok-ty">Op</span>::print;
+  <span class="tok-kw">using</span> Adaptor = AddOpAdaptor;
+};</code></pre></div>
+<p>现在我们把它拆成两个极好懂的概念：</p>
+<h3 id="概念-a-crtp-奇异递归模板模式-和-l1-8-的虚函数正面对比">概念 A：CRTP（奇异递归模板模式）—— 和 L1.8 的虚函数正面对比！</h3>
+<p>还记得 L1.8 <a class="code-file-link" href="examples.html#L1_08_lambda_and_virtual.cpp" data-example-file="L1_08_lambda_and_virtual.cpp" title="点击在弹窗中查看完整源码">📄 L1_08_lambda_and_virtual.cpp</a> 里实测的数字吗？</p>
+<ul><li>用传统 <code>virtual</code> 虚函数：<code>VirtualAddOp</code> 只有两个 <code>int</code>（8 字节），却膨胀成了 <strong>16 字节</strong>（多了 8 字节隐藏虚表指针 <code>vptr</code>），且每次调用都要运行期查虚表；</li><li>而 <strong>CRTP</strong> 把派生类自己作为模板参数传给基类：<code>class AddOp : public Op&lt;AddOp&gt;</code>。基类在编译期就知道派生类叫 <code>ConcreteType</code>，直接用 <code>static_cast&lt;ConcreteType *&gt;(this)</code> 静态转过去调用派生类方法——<strong>彻底干掉虚表指针，零运行时开销！</strong></li></ul>
+<h3 id="概念-b-traits-空标签类">概念 B：Traits（空标签类）</h3>
+<p>后面那一串 <code>OpTrait::ZeroRegions</code>、<code>OpTrait::OneResult</code>、<code>OpTrait::NOperands&lt;2&gt;::Impl</code>，在 C++ 层面就是一组<strong>空的标签结构体</strong>（外加少量静态混入方法）。</p>
+<ul><li>得益于 C++ 的<strong>空基类优化（EBO）</strong>，继承这些空标签类<strong>占 0 字节内存</strong>；</li><li>却能在编译期用 <code>std::is_base_of&lt;Trait, OpT&gt;::value</code> 查出“这个操作有没有副作用（<code>Pure</code>）”、“满不满足交换律（<code>Commutative</code>）”。</li></ul>
+<h3 id="完整可运行代码-examples-l2_02_crtp_and_traits-cpp">完整可运行代码：<a class="code-file-link" href="examples.html#L2_02_crtp_and_traits.cpp" data-example-file="L2_02_crtp_and_traits.cpp" title="点击在弹窗中查看完整源码">📄 examples/L2_02_crtp_and_traits.cpp</a></h3>
+<h3 id="实测输出-对比-l1-8-的-16-字节-看最后三行零开销铁证">实测输出（对比 L1.8 的 16 字节，看最后三行零开销铁证！）</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">OUTPUT</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>== CRTP：接口只写一次，派生类自动获得 ==
+  my.add(3, 4)
+  my.load(%addr8)
+
+== Traits：能力编码进类型，编译期可查 ==
+  hasTrait&lt;AddOp, Pure&gt;()        = true
+  hasTrait&lt;LoadOp, Pure&gt;()       = false
+  hasTrait&lt;AddOp, Commutative&gt;() = true
+
+== 编译期分支（if constexpr）==
+  [my.add] 支持交换律，可以把常量操作数统一挪到右边！
+  [my.load] 不支持交换律，不能随便交换操作数。
+
+== 零开销证据 ==
+  sizeof(AddOp)         = 8 字节 (正好两个 int，没有多余字节)
+  sizeof(LoadOp)        = 4 字节 (正好一个 int)
+  is_polymorphic&lt;AddOp&gt; = false  (没有虚函数表!)</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th>对比维度</th><th>L1.8 传统虚函数 (<code>VirtualAddOp</code>)</th><th>L2.3 CRTP + Traits (<code>AddOp</code>)</th></tr></thead><tbody><tr><td><code>sizeof(含两个 int)</code></td><td><strong>16 字节</strong>（含 8 字节虚表指针）</td><td><strong>8 字节</strong>（零额外内存）</td></tr><tr><td><code>std::is_polymorphic</code></td><td><code>true</code></td><td><code>false</code></td></tr><tr><td>分派时机</td><td>运行期查虚表</td><td>编译期静态绑定（可直接内联）</td></tr></tbody></table></div>
+<hr />
+<h2 id="2-4-一张表分清-trait-vs-interface">2.4 一张表分清 <code>Trait</code> vs <code>Interface</code></h2>
+<p>小白读 MLIR 最常问：既然有了 <code>OpTrait</code>，为什么还有 <code>OpInterface</code>？</p>
+<div class="table-wrap"><table><thead><tr><th>维度</th><th><code>OpTrait</code>（特征标签）</th><th><code>OpInterface</code>（操作接口）</th></tr></thead><tbody><tr><td><strong>本质</strong></td><td>编译期标签 / 模板混入</td><td>一组可动态查询与调用的方法</td></tr><tr><td><strong>查询方式</strong></td><td>编译期 <code>hasTrait</code>（或 <code>op-&gt;hasTrait&lt;...&gt;()</code>）</td><td>运行期 <code>dyn_cast&lt;MyInterface&gt;(op)</code></td></tr><tr><td><strong>运行时开销</strong></td><td>无（或极低）</td><td>有（虚分派 / 概念模型查找）</td></tr><tr><td><strong>典型例子</strong></td><td><code>Pure</code>、<code>Commutative</code>、<code>OneResult</code></td><td><code>MemoryEffectOpInterface</code>、<code>InferTypeOpInterface</code></td></tr></tbody></table></div>
+<p><strong>一句话记忆</strong>：能在编译期贴死的通用属性用 <strong>Trait</strong>；当你不知道具体是哪个操作、但想在运行期统一调用“请帮我推导结果形状”这类多态行为时，用 <strong>Interface</strong>。</p>
+<h3 id="本章动手练习-附参考提示">本章动手练习（附参考提示）</h3>
+<ol><li>在 <code>examples/L2_01_template_specialization.cpp</code> 里为 <code>bool</code> 增加一个全特化 <code>TypeName&lt;bool&gt;</code> 返回 <code>&quot;i1&quot;</code>，验证输出。</li><li>在 <code>examples/L2_02_crtp_and_traits.cpp</code> 里新增一个空标签 <code>struct Terminator {};</code> 和 <code>struct ReturnOp : Op&lt;ReturnOp&gt;, Terminator</code>，验证 <code>sizeof(ReturnOp)</code> 是否不受空标签影响。</li></ol>
+<details><summary>点击查看练习参考思路</summary><ul><li><strong>练习 1</strong>：照着 <code>TypeName&lt;int&gt;</code> 写一个全特化：<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">template</span> <>
+<span class="tok-kw">struct</span> TypeName<<span class="tok-kw">bool</span>> {
+  <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *get() { <span class="tok-kw">return</span> <span class="tok-str">&quot;i1&quot;</span>; }
+};</code></pre></div></li><li><strong>练习 2</strong>：若 <code>ReturnOp</code> 里放一个 <code>int retVal;</code>，继承 <code>Op&lt;ReturnOp&gt;, Terminator</code> 后 <code>sizeof(ReturnOp)</code> 依然是 <strong>4 字节</strong>（如果 <code>ReturnOp</code> 没有任何成员变量，C++ 规定空类对象大小至少为 1 字节以保证不同对象地址不同，但加上任意成员后空基类就完全占 0 字节）。</li></ul></details>
+<hr />
+<p>👉 下一站：<a href="L3.html">L3 LLVM 工具库（高频查表）</a></p>
+        <nav class="pager"><a class="pager-prev" href="L1.html"><span class="pager-dir">← 上一章</span><span class="pager-title">L1 语言基础（必会）</span></a><a class="pager-next" href="L3.html"><span class="pager-dir">下一章 →</span><span class="pager-title">L3 LLVM 工具库（高频查表）</span></a></nav>
+      </article>
+      <aside class="toc-aside"><div class="toc-sticky"><div class="toc-title">本页大纲</div><ul id="toc-list" class="toc-list"></ul></div></aside>
+    </main>
+  </div>
+  <div id="code-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+  <div class="modal-panel">
+    <div class="modal-header">
+      <span id="modal-filename" class="modal-filename">examples/</span>
+      <div style="display:flex;gap:8px;">
+        <button id="modal-copy" type="button" class="copy-btn">复制源码</button>
+        <button id="modal-close" type="button" class="copy-btn">关闭 (ESC)</button>
+      </div>
+    </div>
+    <div id="modal-cmd" class="modal-cmd"></div>
+    <div class="modal-body"><pre><code id="modal-code"></code></pre></div>
+  </div>
+</div>
+  <script src="examples-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

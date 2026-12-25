@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>总览与学习地图 · MLIR C++ 零基础教程</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="progress-bar"></div>
+  <header class="mobile-header">
+    <button id="mobile-menu-btn" type="button" class="icon-btn">☰ 目录</button>
+    <a class="mobile-brand" href="index.html">MLIR × C++ 教程</a>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" class="sidebar">
+  <div class="sidebar-header">
+    <a class="brand" href="index.html">
+      <span class="brand-mark">IR</span>
+      <div>
+        <div class="brand-title">MLIR × C++ 教程</div>
+        <div class="brand-sub">L0 ~ L5 零基础分层实战</div>
+      </div>
+    </a>
+  </div>
+  <div class="sidebar-search">
+    <input id="nav-search" type="search" placeholder="筛选章节..." aria-label="筛选章节" />
+  </div>
+  <nav class="nav-scroll">
+    <div class="nav-group-label">学习路径</div>
+    <a class="nav-link active" href="index.html"><span>首页总览</span></a><a class="nav-link" href="L0.html"><span>L0 名词扫盲</span><span class="nav-pill pill-pre">先读一遍</span></a><a class="nav-link" href="L1.html"><span>L1 语言基础</span><span class="nav-pill pill-must">必会</span></a><a class="nav-link" href="L2.html"><span>L2 现代惯用法</span><span class="nav-pill pill-read">读懂即可</span></a><a class="nav-link" href="L3.html"><span>L3 LLVM 工具库</span><span class="nav-pill pill-ref">高频查表</span></a><a class="nav-link" href="L4.html"><span>L4 MLIR 设计模式</span><span class="nav-pill pill-core">核心重点</span></a><a class="nav-link" href="L5.html"><span>L5 渐进式降级</span><span class="nav-pill pill-core">核心重点</span></a>
+    <div class="nav-group-label">实战源码</div>
+    <a class="nav-link" href="examples.html"><span>全部 17 份代码实验室</span><span class="nav-pill pill-pre">Code</span></a>
+  </nav>
+  <div class="sidebar-footer">
+    <span>C++17 · 零依赖</span>
+    <button type="button" class="icon-btn" data-theme-toggle>🌙 深色</button>
+  </div>
+</aside>
+    <main class="main-wrap">
+      <article class="article">
+        <div class="chapter-kicker">MLIR × C++ 零基础分层教程</div>
+        <section class="hero-banner"><h1>零基础学 MLIR 的 C++ 基础与降级实战教程（L0 ~ L5 完整版）</h1><p>从最基础的 C++ 语法出发，一路打通 MLIR 嵌套 IR 设计哲学与渐进式降级（Progressive Lowering）。点击正文里任意 <code>examples/*.cpp</code> 文件名，即可在网页内直接弹出高亮完整源码。</p><div class="hero-actions"><a class="btn-primary" href="L0.html">🚀 从 L0 名词扫盲开始</a><a class="btn-secondary" href="L1.html">⚡ 直接进 L1 必会基础</a><a class="btn-secondary" href="examples.html">💻 打开 17 份代码实验室</a></div></section><div class="tier-grid"><a class="tier-card" href="L0.html"><div class="tier-card-top"><span class="tier-code">L0</span><span class="nav-pill pill-pre">先读一遍</span></div><h3>名词扫盲词典</h3><p>20 个 C++ 与 MLIR 核心黑话大白话图解，零基础先通读。</p></a><a class="tier-card" href="L1.html"><div class="tier-card-top"><span class="tier-code">L1</span><span class="nav-pill pill-must">必会</span></div><h3>语言基础</h3><p>命名空间、类与对象、const &、模板、unique_ptr、move、Lambda 与报错避坑。</p></a><a class="tier-card" href="L2.html"><div class="tier-card-top"><span class="tier-code">L2</span><span class="nav-pill pill-read">读懂即可</span></div><h3>现代惯用法</h3><p>CRTP、Traits 空标签类、模板特化、if constexpr 与 Trait vs Interface。</p></a><a class="tier-card" href="L3.html"><div class="tier-card-top"><span class="tier-code">L3</span><span class="nav-pill pill-ref">高频查表</span></div><h3>LLVM 工具库</h3><p>StringRef、ArrayRef、SmallVector、DenseMap、LogicalResult 原理与速查表。</p></a><a class="tier-card" href="L4.html"><div class="tier-card-top"><span class="tier-code">L4</span><span class="nav-pill pill-core">核心重点</span></div><h3>MLIR 设计模式</h3><p>五层嵌套 IR、OpBuilder、Def-Use/RAUW、唯一化、classof 三件套与 ODS。</p></a><a class="tier-card" href="L5.html"><div class="tier-card-top"><span class="tier-code">L5</span><span class="nav-pill pill-core">核心重点</span></div><h3>渐进式降级思路</h3><p>Progressive Lowering、Dialect Conversion 引擎模拟、上游源码破译与 JIT。</p></a></div><blockquote><p><strong>出处与致谢</strong>：本教程参考知乎作者 <strong>Arthur</strong> 的文章《<a href="https://zhuanlan.zhihu.com/p/2089533579743314113" target="_blank" rel="noopener noreferrer">读 MLIR 前的 C++ 功力地图</a>》（来源：知乎，非商业用途整理与教学扩充；著作权归原作者所有）。<br />针对<strong>编程小白</strong>，本教程系统补齐了 <strong>L0 名词扫盲（20 词）</strong>、<strong>L1 全部必会 C++ 基础与报错避坑</strong>、<strong>L4 嵌套 IR / <code>OpBuilder</code> / Def-Use 链设计思路</strong>，以及 <strong>L5 渐进式降级（Progressive Lowering）与 Dialect Conversion 完整实战 + 真实上游源码逐行破译</strong>。<br />全套共 <strong>16 个零依赖 <code>.cpp</code> 实战程序 + 1 个 <code>.td</code> 示例 + 一键 <code>Makefile</code> + 离线网页版</strong>，均已通过 <code>g++ -std=c++17 -O2 -Wall -Wextra</code> 零警告实测。</p>
+<p>🌐 <strong>网页版阅读</strong>：直接双击打开 <a href="index.html"><code>web/index.html</code></a> 即可离线阅读（支持深浅色主题、内联 SVG 架构图、右侧大纲、点击任意源码文件弹窗高亮预览与 17 份代码实验室）；修改 Markdown 或源码后运行 <code>make web</code> 即可重新生成。</p></blockquote>
+<hr />
+<h2 id="一-分层学习地图与投入优先级">一、分层学习地图与投入优先级</h2>
+<p>读懂并上手写 MLIR 不需要一口气啃完几千页 C++ 百科全书。按下面这张表的<strong>投入优先级</strong>逐层推进，效率最高：</p>
+<div class="table-wrap"><table><thead><tr><th>层级</th><th>核心内容</th><th>在 MLIR 中的落点</th><th>投入优先级</th><th>对应章节</th></tr></thead><tbody><tr><td><strong>L0 名词扫盲</strong></td><td>源文件/头文件、编译期/运行期、栈/堆、指针、Lambda、Region/Attribute/Location/RAUW/Lowering</td><td>扫清所有基础黑话障碍</td><td><strong>先读一遍</strong></td><td><a href="L0.html">00_glossary.md</a></td></tr><tr><td><strong>L1 语言基础</strong></td><td>命名空间、类与对象、<code>const &amp;</code>、模板入门、<code>std::unique_ptr</code>、<code>std::move</code>、Lambda、虚函数多态与报错避坑</td><td>函数签名、生命周期、零拷贝借用与回调</td><td><strong>必会</strong></td><td><a href="L1.html">01_L1_cpp_basics.md</a></td></tr><tr><td><strong>L2 现代惯用法</strong></td><td>CRTP、空标签类（Traits）、模板特化、编译期分支、Trait vs Interface</td><td><code>mlir::Op</code>、<code>OpTrait</code>、<code>OpInterface</code></td><td><strong>读懂即可</strong></td><td><a href="L2.html">02_L2_modern_idioms.md</a></td></tr><tr><td><strong>L3 LLVM 工具库</strong></td><td><code>StringRef</code>、<code>ArrayRef</code>、<code>SmallVector</code>、<code>DenseMap</code>、<code>LogicalResult</code>、<code>FailureOr</code></td><td>几乎所有 Pass / Builder / Pattern 签名</td><td><strong>高频查表</strong></td><td><a href="L3.html">03_L3_llvm_utils.md</a></td></tr><tr><td><strong>L4 MLIR 专有模式与设计思路</strong></td><td>嵌套 IR、<code>OpBuilder</code>、Def-Use/RAUW、句柄+唯一化、<code>classof</code> 三件套、TableGen、同层重写</td><td>IR 实体、类型校验、自动生成代码与优化 Pass</td><td><strong>核心重点</strong></td><td><a href="L4.html">04_L4_mlir_patterns.md</a></td></tr><tr><td><strong>L5 MLIR 渐进式降级思路</strong></td><td>Progressive Lowering、<code>ConversionTarget</code>、<code>TypeConverter</code>、<code>OpAdaptor</code>、<code>unrealized_conversion_cast</code>、上游源码破译与 JIT</td><td>跨方言降级 Pass（<code>arith</code>/<code>linalg</code> → <code>llvm</code>）</td><td><strong>核心重点</strong></td><td><a href="L5.html">05_L5_progressive_lowering.md</a></td></tr></tbody></table></div>
+<div class="diagram-card"><svg viewBox="0 0 860 112" width="860" height="112" xmlns="http://www.w3.org/2000/svg"><defs><marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--border-strong)"/></marker></defs><rect x="10" y="14" width="122" height="84" rx="12" fill="var(--bg-subtle)" stroke="#666c63" stroke-width="2"/><text x="71" y="38" text-anchor="middle" font-size="13" font-weight="800" fill="#666c63" font-family="monospace">L0</text><text x="71" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-strong)">名词扫盲</text><text x="71" y="80" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">先读一遍</text><line x1="134" y1="56" x2="149" y2="56" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr1)"/><rect x="152" y="14" width="122" height="84" rx="12" fill="var(--bg-subtle)" stroke="#d95221" stroke-width="2"/><text x="213" y="38" text-anchor="middle" font-size="13" font-weight="800" fill="#d95221" font-family="monospace">L1</text><text x="213" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-strong)">语言基础</text><text x="213" y="80" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">必会 · 8例</text><line x1="276" y1="56" x2="291" y2="56" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr1)"/><rect x="294" y="14" width="122" height="84" rx="12" fill="var(--bg-subtle)" stroke="#2563eb" stroke-width="2"/><text x="355" y="38" text-anchor="middle" font-size="13" font-weight="800" fill="#2563eb" font-family="monospace">L2</text><text x="355" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-strong)">现代惯用法</text><text x="355" y="80" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">读懂即可 · 2例</text><line x1="418" y1="56" x2="433" y2="56" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr1)"/><rect x="436" y="14" width="122" height="84" rx="12" fill="var(--bg-subtle)" stroke="#16a34a" stroke-width="2"/><text x="497" y="38" text-anchor="middle" font-size="13" font-weight="800" fill="#16a34a" font-family="monospace">L3</text><text x="497" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-strong)">LLVM 工具库</text><text x="497" y="80" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">高频查表 · 1例</text><line x1="560" y1="56" x2="575" y2="56" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr1)"/><rect x="578" y="14" width="122" height="84" rx="12" fill="var(--bg-subtle)" stroke="#9333ea" stroke-width="2"/><text x="639" y="38" text-anchor="middle" font-size="13" font-weight="800" fill="#9333ea" font-family="monospace">L4</text><text x="639" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-strong)">MLIR 设计</text><text x="639" y="80" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">核心重点 · 4例</text><line x1="702" y1="56" x2="717" y2="56" stroke="var(--border-strong)" stroke-width="2" marker-end="url(#arr1)"/><rect x="720" y="14" width="122" height="84" rx="12" fill="var(--bg-subtle)" stroke="#d95221" stroke-width="2"/><text x="781" y="38" text-anchor="middle" font-size="13" font-weight="800" fill="#d95221" font-family="monospace">L5</text><text x="781" y="60" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text-strong)">渐进式降级</text><text x="781" y="80" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">核心重点 · 实战</text></svg></div>
+<hr />
+<h2 id="二-小白怎么一键编译运行全部示例">二、小白怎么一键编译运行全部示例？</h2>
+<h3 id="方式-1-使用根目录-makefile-一键运行-推荐-linux-wsl-macos">方式 1：使用根目录 <code>Makefile</code> 一键运行（推荐，Linux / WSL / macOS）</h3>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">BASH</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">make</span> run     <span class="tok-com"># 一次编译并运行全部 16 个 C++ 示例</span>
+<span class="tok-kw">make</span> L1      <span class="tok-com"># 只运行 L1 全部示例（同样支持 make L2 / L3 / L4 / L5）</span>
+<span class="tok-kw">make</span> clean   <span class="tok-com"># 清理 build/ 目录</span></code></pre></div>
+<blockquote><p><strong>Windows 用户提示</strong>：如果你在 Windows 上，建议打开 <strong>WSL</strong> 终端进入本目录后直接运行 <code>make run</code>（例如 <code>cd /mnt/d/app/google/project/libc/mlir-cpp-tutorial &amp;&amp; make run</code>）。</p></blockquote>
+<h3 id="方式-2-手动单独编译任意一个-cpp-文件">方式 2：手动单独编译任意一个 <code>.cpp</code> 文件</h3>
+<p>每个 <code>.cpp</code> 都是<strong>单文件、零外部依赖</strong>的：</p>
+<div class="code-block"><div class="code-block-header"><span class="code-lang">BASH</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">cd</span> examples
+g++ <span class="tok-op">-std</span>=c++17 <span class="tok-op">-O2</span> <span class="tok-op">-Wall</span> <span class="tok-op">-Wextra</span> L1_01_namespace.cpp <span class="tok-op">-o</span> L1_01_namespace
+./L1_01_namespace</code></pre></div>
+<ul><li><code>-std=c++17</code>：使用 C++17 标准（LLVM 16+ / MLIR 官方基线）；</li><li><code>-O2</code>：开启常规编译优化；</li><li><code>-Wall -Wextra</code>：打开常见警告，帮小白提前抓出潜在 Bug。</li></ul>
+<hr />
+<h2 id="三-全套-16-个可运行代码示例清单-按-l1-l5-排列">三、全套 16 个可运行代码示例清单（按 L1 ~ L5 排列）</h2>
+<h3 id="l1-语言基础-必会">L1 语言基础（必会）</h3>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>讲解的核心语法</th></tr></thead><tbody><tr><td><a class="code-file-link" href="examples.html#L1_01_namespace.cpp" data-example-file="L1_01_namespace.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_01_namespace.cpp</a></td><td>命名空间 <code>namespace</code>、<code>::</code> 限定符、嵌套命名空间、局部 <code>using</code></td></tr><tr><td><a class="code-file-link" href="examples.html#L1_02_class_and_object.cpp" data-example-file="L1_02_class_and_object.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_02_class_and_object.cpp</a></td><td><code>struct</code>/<code>class</code>、初始化列表、构造与逆序析构、<code>const</code> 方法、<code>static</code></td></tr><tr><td><a class="code-file-link" href="examples.html#L1_03_const_ref_and_pointer.cpp" data-example-file="L1_03_const_ref_and_pointer.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_03_const_ref_and_pointer.cpp</a></td><td>值传递 vs 指针 <code>*</code> vs 引用 <code>&amp;</code> vs 零拷贝借用 <code>const &amp;</code>（打印地址与拷贝次数）</td></tr><tr><td><a class="code-file-link" href="examples.html#L1_04_templates.cpp" data-example-file="L1_04_templates.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_04_templates.cpp</a></td><td>函数模板、类模板、带整数容量 <code>N</code> 的类模板</td></tr><tr><td><a class="code-file-link" href="examples.html#L1_05_move_semantics.cpp" data-example-file="L1_05_move_semantics.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_05_move_semantics.cpp</a></td><td>拷贝构造 vs 移动构造、<code>std::move</code> 与右值引用 <code>&amp;&amp;</code></td></tr><tr><td><a class="code-file-link" href="examples.html#L1_06_unique_ptr_raii.cpp" data-example-file="L1_06_unique_ptr_raii.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_06_unique_ptr_raii.cpp</a></td><td><code>std::unique_ptr</code>、<code>std::make_unique</code>、RAII 自动释放、禁止拷贝与移交所有权</td></tr><tr><td><a class="code-file-link" href="examples.html#L1_07_minimal_ir.cpp" data-example-file="L1_07_minimal_ir.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_07_minimal_ir.cpp</a></td><td>L1 综合实战：搭出最小 SSA IR（Value / Operation / Block）并暴露 9 次拷贝问题</td></tr><tr><td><a class="code-file-link" href="examples.html#L1_08_lambda_and_virtual.cpp" data-example-file="L1_08_lambda_and_virtual.cpp" title="点击在弹窗中查看完整源码">📄 examples/L1_08_lambda_and_virtual.cpp</a></td><td>Lambda 捕获、<code>virtual</code>/<code>override</code>/虚表代价（16 字节），以及 <code>auto</code>/<code>enum class</code>/<code>std::optional</code></td></tr></tbody></table></div>
+<h3 id="l2-现代惯用法-读懂即可">L2 现代惯用法（读懂即可）</h3>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>讲解的核心语法</th></tr></thead><tbody><tr><td><a class="code-file-link" href="examples.html#L2_01_template_specialization.cpp" data-example-file="L2_01_template_specialization.cpp" title="点击在弹窗中查看完整源码">📄 examples/L2_01_template_specialization.cpp</a></td><td>模板全特化 / 偏特化、<code>if constexpr</code> 与 <code>std::enable_if</code> 编译期分支</td></tr><tr><td><a class="code-file-link" href="examples.html#L2_02_crtp_and_traits.cpp" data-example-file="L2_02_crtp_and_traits.cpp" title="点击在弹窗中查看完整源码">📄 examples/L2_02_crtp_and_traits.cpp</a></td><td>CRTP、Traits 空标签类、对比 L1.8 验证零虚表开销（8 字节）</td></tr></tbody></table></div>
+<h3 id="l3-llvm-工具库-高频查表">L3 LLVM 工具库（高频查表）</h3>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>讲解的核心内容</th></tr></thead><tbody><tr><td><a class="code-file-link" href="examples.html#L3_01_llvm_utils_demo.cpp" data-example-file="L3_01_llvm_utils_demo.cpp" title="点击在弹窗中查看完整源码">📄 examples/L3_01_llvm_utils_demo.cpp</a></td><td>纯 C++ 模拟 <code>StringRef</code> / <code>ArrayRef</code> / <code>SmallVector</code> / <code>LogicalResult</code> / <code>FailureOr</code></td></tr></tbody></table></div>
+<h3 id="l4-mlir-专有模式与设计思路-核心重点">L4 MLIR 专有模式与设计思路（核心重点）</h3>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>讲解的核心内容</th></tr></thead><tbody><tr><td><a class="code-file-link" href="examples.html#L4_01_rtti_and_interning.cpp" data-example-file="L4_01_rtti_and_interning.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_01_rtti_and_interning.cpp</a></td><td><code>classof</code> + <code>isa</code>/<code>dyn_cast</code>/<code>cast</code> 三件套 + <code>MLIRContext</code> 类型唯一化（<span class="math"><i>O</i>(1)</span> 指针比较）</td></tr><tr><td><a class="code-file-link" href="examples.html#ops.td" data-example-file="ops.td" title="点击在弹窗中查看完整源码">📄 examples/ops.td</a></td><td>TableGen (ODS) 21 行操作定义示例（使用标准半角 <code>$</code>）</td></tr><tr><td><a class="code-file-link" href="examples.html#L4_02_walk_and_rewrite.cpp" data-example-file="L4_02_walk_and_rewrite.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_02_walk_and_rewrite.cpp</a></td><td><code>walk</code> + Lambda 遍历、<code>RewritePattern</code> 与不动点贪心重写</td></tr><tr><td><a class="code-file-link" href="examples.html#L4_03_ownership_and_error.cpp" data-example-file="L4_03_ownership_and_error.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_03_ownership_and_error.cpp</a></td><td>树状 RAII 级联析构、禁用拷贝的 <code>std::move</code>、无异常 <code>Result&lt;T&gt;</code> 错误处理</td></tr><tr><td><a class="code-file-link" href="examples.html#L4_04_nested_ir_and_builder.cpp" data-example-file="L4_04_nested_ir_and_builder.cpp" title="点击在弹窗中查看完整源码">📄 examples/L4_04_nested_ir_and_builder.cpp</a></td><td>五层嵌套 IR（Region/Block/Op）、Operand vs Attribute、Location、<code>OpBuilder</code> 与 Def-Use 链（RAUW）</td></tr></tbody></table></div>
+<h3 id="l5-mlir-渐进式降级思路-核心重点">L5 MLIR 渐进式降级思路（核心重点）</h3>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>讲解的核心内容</th></tr></thead><tbody><tr><td><a class="code-file-link" href="examples.html#L5_01_progressive_lowering.cpp" data-example-file="L5_01_progressive_lowering.cpp" title="点击在弹窗中查看完整源码">📄 examples/L5_01_progressive_lowering.cpp</a></td><td>迷你渐进式降级引擎：<code>ConversionTarget</code>、<code>TypeConverter</code>、<code>OpAdaptor</code>、<code>unrealized_conversion_cast</code> 与 <code>reconcile</code> 消除</td></tr></tbody></table></div>
+<hr />
+<p>👉 <strong>现在就开始第 1 步</strong>：打开 <a href="L0.html">L0：编程小白名词扫盲词典</a></p>
+        <nav class="pager"><a class="pager-next" href="L0.html"><span class="pager-dir">下一章 →</span><span class="pager-title">L0 名词扫盲词典</span></a></nav>
+      </article>
+      <aside class="toc-aside"><div class="toc-sticky"><div class="toc-title">本页大纲</div><ul id="toc-list" class="toc-list"></ul></div></aside>
+    </main>
+  </div>
+  <div id="code-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-filename">
+  <div class="modal-panel">
+    <div class="modal-header">
+      <span id="modal-filename" class="modal-filename">examples/</span>
+      <div style="display:flex;gap:8px;">
+        <button id="modal-copy" type="button" class="copy-btn">复制源码</button>
+        <button id="modal-close" type="button" class="copy-btn">关闭 (ESC)</button>
+      </div>
+    </div>
+    <div id="modal-cmd" class="modal-cmd"></div>
+    <div class="modal-body"><pre><code id="modal-code"></code></pre></div>
+  </div>
+</div>
+  <script src="examples-data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

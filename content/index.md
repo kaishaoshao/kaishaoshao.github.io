@@ -6,7 +6,7 @@ title: kaishaoshao的个人空间 🌱
 
 ## 🚀 精选独立教程站点
 
-- **[MLIR × C++ 零基础分层实战教程（L0 ~ L5）](/mlir-cpp-tutorial/)** — 独立定制的交互式学习页面，支持暖纸浅色 / 护眼深色双主题、内联 SVG 架构图、右侧大纲、弹窗高亮源码查看与 [17 份零依赖代码实验室](/mlir-cpp-tutorial/examples.html)
+- <a href="https://kaishaoshao.github.io/mlir-cpp-tutorial/" target="_blank" rel="noopener noreferrer"><strong>MLIR × C++ 零基础分层实战教程（L0 ~ L5）↗</strong></a> — 独立定制的交互式学习页面，支持暖纸浅色 / 护眼深色双主题、内联 SVG 架构图、右侧大纲、弹窗高亮源码查看与 <a href="https://kaishaoshao.github.io/mlir-cpp-tutorial/examples.html" target="_blank" rel="noopener noreferrer">17 份零依赖代码实验室 ↗</a>
 
 ## 🪴 归档文章
 

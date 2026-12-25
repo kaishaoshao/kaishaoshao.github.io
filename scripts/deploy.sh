@@ -30,6 +30,11 @@ git rm -r --ignore-unmatch . || true
 # 复制生成的 public 内容到 worktree
 cp -r "$OLDPWD/public"/* .
 
+# 复制独立定制的静态教程站点到主站根路径（例如 /mlir-cpp-tutorial/）
+if [[ -d "$OLDPWD/standalone-sites" ]]; then
+  cp -r "$OLDPWD/standalone-sites"/* .
+fi
+
 # 提交更改
 git add .
 if git diff --cached --quiet; then

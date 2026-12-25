@@ -68,11 +68,11 @@
 <div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-ty">LogicalResult</span> matchAndRewrite(
     <span class="tok-ty">AddIOp</span> op,                  <span class="tok-com">// 旧操作（它的操作数还是旧类型！）</span>
     <span class="tok-ty">OpAdaptor</span> adaptor,          <span class="tok-com">// 适配器：里面装的才是 TypeConverter 转换后的新类型操作数！</span>
-    <span class="tok-ty">ConversionPatternRewriter</span> &rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span>;</code></pre></div>
+    <span class="tok-ty">ConversionPatternRewriter</span> &amp;rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span>;</code></pre></div>
 <blockquote><p>⭐ <strong>核心重点</strong>：降级时<strong>永远要从 <code>adaptor.getLhs()</code> / <code>adaptor.getRhs()</code> 拿操作数</strong>，不要去拿 <code>op.getLhs()</code>！因为上游指令可能已经先一步降级成了新类型，<code>adaptor</code> 里装的才是能直接喂给新方言指令的合法操作数。</p></blockquote>
 <h3 id="4-partial-vs-full-conversion-与-builtin-unrealized_conversion_cast-胶水转换">4. <code>Partial</code> vs <code>Full</code> Conversion 与 <code>builtin.unrealized_conversion_cast</code>（胶水转换！）</h3>
 <p>这是很多 MLIR 新手看了半年还一头雾水的问题：<strong>命令行里那个 <code>--reconcile-unrealized-casts</code> 到底是干嘛的？</strong></p>
-<ul><li>在<strong>渐进式降级</strong>里，我们往往把多个方言拆成多个独立的 Pass（先跑 <code>--convert-arith-to-llvm</code>，再跑 <code>--convert-func-to-llvm</code>）。</li><li>当第 1 趟 <strong>局部降级（<code>applyPartialConversion</code>）</strong> 把 <code>high.vec_add</code> 降成了 <code>mid.loop_add</code>（结果类型变成 <code>memref&lt;4xi32&gt;</code>），但下游的 <code>func.return</code> 还没降级、仍然期待 <code>vec&lt;4xi32&gt;</code> 时——<strong>类型对不上了！</strong></li><li>此时框架会自动在中间插一条临时胶水指令：<div class="code-block"><div class="code-block-header"><span class="code-lang">MLIR</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-op">%cast0</span> = <span class="tok-kw">builtin.unrealized_conversion_cast</span> <span class="tok-op">%2</span> : <span class="tok-ty">memref</span><4xi32> to <span class="tok-ty">vec</span><4xi32></code></pre></div></li><li>等到下一趟降级把下游也全部转成 <code>!llvm.ptr</code> 后，胶水链变成了 <code>!llvm.ptr -&gt; memref -&gt; vec -&gt; !llvm.ptr</code>（首尾绕回同一个类型！）。</li><li>最后运行 <strong><code>--reconcile-unrealized-casts</code></strong>：它追踪整条胶水链，把首尾类型抵消的胶水一键全部撕掉，得到干干净净的底层 IR！</li></ul>
+<ul><li>在<strong>渐进式降级</strong>里，我们往往把多个方言拆成多个独立的 Pass（先跑 <code>--convert-arith-to-llvm</code>，再跑 <code>--convert-func-to-llvm</code>）。</li><li>当第 1 趟 <strong>局部降级（<code>applyPartialConversion</code>）</strong> 把 <code>high.vec_add</code> 降成了 <code>mid.loop_add</code>（结果类型变成 <code>memref&lt;4xi32&gt;</code>），但下游的 <code>func.return</code> 还没降级、仍然期待 <code>vec&lt;4xi32&gt;</code> 时——<strong>类型对不上了！</strong></li><li>此时框架会自动在中间插一条临时胶水指令：<div class="code-block"><div class="code-block-header"><span class="code-lang">MLIR</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-op">%cast0</span> = <span class="tok-kw">builtin.unrealized_conversion_cast</span> <span class="tok-op">%2</span> : <span class="tok-ty">memref</span>&lt;4xi32&gt; to <span class="tok-ty">vec</span>&lt;4xi32&gt;</code></pre></div></li><li>等到下一趟降级把下游也全部转成 <code>!llvm.ptr</code> 后，胶水链变成了 <code>!llvm.ptr -&gt; memref -&gt; vec -&gt; !llvm.ptr</code>（首尾绕回同一个类型！）。</li><li>最后运行 <strong><code>--reconcile-unrealized-casts</code></strong>：它追踪整条胶水链，把首尾类型抵消的胶水一键全部撕掉，得到干干净净的底层 IR！</li></ul>
 <hr />
 <h2 id="5-4-纯-c-零依赖实战-亲手跑通迷你渐进式降级引擎">5.4 纯 C++ 零依赖实战：亲手跑通迷你渐进式降级引擎</h2>
 <p>完整可运行源码见 <a class="code-file-link" href="examples.html#L5_01_progressive_lowering.cpp" data-example-file="L5_01_progressive_lowering.cpp" title="点击在弹窗中查看完整源码">📄 examples/L5_01_progressive_lowering.cpp</a>。<br />它用纯 C++17 完整实现了上面的四大件，并演示了 <strong>两趟降级（<code>high</code> → <code>mid</code> → <code>low</code>）+ 胶水自动插入 + <code>reconcileUnrealizedCasts</code> 撕胶水 + 漏写规则被 <code>FullConversion</code> 拦住</strong>的全过程！</p>
@@ -112,25 +112,25 @@
 <h2 id="5-5-成果检验-逐行破译一段真实的-mlir-上游降级源码">5.5 成果检验：逐行破译一段真实的 MLIR 上游降级源码！</h2>
 <p>现在你已经学完 L0~L5，来检验一下实战成果——下面是一段<strong>真实风格的 MLIR <code>arith</code> → <code>llvm</code> 降级源码</strong>，看看每一行分别对应我们学过的哪一层知识：</p>
 <div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-com">// ① L1 命名空间 + L1 结构体继承 + L1 类模板（指定要降级的操作 arith::AddIOp）</span>
-<span class="tok-kw">struct</span> AddIOpLowering : <span class="tok-kw">public</span> <span class="tok-ty">mlir</span>::<span class="tok-ty">OpConversionPattern</span><<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>> {
+<span class="tok-kw">struct</span> AddIOpLowering : <span class="tok-kw">public</span> <span class="tok-ty">mlir</span>::<span class="tok-ty">OpConversionPattern</span>&lt;<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>&gt; {
   <span class="tok-com">// ② L1 继承基类构造函数（using 复用）</span>
-  <span class="tok-kw">using</span> <span class="tok-ty">OpConversionPattern</span><<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>>::<span class="tok-ty">OpConversionPattern</span>;
+  <span class="tok-kw">using</span> <span class="tok-ty">OpConversionPattern</span>&lt;<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>&gt;::<span class="tok-ty">OpConversionPattern</span>;
 
   <span class="tok-com">// ③ L3 LogicalResult 无异常返回 + L4 强类型句柄 AddIOp（按值传）</span>
   <span class="tok-com">//    + L5 OpAdaptor（新类型操作数）+ L1 引用 &amp;（可修改 IR 的 rewriter）</span>
   <span class="tok-ty">mlir</span>::<span class="tok-ty">LogicalResult</span> matchAndRewrite(
       <span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span> op,
       <span class="tok-ty">OpAdaptor</span> adaptor,
-      <span class="tok-ty">mlir</span>::<span class="tok-ty">ConversionPatternRewriter</span> &rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span> {
+      <span class="tok-ty">mlir</span>::<span class="tok-ty">ConversionPatternRewriter</span> &amp;rewriter) <span class="tok-kw">const</span> <span class="tok-kw">override</span> {
 
     <span class="tok-com">// ④ L4 强类型句柄用点 . 查类型，L5 TypeConverter 转换目标类型</span>
-    <span class="tok-ty">mlir</span>::<span class="tok-ty">Type</span> newResType = getTypeConverter()->convertType(op.getType());
+    <span class="tok-ty">mlir</span>::<span class="tok-ty">Type</span> newResType = getTypeConverter()-&gt;convertType(op.getType());
     <span class="tok-kw">if</span> (!newResType)
       <span class="tok-kw">return</span> <span class="tok-ty">mlir</span>::failure();  <span class="tok-com">// ⑤ L3 失败不抛异常，返回 failure()</span>
 
     <span class="tok-com">// ⑥ L4 通过 rewriter（而不是直接 delete）+ L4 Location（op.getLoc()）</span>
     <span class="tok-com">//    + L5 从 adaptor 取已转换的左右操作数，原地替换成 llvm::AddOp！</span>
-    rewriter.replaceOpWithNewOp<<span class="tok-ty">mlir</span>::LLVM::<span class="tok-ty">AddOp</span>>(
+    rewriter.replaceOpWithNewOp&lt;<span class="tok-ty">mlir</span>::LLVM::<span class="tok-ty">AddOp</span>&gt;(
         op, newResType, adaptor.getLhs(), adaptor.getRhs());
 
     <span class="tok-kw">return</span> <span class="tok-ty">mlir</span>::success();    <span class="tok-com">// ⑦ L3 返回成功</span>
@@ -153,7 +153,7 @@
 <span class="tok-kw">mlir-opt-15</span> demo.mlir \
   <span class="tok-op">--convert-arith-to-llvm</span> <span class="tok-op">--convert-vector-to-llvm</span> \
   <span class="tok-op">--convert-func-to-llvm</span> <span class="tok-op">--convert-cf-to-llvm</span> \
-  <span class="tok-op">--reconcile-unrealized-casts</span> > demo.ll.mlir
+  <span class="tok-op">--reconcile-unrealized-casts</span> &gt; demo.ll.mlir
 
 <span class="tok-com"># 2. 翻译为标准 LLVM IR（.ll）</span>
 <span class="tok-kw">mlir-translate-15</span> <span class="tok-op">--mlir-to-llvmir</span> demo.ll.mlir <span class="tok-op">-o</span> demo.ll
@@ -168,8 +168,8 @@
   <span class="tok-kw">llvm.func</span> <span class="tok-op">@main</span>() {
     <span class="tok-op">%0</span> = <span class="tok-kw">llvm.mlir.constant</span>(<span class="tok-num">5</span> : <span class="tok-ty">i32</span>) : <span class="tok-ty">i32</span>
     <span class="tok-op">%1</span> = <span class="tok-kw">llvm.mlir.constant</span>(<span class="tok-num">5</span> : <span class="tok-ty">i64</span>) : <span class="tok-ty">i64</span>
-    <span class="tok-kw">llvm.call</span> <span class="tok-op">@printI64</span>(<span class="tok-op">%1</span>) : (<span class="tok-ty">i64</span>) -> ()
-    <span class="tok-kw">llvm.call</span> <span class="tok-op">@printNewline</span>() : () -> ()
+    <span class="tok-kw">llvm.call</span> <span class="tok-op">@printI64</span>(<span class="tok-op">%1</span>) : (<span class="tok-ty">i64</span>) -&gt; ()
+    <span class="tok-kw">llvm.call</span> <span class="tok-op">@printNewline</span>() : () -&gt; ()
     <span class="tok-kw">llvm.return</span>
   }
 }</code></pre></div>
@@ -183,7 +183,7 @@
 <p>当你合上本教程、第一次打开真实 MLIR 仓库（例如官方 Toy Tutorial 或 <code>llvm-project/mlir</code>）时，还会碰到最后三块“工程粘合剂”，花 2 分钟认个脸熟即可无缝衔接：</p>
 <h3 id="1-passmanager-把多个-pass-串成流水线-pipeline">1. <code>PassManager</code>：把多个 Pass 串成流水线（Pipeline）</h3>
 <p>写好各个优化/降级 Pass 后，怎么按顺序调度它们？靠 <code>mlir::PassManager</code>：</p>
-<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-ty">mlir</span>::<span class="tok-ty">PassManager</span> pm(&context);
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-ty">mlir</span>::<span class="tok-ty">PassManager</span> pm(&amp;context);
 pm.addPass(<span class="tok-ty">mlir</span>::createCanonicalizerPass());          <span class="tok-com">// ① 先做同层化简/常量折叠 (L4)</span>
 pm.addPass(<span class="tok-ty">mlir</span>::createConvertArithToLLVMPass());     <span class="tok-com">// ② 局部降级 arith -&gt; llvm (L5)</span>
 pm.addPass(<span class="tok-ty">mlir</span>::createConvertFuncToLLVMPass());      <span class="tok-com">// ③ 降级 func -&gt; llvm (L5)</span>

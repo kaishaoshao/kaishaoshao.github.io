@@ -73,14 +73,14 @@
 <hr />
 <h2 id="2-3-crtp-与-traits-空标签类-逐行翻译真实-mlir-的-ops-h-inc">2.3 CRTP 与 Traits 空标签类：逐行翻译真实 MLIR 的 <code>Ops.h.inc</code></h2>
 <p>你打开任何一个 MLIR 方言生成的 <code>Ops.h.inc</code>，第一眼都会撞上这段“天书”：</p>
-<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">class</span> <span class="tok-ty">AddOp</span> : <span class="tok-kw">public</span> ::<span class="tok-ty">mlir</span>::<span class="tok-ty">Op</span><
+<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">class</span> <span class="tok-ty">AddOp</span> : <span class="tok-kw">public</span> ::<span class="tok-ty">mlir</span>::<span class="tok-ty">Op</span>&lt;
       <span class="tok-ty">AddOp</span>,
       ::<span class="tok-ty">mlir</span>::OpTrait::ZeroRegions,
       ::<span class="tok-ty">mlir</span>::OpTrait::OneResult,
-      ::<span class="tok-ty">mlir</span>::OpTrait::OneTypedResult<::<span class="tok-ty">mlir</span>::IntegerType>::Impl,
+      ::<span class="tok-ty">mlir</span>::OpTrait::OneTypedResult&lt;::<span class="tok-ty">mlir</span>::IntegerType&gt;::Impl,
       ::<span class="tok-ty">mlir</span>::OpTrait::ZeroSuccessors,
-      ::<span class="tok-ty">mlir</span>::OpTrait::NOperands<<span class="tok-num">2</span>>::Impl,
-      ::<span class="tok-ty">mlir</span>::OpTrait::OpInvariants> {
+      ::<span class="tok-ty">mlir</span>::OpTrait::NOperands&lt;<span class="tok-num">2</span>&gt;::Impl,
+      ::<span class="tok-ty">mlir</span>::OpTrait::OpInvariants&gt; {
 <span class="tok-kw">public</span>:
   <span class="tok-kw">using</span> <span class="tok-ty">Op</span>::<span class="tok-ty">Op</span>;
   <span class="tok-kw">using</span> <span class="tok-ty">Op</span>::print;
@@ -120,8 +120,8 @@
 <p><strong>一句话记忆</strong>：能在编译期贴死的通用属性用 <strong>Trait</strong>；当你不知道具体是哪个操作、但想在运行期统一调用“请帮我推导结果形状”这类多态行为时，用 <strong>Interface</strong>。</p>
 <h3 id="本章动手练习-附参考提示">本章动手练习（附参考提示）</h3>
 <ol><li>在 <code>examples/L2_01_template_specialization.cpp</code> 里为 <code>bool</code> 增加一个全特化 <code>TypeName&lt;bool&gt;</code> 返回 <code>&quot;i1&quot;</code>，验证输出。</li><li>在 <code>examples/L2_02_crtp_and_traits.cpp</code> 里新增一个空标签 <code>struct Terminator {};</code> 和 <code>struct ReturnOp : Op&lt;ReturnOp&gt;, Terminator</code>，验证 <code>sizeof(ReturnOp)</code> 是否不受空标签影响。</li></ol>
-<details><summary>点击查看练习参考思路</summary><ul><li><strong>练习 1</strong>：照着 <code>TypeName&lt;int&gt;</code> 写一个全特化：<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">template</span> <>
-<span class="tok-kw">struct</span> TypeName<<span class="tok-kw">bool</span>> {
+<details><summary>点击查看练习参考思路</summary><ul><li><strong>练习 1</strong>：照着 <code>TypeName&lt;int&gt;</code> 写一个全特化：<div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-kw">template</span> &lt;&gt;
+<span class="tok-kw">struct</span> TypeName&lt;<span class="tok-kw">bool</span>&gt; {
   <span class="tok-kw">static</span> <span class="tok-kw">const</span> <span class="tok-kw">char</span> *get() { <span class="tok-kw">return</span> <span class="tok-str">&quot;i1&quot;</span>; }
 };</code></pre></div></li><li><strong>练习 2</strong>：若 <code>ReturnOp</code> 里放一个 <code>int retVal;</code>，继承 <code>Op&lt;ReturnOp&gt;, Terminator</code> 后 <code>sizeof(ReturnOp)</code> 依然是 <strong>4 字节</strong>（如果 <code>ReturnOp</code> 没有任何成员变量，C++ 规定空类对象大小至少为 1 字节以保证不同对象地址不同，但加上任意成员后空基类就完全占 0 字节）。</li></ul></details>
 <hr />

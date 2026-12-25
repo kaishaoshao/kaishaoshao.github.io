@@ -121,11 +121,11 @@ func.func {sym_name = @loop_demo}  // loc(demo.py:1) {
   sizeof(Type) = 8 字节 (值传递拷贝成本极低)</code></pre></div>
 <blockquote><p>⚠️ <strong>必看细节（为什么真实 MLIR 有时写 <code>.</code> 有时写 <code>-&gt;</code>？）</strong><br />在教学示例 <code>L4_01</code> 中我们用了传统继承 <code>struct AddOp : Operation</code>（这是 <strong>LLVM IR</strong> 的做法），所以 <code>dyn_cast&lt;AddOp&gt;(op)</code> 返回的是指针 <code>AddOp *</code>，访问成员用箭头 <code>-&gt;</code>。<br />而在 <strong>真实 MLIR</strong> 中，<code>arith::AddIOp</code> <strong>并不继承 <code>Operation</code></strong>，而是包装着一个 <code>Operation *</code> 的值句柄！因此真实代码长这样：</p>
 <div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code><span class="tok-com">// 注意：没有星号 *，addOp 是按值返回的轻量句柄，用点 . 访问方法！</span>
-<span class="tok-kw">if</span> (<span class="tok-kw">auto</span> addOp = <span class="tok-ty">llvm</span>::dyn_cast<<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>>(op)) {
+<span class="tok-kw">if</span> (<span class="tok-kw">auto</span> addOp = <span class="tok-ty">llvm</span>::dyn_cast&lt;<span class="tok-ty">mlir</span>::arith::<span class="tok-ty">AddIOp</span>&gt;(op)) {
   <span class="tok-ty">mlir</span>::<span class="tok-ty">Value</span> lhs = addOp.getLhs();
 }
 <span class="tok-com">// 裸实体指针 Operation * 才用箭头 -&gt;：</span>
-op->getLoc();</code></pre></div></blockquote>
+op-&gt;getLoc();</code></pre></div></blockquote>
 <hr />
 <h2 id="4-4-读源码不再迷路-区分两组最容易搞混的核心名字">4.4 读源码不再迷路：区分两组最容易搞混的核心名字</h2>
 <h3 id="第一组-operation-vs-op-vs-operationname">第一组：<code>Operation</code> vs <code>Op</code> vs <code>OperationName</code></h3>
@@ -133,7 +133,7 @@ op->getLoc();</code></pre></div></blockquote>
 <p><strong>一句话记忆</strong>：<code>Operation</code> 是底层实体，<code>Op</code> 是带类型的薄壳句柄，两者互转<strong>零成本</strong>：</p>
 <div class="code-block"><div class="code-block-header"><span class="code-lang">C++</span><button type="button" class="copy-btn" data-copy-target>复制代码</button></div><pre><code>arith::<span class="tok-ty">AddIOp</span> typed = <span class="tok-com">/* ... */</span>;                     <span class="tok-com">// 强类型句柄（用 . 访问）</span>
 <span class="tok-ty">mlir</span>::<span class="tok-ty">Operation</span> *raw = typed;                        <span class="tok-com">// 隐式取出底层裸指针（用 -&gt; 访问）</span>
-arith::<span class="tok-ty">AddIOp</span> back = <span class="tok-ty">llvm</span>::cast<arith::<span class="tok-ty">AddIOp</span>>(raw); <span class="tok-com">// 再包回强类型句柄</span></code></pre></div>
+arith::<span class="tok-ty">AddIOp</span> back = <span class="tok-ty">llvm</span>::cast&lt;arith::<span class="tok-ty">AddIOp</span>&gt;(raw); <span class="tok-com">// 再包回强类型句柄</span></code></pre></div>
 <h3 id="第二组-value-vs-opresult-vs-blockargument">第二组：<code>Value</code> vs <code>OpResult</code> vs <code>BlockArgument</code></h3>
 <div class="diagram-card">
 <svg viewBox="0 0 640 166" width="640" height="166" xmlns="http://www.w3.org/2000/svg">
@@ -165,16 +165,16 @@ arith::<span class="tok-ty">AddIOp</span> back = <span class="tok-ty">llvm</span
   <span class="tok-kw">let</span> cppNamespace = <span class="tok-str">&quot;::my&quot;</span>;
 }
 
-<span class="tok-kw">class</span> My_Op<<span class="tok-kw">string</span> mnemonic, <span class="tok-kw">list</span><<span class="tok-ty">Trait</span>> traits = []>
-    : <span class="tok-ty">Op</span><My_Dialect, mnemonic, traits>;
+<span class="tok-kw">class</span> My_Op&lt;<span class="tok-kw">string</span> mnemonic, <span class="tok-kw">list</span>&lt;<span class="tok-ty">Trait</span>&gt; traits = []&gt;
+    : <span class="tok-ty">Op</span>&lt;My_Dialect, mnemonic, traits&gt;;
 
-<span class="tok-kw">def</span> My_AddOp : My_Op<<span class="tok-str">&quot;add&quot;</span>, []> {
+<span class="tok-kw">def</span> My_AddOp : My_Op&lt;<span class="tok-str">&quot;add&quot;</span>, []&gt; {
   <span class="tok-kw">let</span> summary = <span class="tok-str">&quot;add two integers&quot;</span>;
   <span class="tok-kw">let</span> arguments = (<span class="tok-kw">ins</span> <span class="tok-ty">I32</span>:<span class="tok-op">$lhs</span>, <span class="tok-ty">I32</span>:<span class="tok-op">$rhs</span>);
   <span class="tok-kw">let</span> results = (<span class="tok-kw">outs</span> <span class="tok-ty">I32</span>:<span class="tok-op">$result</span>);
 }
 
-<span class="tok-kw">def</span> My_ConstantOp : My_Op<<span class="tok-str">&quot;constant&quot;</span>, []> {
+<span class="tok-kw">def</span> My_ConstantOp : My_Op&lt;<span class="tok-str">&quot;constant&quot;</span>, []&gt; {
   <span class="tok-kw">let</span> summary = <span class="tok-str">&quot;integer constant&quot;</span>;
   <span class="tok-kw">let</span> arguments = (<span class="tok-kw">ins</span> <span class="tok-ty">I32Attr</span>:<span class="tok-op">$value</span>);
   <span class="tok-kw">let</span> results = (<span class="tok-kw">outs</span> <span class="tok-ty">I32</span>:<span class="tok-op">$result</span>);

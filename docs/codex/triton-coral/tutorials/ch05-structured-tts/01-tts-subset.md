@@ -69,7 +69,57 @@ def TTS_LoadOp : TTS_Op<"load", [MemoryEffects<[MemRead]>, AttrSizedOperandSegme
 // 另含 TTS_StoreOp / TTS_GetStructuredStateOp / TTS_GatherOp / TTS_ScatterOp，全部带 Verifier。
 ```
 
-### B. 在 `third_party/coral/CMakeLists.txt` 与 `triton_coral.cc` 注册方言
+### B. 完整头文件 `TritonStructured.h`
+
+在 `third_party/coral/include/Dialect/TritonStructured/IR/TritonStructured.h` 写入完整声明头文件（完整源码同步见 [TritonStructured.h](../../examples/ch05/TritonStructured.h)）：
+
+```cpp
+#ifndef CORAL_TRITON_STRUCTURED_H
+#define CORAL_TRITON_STRUCTURED_H
+
+#include "mlir/Bytecode/BytecodeOpInterface.h"
+#include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Dialect.h"
+#include "mlir/IR/OpDefinition.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+
+#include "TritonStructuredDialect.h.inc"
+#define GET_OP_CLASSES
+#include "TritonStructuredOps.h.inc"
+
+#endif // CORAL_TRITON_STRUCTURED_H
+```
+
+- **前 6 个 MLIR 头文件**：TableGen 生成的 `.h.inc` 会直接引用 `Dialect`、`OpDefinition`、`BytecodeOpInterface`、`SideEffectInterfaces`（`MemoryEffects<[MemRead/MemWrite]>`）以及 `BuiltinAttributes` / `BuiltinTypes`；
+- **`TritonStructuredDialect.h.inc`**：由 `mlir-tblgen -gen-dialect-decls -dialect=tts` 生成，声明 `mlir::tts::TritonStructuredDialect`；
+- **`#define GET_OP_CLASSES` + `TritonStructuredOps.h.inc`**：由 `-gen-op-decls` 生成，声明 6 个 `tts` Op 类；
+- **目录约定**：头文件与 `.td` 必须放在 `include/Dialect/TritonStructured/IR/`（不要放在 `include/TritonCoralToLLVM/` 下），确保 CMake 生成的 `.h.inc` 能与 `#include "TritonStructured.h"` 正确对应。
+
+### C. `TritonStructured.cpp` 注册骨架
+
+在 `third_party/coral/lib/Dialect/TritonStructured/IR/TritonStructured.cpp` 引入头文件和 TableGen 生成实现（完整 6 个 Op Verifier 见 [TritonStructured.cpp](../../examples/ch05/TritonStructured.cpp)）：
+
+```cpp
+#include "TritonStructured.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/OpImplementation.h"
+
+using namespace mlir;
+using namespace mlir::tts;
+
+#include "TritonStructuredDialect.cpp.inc"
+
+void TritonStructuredDialect::initialize() {
+  addOperations<
+#define GET_OP_LIST
+#include "TritonStructuredOps.cpp.inc"
+      >();
+}
+// 后续紧接 verifyDynamicCount() 与 6 个 Op 的 ::verify() 实现（见 examples/ch05/TritonStructured.cpp）
+```
+
+### D. 在 `third_party/coral/CMakeLists.txt` 与 `triton_coral.cc` 注册方言
 
 在 `third_party/coral/include/Dialect/TritonStructured/IR/CMakeLists.txt` 写入标准 MLIR TableGen 规则：
 
@@ -80,6 +130,25 @@ mlir_tablegen(TritonStructuredDialect.cpp.inc -gen-dialect-defs -dialect=tts)
 mlir_tablegen(TritonStructuredOps.h.inc -gen-op-decls -dialect=tts)
 mlir_tablegen(TritonStructuredOps.cpp.inc -gen-op-defs -dialect=tts)
 add_public_tablegen_target(TritonStructuredIncGen)
+```
+
+在 `third_party/coral/lib/Dialect/TritonStructured/IR/CMakeLists.txt` 编译静态库 `TritonStructuredIR`（**LLVM 24 必须加 `-fno-rtti -fno-exceptions`**，否则加载 `libtriton.so` 时会报 `_ZTIN4mlir7DialectE` 未定义符号）：
+
+```cmake
+add_library(TritonStructuredIR STATIC
+  TritonStructured.cpp
+)
+add_dependencies(TritonStructuredIR TritonStructuredIncGen)
+target_compile_options(TritonStructuredIR PRIVATE -fno-rtti -fno-exceptions)
+target_include_directories(TritonStructuredIR PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include/Dialect/TritonStructured/IR
+  ${CMAKE_CURRENT_BINARY_DIR}/../../../../include/Dialect/TritonStructured/IR
+)
+target_link_libraries(TritonStructuredIR PUBLIC
+  MLIRIR
+  MLIRSideEffectInterfaces
+  MLIRBytecodeOpInterface
+)
 ```
 
 在 `third_party/coral/CMakeLists.txt` 的 `if(TRITON_BUILD_PYTHON_MODULE)` 中注册子目录并把 `TritonStructuredIR` 链接进 `TritonCoral`，再在 `triton_coral.cc` 暴露加载入口：

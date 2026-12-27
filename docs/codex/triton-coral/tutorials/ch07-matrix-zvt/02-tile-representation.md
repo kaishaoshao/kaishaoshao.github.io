@@ -492,3 +492,15 @@ void mlir::coral::populateCoralTileToDeviceCallPatterns(RewritePatternSet &patte
 - 下一节：[7.3 节：按固定 SDK 生成可执行的 Zvt 指令](03-zvt-instruction-gen.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
+
+### LLVM 24 静态库编译约束（必加）
+
+把 `coral` 方言编成静态库并链接进 `libtriton.so` 时，**必须**带上 `-fno-rtti -fno-exceptions`，否则加载 `libtriton.so` 会报 `_ZTIN4mlir7DialectE` 未定义符号：
+
+```cmake
+add_library(TritonCoralComputeDialect STATIC
+  Coral.cpp
+)
+add_dependencies(TritonCoralComputeDialect CoralDialectIncGen)
+target_compile_options(TritonCoralComputeDialect PRIVATE -fno-rtti -fno-exceptions)
+```

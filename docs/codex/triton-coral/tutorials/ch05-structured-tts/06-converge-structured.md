@@ -624,3 +624,37 @@ cmake --build build/coral-llvm24 --target triton --parallel 4
 在 `989fe51d59` 打通 `CORAL_PIPELINE=structured` 之后，主线继续补齐了两项工程收口：
 1. **默认开启 `CORAL_PIPELINE=auto`（`b98c48a8eb`）**：在 `triton_coral.cc` 暴露 `coral.can_run_structured(mod)`（零开销 C++ 预检），1D 仿射核自动走 `structured`（官方 `01-vector-add N=37` **`439 → 199` cycles / `9.39×` vs 标量**，`FlagGems relu N=32` **`478 → 180` cycles / `2.66×`**），其余含归约/循环/`tl.dot`/`extern` 的核零噪音自动回退 `direct`。
 2. **预留 Zvt 串联挂载点（`a340cda660`）**：`add_coral_structured_pipeline(..., enable_zvt=False)` 在 `addCoralBufferize(pm)` 之后、`addCoralStandardLLVM(pm)` 之前串入 `createLinalgToCoralTilePass()` → `createCoralTileToDeviceCallPass()`；通过 `CORAL_ENABLE_ZVT=1` 按需开启（详见 [7.3 节](../ch07-matrix-zvt/03-zvt-instruction-gen.md)）。
+
+### 完整头文件 `TritonToStructured.h`
+
+对应 [examples/ch05/TritonToStructured.h](../../examples/ch05/TritonToStructured.h)（`createTritonToStructuredPass` 与 `canRunStructuredPipeline` 预检声明）：
+
+```cpp
+#ifndef CORAL_TRITON_TO_STRUCTURED_H
+#define CORAL_TRITON_TO_STRUCTURED_H
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+#include <memory>
+
+namespace mlir::tts {
+
+/// Convert real 1D Triton TTIR kernels (tt.func, tt.make_range, tt.splat,
+/// tt.addptr, tt.load, tt.store, arith/math elementwise ops) into standard
+/// func.func + tts.{make_tptr,load,store} + linalg.generic + tensor ops so
+/// CoralOpt (Fusion / DTCMTiling / LoopInterchange / StaticMemoryPlanner /
+/// SoftwarePipelining) and StandardPipeline lower them end-to-end to RV32V.
+std::unique_ptr<Pass> createTritonToStructuredPass();
+
+/// Wrap post-LLVM memref-descriptor kernel funcs with flat !llvm.ptr Coral entry ABI
+/// (matches backend/runtime/entry.c.in with alwaysinline zero descriptor overhead).
+std::unique_ptr<Pass> createCoralBarePtrWrapperPass();
+
+/// Fast zero-overhead predicate: returns true iff every op inside module
+/// is cleanly supported by the optimized 1D structured pipeline.
+bool canRunStructuredPipeline(mlir::ModuleOp module);
+
+} // namespace mlir::tts
+
+#endif // CORAL_TRITON_TO_STRUCTURED_H
+```

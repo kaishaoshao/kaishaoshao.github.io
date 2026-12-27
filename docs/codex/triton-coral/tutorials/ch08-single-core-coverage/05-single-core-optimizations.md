@@ -139,3 +139,64 @@ PASS Opt8 QDQ Fusion + FileCheck lit: input DTCM 4096B->1024B (-75.0%), FileChec
 > **挂接建议**：等你的主线后端跑通第 5 章（[5.6 节](../ch05-structured-tts/06-converge-structured.md)）与第 7 章（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md)）后，即可按需把 `examples/ch08/passes/` 中的全部 10 个 C++ Pass 源文件（共 12 个 Pass，含 `CoralOptPasses.h`）直接并入 `third_party/coral/lib/TritonCoralToLLVM/`，后续进入片外分层存储与物理多核阶段时，可结合 [12.2 节](../ch12-multicore-memory/02-profiling-baseline.md) 的设备 `mcycle`/`minstret` 计数器做硬件周期级对照。
 
 下一章作为**官方单核 CoralNPU 的生产级优化收官章**，横向对标 FlagTree（SpacemiT）与 Triton-Ascend，以全量无删减代码补齐中端避坑、RVV 向量累加/LMUL（−80.8%）、Zvt `mmt4d`、DTCM 压峰与静态 Roofline 代价模型：**[第 9 章：工业 NPU 编译器实战模式与 RVV / Zvt 深度优化](../ch09-industrial-opt-patterns/README.md)**。
+
+### 完整头文件 `CoralOptPasses.h`
+
+对应 [examples/ch08/passes/CoralOptPasses.h](../../examples/ch08/passes/CoralOptPasses.h)（全部 12 个 `CoralOpt` Pass 统一创建与注册声明）：
+
+```cpp
+#ifndef CORAL_OPT_PASSES_H
+#define CORAL_OPT_PASSES_H
+
+#include "mlir/Pass/Pass.h"
+#include "mlir/Pass/PassManager.h"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace mlir::coral {
+
+// 全部 12 个 CoralNPU MLIR 编译优化 Pass 构造接口：
+//   - Ch05–Ch08 主线单核优化（8 个）：QDQ / Fusion / DTCM Tiling / Zvt Packing /
+//     Loop Interchange / Static Memory Planner / Software Pipelining / KernelEntry
+//   - Ch09 工业 NPU 实战模式扩展（4 个）：FlagTree Canonicalize / SinkI1Producers /
+//     AutoBlockify / AllocMultiCache
+std::unique_ptr<Pass> createCoralQdqFusionPass();
+std::unique_ptr<Pass> createCoralLoopPtrCarryPass();
+std::unique_ptr<Pass> createCoralSinkI1ProducersPass();
+std::unique_ptr<Pass> createCoralAutoBlockifyPass(int64_t numCores = 4);
+std::unique_ptr<Pass> createCoralAllocMultiCachePass(int64_t numSlots = 2);
+std::unique_ptr<Pass> createCoralElementwiseFusionPass(int64_t tileM = 16, int64_t tileN = 16);
+std::unique_ptr<Pass> createCoralDTCMTilingPass(int64_t dtcmBudgetBytes = 24 * 1024,
+                                                int64_t rvvVlenBits = 128,
+                                                bool doubleBuffered = false);
+std::unique_ptr<Pass> createCoralZvtPackingPass(int64_t innerM = 16,
+                                                int64_t innerN = 16,
+                                                int64_t innerK = 4);
+std::unique_ptr<Pass> createCoralLoopInterchangePass();
+std::unique_ptr<Pass> createCoralStaticMemoryPlannerPass(int64_t dtcmBudgetBytes = 24 * 1024);
+std::unique_ptr<Pass> createCoralSoftwarePipeliningPass();
+std::unique_ptr<Pass> createCoralKernelEntryPass(std::string targetKernelName = "",
+                                                 bool withContext = true);
+
+// 注册全部 12 个优化 Pass 到 triton-opt / mlir-opt CLI（--coral-* 命令行开关）。
+inline void registerCoralOptPasses() {
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralQdqFusionPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralLoopPtrCarryPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralSinkI1ProducersPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralAutoBlockifyPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralAllocMultiCachePass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralElementwiseFusionPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralDTCMTilingPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralZvtPackingPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralLoopInterchangePass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralStaticMemoryPlannerPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralSoftwarePipeliningPass(); });
+  registerPass([]() -> std::unique_ptr<Pass> { return createCoralKernelEntryPass(); });
+}
+
+} // namespace mlir::coral
+
+#endif // CORAL_OPT_PASSES_H
+```

@@ -200,3 +200,25 @@ void kernel_entry(const void *frame) {
 
 - Bufferization 与原生 C++ 校验：[examples/ch05/check_native.py](../../examples/ch05/check_native.py) 与 [examples/ch05/check_tts_dialect.py](../../examples/ch05/check_tts_dialect.py)
 - 真实端到端 RTL 融合验证：[examples/ch08/test_structured_pipeline_rtl.py](../../examples/ch08/test_structured_pipeline_rtl.py)
+
+### 完整头文件 `StructuredToMemref.h`
+
+对应 [examples/ch05/StructuredToMemref.h](../../examples/ch05/StructuredToMemref.h)：
+
+```cpp
+#ifndef CORAL_STRUCTURED_TO_MEMREF_H
+#define CORAL_STRUCTURED_TO_MEMREF_H
+
+#include "mlir/Pass/Pass.h"
+#include <memory>
+
+namespace mlir::tts {
+
+/// Lower all 6 TTS dialect ops (make_tptr, load, store, get_structured_state,
+/// gather, scatter) into standard MLIR MemRef + Tensor + Linalg + SCF + Bufferization.
+std::unique_ptr<Pass> createStructuredToMemrefPass();
+
+} // namespace mlir::tts
+
+#endif // CORAL_STRUCTURED_TO_MEMREF_H
+```

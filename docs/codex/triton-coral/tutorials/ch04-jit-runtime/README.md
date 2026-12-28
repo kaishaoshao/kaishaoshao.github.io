@@ -31,6 +31,31 @@
 
 > **什么时候可以不要第 4 章？** 如果只做**离线嵌入式部署**（提前确定所有算子、`dtype` 和 `BLOCK`），确实只需 `triton.compile()` 吐出 `.elf` 交给固件运行；但只要后续要接 **Triton 标准测试、PyTorch `torch.compile` 或 FlagGems**，上层框架都会默认走 `kernel[grid](...)` 与 `driver` 接口。
 
+## 哪些 Python 文件是必须的？终态如何收敛成 3 个文件？
+
+> **给初学者的定心丸**：不要被当前 `backend/` 下的 7–8 个 `.py` 文件吓到——对照隔壁的 `third_party/nvidia/backend/`，**Triton 本身只强制要求 `compiler.py` 和 `driver.py`（外加一个设备传输层）**，其余文件大多是为了“没有真芯片 OS + 按章渐进演示 ABI v2→v3”拆出来的过渡胶水层。
+
+| 文件 | 终态去留 | 说明与替代方案 |
+| :--- | :--- | :--- |
+| `compiler.py` | **必留** | Triton 后端必选接口（`TTIR → LLIR → ELF` 与缓存） |
+| `driver.py` | **必留** | Triton 后端必选接口（`kernel[grid](...)` 与设备/buffer 管理） |
+| `rtl_transport.py` | **替换（不可凭空删）** | 等价于 NVIDIA 的 `libcuda.so` + PCIe 驱动；仿真期对接 `coral-rvv-sim`，上真硬件后换成薄 C/C++ 驱动（对应 `driver.c`） |
+| `entry_codegen.py` | **可彻底删除** | 用 Python 拼 `entry.c` 是早期过渡做法；接通 Ch08.5 `CoralKernelEntryPass.cpp` 后直接在 LLVM IR 里生成 `kernel_entry(ptr %args)`，同时省掉一次 `clang` 调用 |
+| `block_launch.py` | **可删除** | Ch03 临时预检草稿，被 `driver.py` / `runtime_abi.py` 接管后即可移除 |
+| `abi.py` / `runtime_abi.py` / `runtime_elf.py` | **可合并瘦身** | 仅因教学保留 v2/v3 双版本并拆成多文件；生产版定稿单一 ABI 后直接并入 `driver.py`（ELF 校验可下沉到 C 运行时） |
+
+**收敛后的终态结构（对齐 NVIDIA）**：
+
+```text
+third_party/coral/backend/
+├── __init__.py
+├── compiler.py       # TTIR -> LLIR -> ELF（kernel_entry 由 C++ Pass 直接生成）
+├── driver.py         # 含单一 ABI 打包、DeviceBuffer 与参数校验
+└── rtl_transport.py  # 对接 coral-rvv-sim（换真芯片只需替换这一个文件）
+```
+
+> 因此在第 4 章跑通验收后，不必反复纠结这些 Python 胶水文件——把主要精力投入到 **Ch05–Ch08 的 C++ 编译主线**即可；等单核闭环完成后再按需做一次去脚手架收敛。
+
 ## 本章小节目录
 
 - [4.1 节：接通 Coral driver 与 launcher 的真实分派](01-driver-dispatch.md) `[已验证]`：实现 `CoralDriver`、`CoralLauncher`、`runtime_elf.py` 与 `Core0RtlTransport`。

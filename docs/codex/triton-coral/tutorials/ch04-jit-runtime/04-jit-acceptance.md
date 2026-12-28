@@ -191,6 +191,7 @@ finally:
 ## 导航
 
 - 上一节：[4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md)
+- 下一节：[4.5 节：前期代码整理与去脚手架任务](05-backend-cleanup.md)
 - 下一章：[第 5 章：结构化编译（TTS / triton-shared / Linalg / Bufferization）](../ch05-structured-tts/README.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

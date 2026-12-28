@@ -62,6 +62,7 @@ third_party/coral/backend/
 - [4.2 节：管理设备 buffer 生命周期与 v3 变长参数表](02-buffer-lifecycle-v3-abi.md) `[已验证]`：引入 v3 帧与 buffer 生命周期，隔离多核/跨会话状态。
 - [4.3 节：实现可复现的 JIT 特化和缓存](03-jit-cache.md) `[已验证]`：复用 2.5 唯一裸机 ELF，升级 `compiler.py` 支持 ABI v2/v3 与完整缓存身份。
 - [4.4 节：用标准 JIT 验收单核基础能力](04-jit-acceptance.md) `[已验证]`：用 `kernel[grid](...)` 在 Coral 单核 RTL 上实跑并通过协议 2 适配器完成 G3 门禁。
+- [4.5 节：前期代码整理与去脚手架任务](05-backend-cleanup.md) `[已验证]`：移出测试专用 `block_launch.py`、清理残留 `.pyc`，明确 `backend/` 边界与二期 3 文件收敛路线。
 
 ## 导航
 

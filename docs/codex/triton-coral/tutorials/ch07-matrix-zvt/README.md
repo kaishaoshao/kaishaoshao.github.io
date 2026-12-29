@@ -40,6 +40,25 @@ flowchart TD
 
 ---
 
+---
+
+## 三、Ch07 是否已经“完全实现” Zvt 生成？为什么这样设计？
+
+**诚实回答：在「指令编码与 MLIR 降级」层已 100% 完成，但在「Triton 全自动一键端到端 + 在线 Zvt RTL」层还有明确边界，分 3 层看最清楚：**
+
+| 层次 | 是否完全实现 | 现状与原因 |
+| :--- | :---: | :--- |
+| **1. 指令编码覆盖（18/18 合法指令）** | **已完成** | `CoralZvtIntrinsicsPass` + `coral_zvt.S` 覆盖 `llvm-zvt` 在 RV32+`Zve32f` 下全部 **18/18** 条合法指令（仅 `vtle64`/`vtse64` 为 RV64/e64 专属，汇编器不识别） |
+| **2. Triton → Zvt 全自动接线** | **部分完成** | `linalg.matmul → coral.tile_mma → call @coral_zvt_accumulate_*` 已打通 **5/5 dtype**；但前端 `coral_min_dot_size` / `DotToLinalg.cpp` 仍只放行 signed `INT8 16×16×32`，且 `addCoralStandardLLVM` 尚未开启 `useBarePtrCallConv = true`；此外 `coral.tile_mma` 主线仍经 `coral_zvt_host.c` + `coral_zvt.S`，尚未跳过 C 包装直接内联 Route B IR |
+| **3. 在线 Zvt RTL 硬件执行** | **待接仿真器** | 官方 `coralnpu` 分支 `feat/ncoral-dma-events-zvt` 内置 Zvt RTL（`smoke_die_vme`），但 `compiler-1` 默认 `coral-rvv-sim` 未开 `-DZVT_ON`、不解码 Zvt |
+
+### 为什么要这样实现？（4 个工程原因）
+
+1. **不能指望 LLVM 自动向量化吐出 Zvt**：LLVM 24 的通用循环向量化器无法把三重循环识别成二维外积 `vtmms.tvv`/`vtfmm.tvv`，必须用自定义 `coral.tile_mma` 锁住矩阵语义或直接发 `llvm.riscv.zvt.*`。
+2. **双轨并行（Route B + `coral_zvt.S`）**：`coral_zvt.S` 严守官方 `zvt.c` 的硬件时序（`msetmtype → msettn` 紧邻，中间绝不能被插入 `vsetvli`）；`CoralZvtIntrinsicsPass` 则打通从 MLIR 直接发射全部 18/18 条合法指令（含 `msettm/msettk` 动态分块与 `vtle/vtse` 直连访存）的能力，为后续去掉 C 包装铺路。
+3. **`vtmv.v.t` / `vtmv.t.v` 用 InlineAsm 绕开 LLVM 缺陷**：锁定 `llvm-zvt` 虽然在 `IntrinsicsRISCVZvt.td` 声明了这两个 intrinsic，但 SelectionDAG 漏写了匹配规则（实测报错 `Cannot select`）；用 `LLVM::InlineAsmOp` 可在不改 LLVM 源码的前提下精准发射硬件编码。
+4. **默认关闭（`CORAL_ENABLE_ZVT=0`）**：默认 `coral-rvv-sim` 不解码 Zvt 且 Zvt 需要额外 `-march` 扩展，隔离在开关后能保证 Ch01–Ch06 常规 RVV 回归零破坏。
+
 ## 本章小节目录（纯 Zvt 主线：5 篇）
 
 - [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](00-zvt-basics.md) `[已验证]`：标量/RVV/Zvt 对比、6 个名词、`2×2` K-major 手算、DTCM 预算与 FAQ。

@@ -39,10 +39,17 @@ clang++ -std=c++20 -fsyntax-only -Wall -Wextra -Werror   -isystem "$SDK/include"
 
 ---
 
-## 三、诚实收尾：仅剩的 2 个 P2 缺口
+## 三、诚实收尾：距离“完全实现 Zvt 生成 + 跑通”还差什么？
 
-1. **裸指针 ABI 桥接（`useBarePtrCallConv = true`）**：`addCoralStandardLLVM` 目前仍使用完整 MemRef 描述符调用约定。
-2. **在线 Zvt RTL 仿真**：官方 `coralnpu` 分支 `feat/ncoral-dma-events-zvt` 内置 Zvt RTL（`smoke_die_vme`，需 `--vme` / `-DZVT_ON` 与 `bazel/verilator/java/sbt/scala`）；`compiler-1` 默认 `coral-rvv-sim` 未开 `-DZVT_ON`，因此本节已验证到 **全部 18/18 合法 Zvt 机器码 + 5 dtype 降级 + 宿主参考 `diff=0`**。
+### 已彻底完成
+- **18 / 18 条 `Zve32f`-合法 Zvt 指令**全部可由 `CoralZvtIntrinsicsPass`（Route B）和 `coral_zvt.S` 真实发射并通过 `llvm-objdump` 校验；
+- **全 5 种 dtype（`i8 / u8 / f32 / f16 / bf16`）**的 `linalg.matmul → coral.tile_mma → call @coral_zvt_accumulate_*` 降级与宿主 K-major 打包（`diff=0`）全部通过。
+
+### 仍待收尾的 4 个真实边界（以及这样设计的原因）
+1. **前端契约与 `DotToLinalg.cpp` 尚未同步放开全 5 dtype**：`coral_min_dot_size` 和 `DotToLinalg.cpp` 目前只放行 signed `INT8 16×16×32`；也就是说，从 `linalg.matmul` 开始的 5 dtype 已通，但直接写 Triton Python `tl.dot` 走 `u8/f32/f16/bf16` 还需放开前端契约。
+2. **`coral.tile_mma` 主线尚未跳过 C 包装直接内联 Route B IR**：当前保留 `coral_zvt_host.c` + `coral_zvt.S` 是为了严守官方 `zvt.c` 时序（防止 LLVM 在 `msetmtype → msettn` 之间插入 `vsetvli`）并集中处理 K-major 打包；`CoralZvtIntrinsicsPass` 现阶段通过独立 stub 证明全部 18/18 条指令均可从 MLIR 直接发射。
+3. **裸指针 ABI 桥接（`useBarePtrCallConv = true`）**：`addCoralStandardLLVM` 目前仍使用完整 MemRef 描述符调用约定，后续开启可去掉描述符包装开销。
+4. **在线 Zvt RTL 仿真**：官方 `coralnpu` 分支 `feat/ncoral-dma-events-zvt` 内置 Zvt RTL（`smoke_die_vme`，需 `--vme` / `-DZVT_ON` 与 `bazel/verilator/java/sbt/scala`）；`compiler-1` 默认 `coral-rvv-sim` 未开 `-DZVT_ON`，因此本章验收止步于 **真实 Zvt ELF 机器码对齐 + 宿主参考 `diff=0`**。
 
 > **备注（默认无 Zvt 模拟器回退）**：`CORAL_ENABLE_ZVT=0` 时走 [Block2DDotLowering.cpp](../../examples/ch07/Block2DDotLowering.cpp) 的 **RVV `vfmacc.vf` 回退路径**（非 Zvt），可用 [test_official_matmul_rtl.py](../../examples/ch07/test_official_matmul_rtl.py) 跑官方 `03-matrix-multiplication.py`（提交 `8c28b3b095`：`66,522c / 1.71×`, `max_err=0.00`）。
 

@@ -113,8 +113,7 @@
 - [5.2 节：分析二维指针的基址、偏移、步长和有效范围](tutorials/ch05-structured-tts/02-stride-layout.md) `[待工程落地]`
 - [5.3 节：让循环状态与运行时分支保持源语义](tutorials/ch05-structured-tts/03-loop-dynamic-branch.md) `[待工程落地]`
 - [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](tutorials/ch05-structured-tts/04-linalg-tensor.md) `[待工程落地]`
-- [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](tutorials/ch05-structured-tts/05-bufferization-llvm.md) `[已验证]`
-- [5.6 节：接通结构化编译与 core0 验收](tutorials/ch05-structured-tts/06-converge-structured.md) `[已验证]`
+- [5.5 节：Bufferization、LLVM 降低与结构化主线收口](tutorials/ch05-structured-tts/05-bufferization-llvm.md) `[已验证]`
 
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vector-pipeline.md) `[待工程落地]`
@@ -209,7 +208,7 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 2 | [原生 pass](tutorials/ch02-scalar-single-core/01-empty-kernel-pass.md)、[标量访存与控制流](tutorials/ch02-scalar-single-core/04-full-scalar-and-scf.md)、[入口与 ELF](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[仿真闭环](tutorials/ch02-scalar-single-core/06-single-core-execution.md) | 2.1–2.4 打通代表性标量用例的 LLVM IR，2.5 出静态 RV32 ELF，2.6 用 `coral-rtl-sim` 闭环验证。 |
 | 3 | [ABI 坐标与 entry_codegen](tutorials/ch03-block-mask/00-abi-v2-program-context.md)、[完整 C++ BlockLowering](examples/ch03/BlockLowering.cpp)、[RTL 验收与边界](tutorials/ch03-block-mask/02-mask-grid-and-boundary.md) | 3.0–3.1 一次写完 C++ Pass 出裸机 ELF，3.2 复用 `rtl_transport.py` 在真实 Coral RTL 上验完 Mask、1D/3D Grid 与正负边界。 |
 | 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-本节验收覆盖矩阵) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
-| 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
+| 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/05-bufferization-llvm.md#5-运行完整参考测试与-live-rtl-验收) 从 Triton 生成 IR，回读 RV32 二维输出。 |
 | 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/06-rvv-acceptance.md) 核对两个 VLEN 与反汇编。 |
 | 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-coral-dialect.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-zvt-acceptance.md) 生成 Zvt ELF 并核对两组矩阵。 |
 | 8 | [扩展算子 C 实现](examples/ch08/extended.c)、[runner](examples/ch08/run.py)、[G9 设备汇总](examples/run_stage.py) | [8.1](tutorials/ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |

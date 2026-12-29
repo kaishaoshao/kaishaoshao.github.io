@@ -13,7 +13,7 @@
 | [StaticTransposeLowering.cpp](StaticTransposeLowering.cpp) | `lib/Conversion/StructuredToMemref/StaticTransposeLowering.cpp` | [5.4 节](../../tutorials/ch05-structured-tts/04-linalg-tensor.md) | 静态二维转置降级为 `linalg.transpose` |
 | [StructuredToMemref.h](StructuredToMemref.h) / [StructuredToMemref.cpp](StructuredToMemref.cpp) | `include/Conversion/StructuredToMemref/` & `lib/Conversion/StructuredToMemref/` | [5.5 节](../../tutorials/ch05-structured-tts/05-bufferization-llvm.md) | 消除全部 6 个 `tts` 操作，降级为 `memref` / `linalg` |
 | [StandardPipeline.cpp](StandardPipeline.cpp) | `lib/Conversion/StructuredToMemref/StandardPipeline.cpp` | [5.5 节](../../tutorials/ch05-structured-tts/05-bufferization-llvm.md) | `CoralMidEndSliceFusionPass` + `OneShotBufferize` + `LowerMemRefCopyToLoopsPass` |
-| [TritonToStructured.h](TritonToStructured.h) / [TritonToStructuredPass.cpp](TritonToStructuredPass.cpp) | `include/Conversion/TritonToStructured/` & `lib/Conversion/TritonToStructured/` | [5.6 节](../../tutorials/ch05-structured-tts/06-converge-structured.md) | 通用 `TTIR → tts`、`canRunStructuredPipeline()` 与 `CoralBarePtrWrapperPass` |
+| [TritonToStructured.h](TritonToStructured.h) / [TritonToStructuredPass.cpp](TritonToStructuredPass.cpp) | `include/Conversion/TritonToStructured/` & `lib/Conversion/TritonToStructured/` | [5.5 节](../../tutorials/ch05-structured-tts/05-bufferization-llvm.md) | 通用 `TTIR → tts`、`canRunStructuredPipeline()` 与 `CoralBarePtrWrapperPass` |
 | [check_tts_dialect.py](check_tts_dialect.py) | 仅教程仓 LLVM 24 校验脚本 | [5.1 节](../../tutorials/ch05-structured-tts/01-tts-subset.md) | TableGen + 5 个核心 C++ 文件 `-Wall -Wextra -Werror` 严格编译校验 |
 
 ## 二、归档：早期 Python TTIR 模板匹配原型（非正式主线，仅教学对照）

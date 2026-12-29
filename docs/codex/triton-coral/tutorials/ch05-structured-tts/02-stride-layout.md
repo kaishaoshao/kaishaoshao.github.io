@@ -25,7 +25,7 @@ tts.make_tptr 如何把扁平指针算术还原成二维结构化窗口（例：
 
 ## 2. 写转换后必须形成的 strided view
 
-完整文件是 [strided-bias.mlir](../../examples/ch05/strided-bias.mlir)。[5.6 的脚本](06-converge-structured.md#4-运行完整参考测试) 会自动读取它。若单独执行下文命令，先将文件复制到 `"$CORAL_TEST_OUT/strided-bias.mlir"`。本例只匹配 unit column stride、正行 stride、矩形 mask 和独立 X/Bias/Y 缓冲。入参描述符的逻辑尺寸须与 `m/n` 一致，`pid` 来自 3.0 的逻辑坐标。为避免算术溢出，launch 校验保证 `pid*4` 和真实缓冲访问范围可表示。未覆盖的布局继续走合法的显式索引路径或报告相应诊断。
+完整文件是 [strided-bias.mlir](../../examples/ch05/strided-bias.mlir)。[5.5 的验收](05-bufferization-llvm.md#5-运行完整参考测试与-live-rtl-验收) 会自动读取它。若单独执行下文命令，先将文件复制到 `"$CORAL_TEST_OUT/strided-bias.mlir"`。本例只匹配 unit column stride、正行 stride、矩形 mask 和独立 X/Bias/Y 缓冲。入参描述符的逻辑尺寸须与 `m/n` 一致，`pid` 来自 3.0 的逻辑坐标。为避免算术溢出，launch 校验保证 `pid*4` 和真实缓冲访问范围可表示。未覆盖的布局继续走合法的显式索引路径或报告相应诊断。
 
 ```mlir
 func.func @strided_bias(%x: memref<?x?xi32, strided<[?, 1], offset: ?>>,
@@ -106,7 +106,7 @@ Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
   -k test_access_oracle_known_masks_and_strides -v
 ```
 
-运行 [5.6 参考测试](06-converge-structured.md#4-运行完整参考测试) 后，打开 `strided-from-ttir.mlir` 查动态 stride 和 X/Y 的 `memref.subview`。将第一个 `arith.cmpi slt` 换成 `sge` 的合法 TTIR 会被矩形匹配拒绝。带 `--qemu` 运行时，从 RV32 执行结果核对所有 45 个物理输出位置。正式 pass 用同一输入与断言检查自己的产物。保留 `S4.stride-broadcast` 的 AOT/JIT 读回及 padding 断言。 [独立参考](../../examples/stage_cases/s4_structured.py)
+运行 [5.5 参考测试](05-bufferization-llvm.md#5-运行完整参考测试与-live-rtl-验收) 后，打开 `strided-from-ttir.mlir` 查动态 stride 和 X/Y 的 `memref.subview`。将第一个 `arith.cmpi slt` 换成 `sge` 的合法 TTIR 会被矩形匹配拒绝。带 `--qemu` 运行时，从 RV32 执行结果核对所有 45 个物理输出位置。正式 pass 用同一输入与断言检查自己的产物。保留 `S4.stride-broadcast` 的 AOT/JIT 读回及 padding 断言。 [独立参考](../../examples/stage_cases/s4_structured.py)
 
 ## 4.5 完整 C++ 指针与掩码分析（`PtrAnalysis.cpp`）
 

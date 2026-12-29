@@ -1,4 +1,4 @@
-# 5.5 节：完成 Bufferization、资源检查及 LLVM 降低
+# 5.5 节：Bufferization、LLVM 降低与结构化主线收口
 
 ## 1. 这节课做什么
 - **功能目标**：完成 Bufferization、资源检查及 LLVM 降低。
@@ -98,58 +98,14 @@ out=/tmp/coral-ch05
 
 预期得到 `ELF32`、`RISC-V` 目标对象。描述符包含分配指针、访问指针、offset、各维 size 与 stride。正式 kernel 入口仍走第 4 章 ABI，先在内部构造描述符或明确建立同样的调用签名。这个实验中的 memref 函数默认采用标准 MLIR 描述符约定。
 
-## 4. 从 Coral ABI 调用 MemRef 计算（桥接 Ch02–Ch04 裸指针入口）
+## 4. 正式主线收口：`CORAL_PIPELINE=auto` 自动分派与 Zvt 挂载点
 
-> **跨章 ABI 桥接要点（非常重要）**：
-> - **Ch02–Ch04 直接 LLVM 路径**：`entry_codegen.py` 按 Triton 形参顺序把 `args->bindings[i]` 强转为裸指针（`int32_t *`）直接传给 kernel；
-> - **Ch05 结构化 Bufferize 路径**：`OneShotBufferize(bufferizeFunctionBoundaries=true)` 会把每个二维 `memref<?x?xi32, strided<[?, 1], offset: ?>>` 参数在 LLVM 降级时**展开为 7 个标量实参**（`allocated, aligned, offset, size0, size1, stride0, stride1`），一维 `memref<?xi32>` 展开为 5 个标量实参。
-> - **设备端 ABI v2/v3 帧本身完全不变**！变化只在设备入口 `kernel_entry()` 调用内部计算函数那一层：通过薄 C 包装（或给 `entry_codegen.py` 增加 `memref_layout` 桥接模板）从 `args->bindings[]` 与 `args->scalars[]` 拼出展开描述符，再调内部计算函数：
->
-> ```text
-> 宿主 / 控制核 (不变的 ABI v2/v3 帧: bindings[] + scalars[])
->   ──▶ kernel_entry(args) [薄 ABI->MemRef 桥接包装，例如 strided_entry.c]
->   ──▶ strided_bias(x_alloc, x_aligned, 0, M, N, SX, 1,  b_alloc, ...,  y_alloc, ...)
-> ```
+当前 `compiler-1`（`origin/coral-tutorial-v1 @ 579f898286`）已将 5.1–5.5 全部正式 C++ 组件编入 `libtriton.so`，并默认启用 **`CORAL_PIPELINE=auto`** 零噪音预检分派：
 
-在 kernel 内调用 `strided_bias` 前，从设备帧拆出指针及 `M/N/SX/SY`，构造内部函数的展开描述符。下面是 [完整 strided_entry.c](../../examples/ch05/strided_entry.c) 的调用。入口先检查帧及尺寸。发起方负责验证分配边界和缓冲不相交。
-
-```c
-  // 2D 描述符依次是 allocated/aligned 指针、offset、两维 size、两维 stride。
-  // Bias 为 1D，只有一个 size 和一个 stride。
-  strided_bias(x, x, 0, m, n, sx, 1, bias, bias, 0, n, 1,
-               y, y, 0, m, n, sy, 1, m, n, pid);
-
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
-```
-
-`allocated` 与 `aligned` 指针在这个连续分配起点相同，子视图的相对偏移由内部 MemRef 计算。公开入口仍接收 v2 帧，`index` 的描述符字段随 LLVM 降低使用 32 位。`5.6` 的 `--qemu` 测试将同一份计算对象与 wrapper 链接到两个 ELF，分别检查 Coral 装载契约和 RV32 回读。
-
-## 5. 用后端产物复核
-
-对 `S4.stride-broadcast.jit` 查看结构化 IR、bufferized IR、LLVM IR 和 ELF。对照输入行步长 11、输出行步长 9 及 padding 的初值，检查 bufferization 前后逻辑视图与写回位置。再用 `S2.inplace.jit` 回归已有原地路径。每个案例同时核对真实数值和 scratch 预算。 [S4 测试入口](06-converge-structured.md)
-
-手写示例中的静态 shape 只用于观察基本行为。生产 lowering 仍需传递运行时布局和读写范围，并在目标 verifier 与镜像装载前发现容量超限。
-
-<details>
-<summary>归档：早期 C 入口包装原型（<code>strided_entry.c</code>，非正式主线）</summary>
-
-早期演示中，[strided_entry.c](../../examples/ch05/strided_entry.c) 专门用于桥接手写模板 `strided-bias.mlir` 的 memref 描述符参数。正式 `triton-coral` 主线已由 **`CoralBarePtrWrapperPass`**（见 [5.6 节 `TritonToStructured.h`](06-converge-structured.md#完整头文件-tritontostructuredh)）与 `entry_codegen.py` 在 LLVM IR 层自动完成扁平指针包装，不再需要手写 `strided_entry.c`。
-
-</details>
-
-## 可选进阶优化：DTCM 约束 Tiling 与静态内存复用（Pass 2 & Pass 3）
-
-本节基础版 `scratch.py` 采用“全体同时存活”线性累加，复杂算子很容易撞 32 KiB DTCM 红线。可在 Bufferization 前后挂接两个可编译 MLIR C++ Pass：
-1. **DTCM 预算驱动自动 Tiling（Bufferization 之前）**：[CoralDTCMTilingPass.cpp](../../examples/ch08/passes/CoralDTCMTilingPass.cpp) 按可用 DTCM（24 KiB 安全上限，双缓冲折半）自动切分 `linalg.matmul` / 大 `linalg.generic`——实测 `128×128×64` INT8 Matmul 工作集从 `81,920 B → 2,048 B`（**−97.5%**），严丝合缝装入 DTCM；
-2. **基于存活区间的静态 Arena 复用（Bufferization 之后）**：[CoralStaticMemoryPlanner.cpp](../../examples/ch08/passes/CoralStaticMemoryPlanner.cpp) 用 First-Fit 区间着色把互不重叠的 `memref.alloc` 改写为单一静态 `memref.alloca` + `memref.view`——实测 4 阶段 4 KiB 流水缓冲峰值从 `16,384 B → 8,192 B`（**−50.0%**），**`malloc` 调用 `4 → 0`**，RV32 指令 `90 → 63`（**−30.0%**）。
-
-完整实测 IR 与验证命令见 [8.5 节：单核编译器进阶优化总览](../ch08-single-core-coverage/05-single-core-optimizations.md)。
-
-### 关联验证脚本
-
-- Bufferization 与原生 C++ 校验：[examples/ch05/check_native.py](../../examples/ch05/check_native.py) 与 [examples/ch05/check_tts_dialect.py](../../examples/ch05/check_tts_dialect.py)
-- 真实端到端 RTL 融合验证：[examples/ch08/test_structured_pipeline_rtl.py](../../examples/ch08/test_structured_pipeline_rtl.py)
+1. **`coral.can_run_structured(mod)`**：在 `triton_coral.cc` 暴露的轻量 C++ 预检函数。对**可结构化 1D 仿射核**（含 31 个 `math.*`、`RemFOp`、移位与无符号除余）自动走 `structured` 管线；包含 `tt.reduce`、`scf.for`、`tt.dot` 或 `extern_elementwise` 的核无噪回退至 `direct` 路径，功能 100% 不丢失。
+2. **`CoralMidEndSliceFusionPass` + `LowerMemRefCopyToLoopsPass`**（位于 `third_party/coral/lib/Conversion/StructuredToMemref/StandardPipeline.cpp`）：消除中间 `alloca`/`malloc`/`linalg.fill`/`memref.copy`，将 4-op 链从 `linalg.generic 4 → 1` 直接融合写回目标缓冲，使 LLVM 24 `LoopVectorize` 自动发射高效 RVV 指令。
+3. **`CoralBarePtrWrapperPass`**：在 LLVM IR 层自动将 memref 描述符入口包装为扁平 `!llvm.ptr` Coral ABI 入口，彻底取代早期手写 `strided_entry.c`。
+4. **预留 Zvt 串联挂载点**：`add_coral_structured_pipeline(..., enable_zvt=False)` 在 `addCoralBufferize(pm)` 之后串入 `createLinalgToCoralTilePass()` → `createCoralTileToDeviceCallPass()`；可通过 `CORAL_ENABLE_ZVT=1` 按需开启（详见 [7.3 节](../ch07-matrix-zvt/03-zvt-lowering.md)）。
 
 ### 完整头文件 `StructuredToMemref.h`
 
@@ -175,11 +131,92 @@ std::unique_ptr<Pass> createStructuredToMemrefPass();
 #endif // CORAL_STRUCTURED_TO_MEMREF_H
 ```
 
+### 完整头文件 `TritonToStructured.h`
+
+> **目标路径**：`third_party/coral/include/Conversion/TritonToStructured/TritonToStructured.h`（配套实现放 `third_party/coral/lib/Conversion/TritonToStructured/TritonToStructuredPass.cpp`；同步自 [examples/ch05/TritonToStructured.h](../../examples/ch05/TritonToStructured.h)）。
+
+对应 [examples/ch05/TritonToStructured.h](../../examples/ch05/TritonToStructured.h)（`createTritonToStructuredPass` 与 `canRunStructuredPipeline` 预检声明）：
+
+```cpp
+#ifndef CORAL_TRITON_TO_STRUCTURED_H
+#define CORAL_TRITON_TO_STRUCTURED_H
+
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+#include <memory>
+
+namespace mlir::tts {
+
+/// Convert real 1D Triton TTIR kernels (tt.func, tt.make_range, tt.splat,
+/// tt.addptr, tt.load, tt.store, arith/math elementwise ops) into standard
+/// func.func + tts.{make_tptr,load,store} + linalg.generic + tensor ops so
+/// CoralOpt (Fusion / DTCMTiling / LoopInterchange / StaticMemoryPlanner /
+/// SoftwarePipelining) and StandardPipeline lower them end-to-end to RV32V.
+std::unique_ptr<Pass> createTritonToStructuredPass();
+
+/// Wrap post-LLVM memref-descriptor kernel funcs with flat !llvm.ptr Coral entry ABI
+/// (matches backend/runtime/entry.c.in with alwaysinline zero descriptor overhead).
+std::unique_ptr<Pass> createCoralBarePtrWrapperPass();
+
+/// Fast zero-overhead predicate: returns true iff every op inside module
+/// is cleanly supported by the optimized 1D structured pipeline.
+bool canRunStructuredPipeline(mlir::ModuleOp module);
+
+} // namespace mlir::tts
+
+#endif // CORAL_TRITON_TO_STRUCTURED_H
+```
+
+## 5. 运行完整参考测试与 Live RTL 验收
+
+### A. 本地 LLVM 24 严格编译校验（`-Wall -Wextra -Werror`）
+
+```bash
+workspace="${CORAL_WORKSPACE:-$HOME/work/coral}"
+python3 -B docs/codex/triton-coral/examples/ch05/check_tts_dialect.py \
+  --sdk "$workspace/coralnpu-compiler/out/llvm-zvt/install"
+```
+
+### B. 真实 `@triton.jit` Live `coral-rvv-sim` RTL 对比实测（`579f898286`）
+
+```bash
+.venv/bin/python3 -B third_party/coral/unittest/L08/test_structured_pipeline_rtl.py
+.venv/bin/python3 -B third_party/coral/unittest/L08/test_coral_opt_and_dialects_e2e.py
+```
+
+| 真实 `@triton.jit` 算子 | `direct`（手写 RVV） | **`structured`（开 SliceFusion）** | **加速比 / 关键指标** |
+| :--- | :---: | :---: | :---: |
+| **`vec_add_s`**（`N=37, BLOCK=64`） | `448c / 315i / 5536 B` | **`209c / 119i / 5792 B`** | **`2.14×`**, `err=0.0e+00` |
+| **`vec_add_s`**（`N=100, BLOCK=128`） | `819c / 587i / 5536 B` | **`365c / 215i / 5792 B`** | **`2.24×`**, `err=0.0e+00` |
+| **`fused_chain_s`**（`N=100, BLOCK=128`） | `1476c / 852i / 5796 B` | **`618c / 294i / 5796 B`** | **`2.39×`**, `linalg.generic 4 → 1` |
+
+`test_coral_opt_and_dialects_e2e.py` 同步 **6/6 PASS**（`CORAL_ENABLE_OPT=1 + CORAL_ENABLE_RVV=1` Live RTL: `cycles=174, insns=108, err=0.0e+00`）。
+
+<details>
+<summary>归档：早期 Python/C 模板原型（<code>strided_entry.c</code> / <code>structured.py</code> / <code>run.py</code>）</summary>
+
+早期演示中，[strided_entry.c](../../examples/ch05/strided_entry.c) 用于桥接手写模板 `strided-bias.mlir`，[structured.py](../../examples/ch05/structured.py) 与 [run.py](../../examples/ch05/run.py) 用于串联 Python 模板匹配器跑 7 项参考回归（含可选 QEMU）。正式 `triton-coral` 主线已完全由上述 C++ Pass + `CoralBarePtrWrapperPass` + `unittest/L08/test_structured_pipeline_rtl.py` 替代，完整归档列表见 [examples/ch05/README.md](../../examples/ch05/README.md)。
+
+</details>
+
+## 可选进阶优化：DTCM 约束 Tiling 与静态内存复用（Pass 2 & Pass 3）
+
+本节基础版 `scratch.py` 采用“全体同时存活”线性累加，复杂算子很容易撞 32 KiB DTCM 红线。可在 Bufferization 前后挂接两个可编译 MLIR C++ Pass：
+1. **DTCM 预算驱动自动 Tiling（Bufferization 之前）**：[CoralDTCMTilingPass.cpp](../../examples/ch08/passes/CoralDTCMTilingPass.cpp) 按可用 DTCM（24 KiB 安全上限，双缓冲折半）自动切分 `linalg.matmul` / 大 `linalg.generic`——实测 `128×128×64` INT8 Matmul 工作集从 `81,920 B → 2,048 B`（**−97.5%**），严丝合缝装入 DTCM；
+2. **基于存活区间的静态 Arena 复用（Bufferization 之后）**：[CoralStaticMemoryPlanner.cpp](../../examples/ch08/passes/CoralStaticMemoryPlanner.cpp) 用 First-Fit 区间着色把互不重叠的 `memref.alloc` 改写为单一静态 `memref.alloca` + `memref.view`——实测 4 阶段 4 KiB 流水缓冲峰值从 `16,384 B → 8,192 B`（**−50.0%**），**`malloc` 调用 `4 → 0`**，RV32 指令 `90 → 63`（**−30.0%**）。
+
+完整实测 IR 与验证命令见 [8.5 节：单核编译器进阶优化总览](../ch08-single-core-coverage/05-single-core-optimizations.md)。
+
+### 关联验证脚本
+
+- 本地 LLVM 24 与原生 C++ 校验：[examples/ch05/check_tts_dialect.py](../../examples/ch05/check_tts_dialect.py)
+- 真实端到端 RTL 融合验证：[examples/ch08/test_structured_pipeline_rtl.py](../../examples/ch08/test_structured_pipeline_rtl.py) 与 [examples/ch08/test_coral_opt_and_dialects_e2e.py](../../examples/ch08/test_coral_opt_and_dialects_e2e.py)
+
 ---
 
 ## 导航
 
 - 上一节：[5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md)
-- 下一节：[5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md)
+- 下一章：[第 6 章：向量归约、前缀扫描与 RVV 指令生成](../ch06-vector-rvv/README.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

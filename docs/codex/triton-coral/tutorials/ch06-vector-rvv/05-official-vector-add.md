@@ -1,10 +1,20 @@
 # 6.5 节：实战 — 官方 Triton `01-vector-add.py`（标量 vs RVV） `[已验证]`
 
-> **本节定位**：用 Triton 官方最经典的 `01-vector-add.py` 在同一脚本里对照两条路径——学完第 4 章即可用 **`--mode scalar`** 提前试跑（断言生成 `fadd.s`），完成第 6 章后切到 **`--mode rvv`** 验证标准 RVV 1.0（断言生成 `vseti?vli` / `vle32.v` / `vfadd.vv` / `vse32.v`）。
+> **本节定位**：用一个**完全未魔改计算逻辑**的 Triton 官方 `01-vector-add.py` 核函数，把前面学到的编译、驱动、DTCM 传输与 RVV 指令生成串起来。同一份脚本支持 **`--mode scalar`**（学完第 4 章就能提前跑通）与 **`--mode rvv`**（本章验证标准 `vsetvli / vle32.v / vfadd.vv / vse32.v`）。
 
 ---
 
-## 一、运行方式（标量基线 vs RVV 向量路径）
+## 一、从 Python 到 RVV 汇编，中间到底发生了什么？
+
+1. **Triton 前端参数**：注意装饰器上的 `@triton.jit(do_not_specialize=("n_elements",))`。默认情况下 Triton 会为 `n_elements == 16` 的倍数或 `== 1` 生成特化版本；关掉它能确保运行时任意尾长（比如 `n=37`）都走同一份内核，验证真正的 `mask = offsets < n_elements` 边界保护。
+2. **DTCM 大小约束**：官方 GPU 教程默认 `size = 98432`，但 CoralNPU 默认单核模拟器只有 **32 KiB DTCM（其中 20 KiB I/O 缓冲池 `[0x12000, 0x17000)`）**。所以 3 个张量（`x`、`y`、`out`）总大小必须放进 20 KiB 内；在 `compiler-1` 上的官方 `01-vector-add.py` 因此设为 `size = 1024`（3×4 KiB = 12 KiB），而本脚本使用更小的测试块（`BLOCK=64/128`）来同时核对整块与非整除尾块。
+3. **两条编译路径的汇编对照**：
+   - **`--mode scalar`**：经过第 2.4–3.1 节的标量 `BlockLowering`，反汇编里应该看到 **`fadd.s`**（普通 RV32F 单精度标量加法）；
+   - **`--mode rvv`**：经过第 5 章 `structured` + 本章 Route A，LLVM 自动把连续 `linalg.generic` 向量化为 **`vseti?vli` + `vle32.v` + `vfadd.vv` + `vse32.v`**（在 `L06` 上实测 `err=0.0`，仅 **`199c`**）。
+
+---
+
+## 二、怎么跑？
 
 ```bash
 DOCS=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral
@@ -14,17 +24,13 @@ TRITON_BACKENDS_IN_TREE=1 .venv/bin/python -B   "$DOCS/examples/ch06/official_ve
 
 TRITON_BACKENDS_IN_TREE=1 .venv/bin/python -B   "$DOCS/examples/ch06/official_vector_add_rvv.py" --mode rvv
 
-# 仅编译与反汇编检查（不启动 RTL）：
+# 如果本地暂未编出 coral-rvv-sim，可只做编译与反汇编检查：
 TRITON_BACKENDS_IN_TREE=1 .venv/bin/python -B   "$DOCS/examples/ch06/official_vector_add_rvv.py" --mode rvv --compile-only
 ```
 
-在 `compiler-1` 上，官方 `./python/tutorials/01-vector-add.py`（`size=1024`, `max diff = 0.0`）与 `L06` `vec_add`（structured RVV，**`199c`**，`err=0.0`）均已在零环境变量下通过。
-
 ---
 
-## 二、完整源码：`official_vector_add_rvv.py`
-
-落盘位置：[examples/ch06/official_vector_add_rvv.py](../../examples/ch06/official_vector_add_rvv.py)。以下为 **100% 完整代码**：
+## 三、完整源码：`official_vector_add_rvv.py`
 
 ```python
 #!/usr/bin/env python3

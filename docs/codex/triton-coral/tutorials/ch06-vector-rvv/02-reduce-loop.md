@@ -1,10 +1,67 @@
 # 6.2 节：路线 A② — 1D/2D 归约与双累加器循环 `[已验证]`
 
-> **本节主题**：为什么归约应该用 **`LMUL=2/4` 循环内纵向累加 + 双累加器 `numAcc=2` + 循环外唯一 1 次横向归约**，并完整给出支持 1D / 2D 最内层轴与 `Zve32f` 护栏的 [CoralReduceToRvvPass.cpp](../../examples/ch06/CoralReduceToRvvPass.cpp)。
+> **本节主题**：很多初学者写 RVV 归约时，会在循环里每 load 4 个元素就调一次 `vfredosum.vs`（水平归约），结果把性能跑慢了。本节讲清 **“循环内纵向累加 + 双累加器展开 + 循环外唯一 1 次横向归约”** 的核心技巧，并逐段拆解 [CoralReduceToRvvPass.cpp](../../examples/ch06/CoralReduceToRvvPass.cpp) 与真实 RTL 周期数据。
 
 ---
 
-## 一、`N=256 f32 sum` Live RTL 周期对比（`err=0.0`）
+## 一、核心直觉：为什么“纵向累加”远快于“循环内水平归约”？
+
+假设我们要把 16 个 `f32`（`a0..a15`）求和，硬件 `LMUL=2`（`VLMAX=8`）：
+
+- **慢做法（每批做水平归约）**：
+  - load `[a0..a7]` → `vfredosum.vs`（把 8 个数**串行压成 1 个标量**，流水线延迟高）→ 标量加到 `sum`
+  - load `[a8..a15]` → 又做一次 `vfredosum.vs` → 标量加到 `sum`
+  - **代价**：元素越多，昂贵的跨 lane 水平归约次数就越多。
+- **快做法（`CoralReduceToRvvPass` 采用）**：
+  - `acc = [0, 0, 0, 0, 0, 0, 0, 0]`（常驻向量寄存器）
+  - 第 1 步：`acc = vfadd.vv acc, [a0..a7]`（8 条 lane 各加各的，零跨 lane 通信！）
+  - 第 2 步：`acc = vfadd.vv acc, [a8..a15]`
+  - **出循环后只做唯一 1 次**：`sum = vfredosum.vs acc`
+
+这就是为什么在 `N=256 f32 sum` 上，Route A 只要 **`809–905c`**，而每批调水平归约的 Route C 包装路径需要 **`2870c`**。
+
+---
+
+## 二、进阶加速：双累加器 `numAcc = 2` 如何隐藏流水线延迟？
+
+就算改成了纵向累加，如果循环体长这样：
+
+```text
+// numAcc = 1：每次迭代都依赖上一轮的 acc，存在 RAW（写后读）流水线停顿
+acc = vfadd.vv acc, load(i)
+acc = vfadd.vv acc, load(i + 8)   // 必须等上一条 vfadd.vv 写回！
+```
+
+把循环步长翻倍为 `2 * lanes`，拆成两条**互不依赖**的累加链 `acc0`、`acc1`：
+
+```text
+// numAcc = 2：两条独立依赖链，硬件流水线可以重叠执行
+acc0 = vfadd.vv acc0, load(i)
+acc1 = vfadd.vv acc1, load(i + 8) // 不依赖 acc0，立即发射！
+// 出循环后合并一次：acc = vfadd.vv acc0, acc1
+// 最后唯一一次水平归约：sum = vfredosum.vs acc
+```
+
+这就是 `m2, acc=1`（`905c`）→ `m2, acc=2`（**`819c`**，几乎追平 `m4, acc=1` 的 `818c`）背后的真实原因。
+
+---
+
+## 三、读懂 `CoralReduceToRvvPass.cpp` 的 4 个关键设计
+
+1. **`detectReduceKind()`（为什么放开 2D `dim=1`？）**：
+   - 早先只匹配 1D（`dim=0`），导致像 `softmax` / `layernorm` 这种“对每一行求 max / sum”的 2D 归约（`memref<MxN> -> memref<M>`）完全进不了高速路径。
+   - 升级后同时支持 `1D (dim=0 -> 0D)` 和 `2D (dim=1 -> 1D)`：外层按行 `scf.for`，内层复用同一套 `emitRowReduction()`，而且严格校验 combine Op 的两个操作数必须是 `(arg0, arg1)` 并直接喂给 `linalg.yield`，防止误改复杂归约体。
+2. **`makeNeutralAttr()`（为什么 `AddF` 的单位元必须是 `-0.0`？）**：
+   - 在 IEEE-754 浮点规则里，`(+0.0) + (-0.0) = +0.0`，只有 **`(-0.0) + (-0.0) = -0.0`**。如果归约输入全为 `-0.0` 而你用 `+0.0` 初始化累加器，结果符号位会错！所以 `AddF` 必须用 `APFloat::getZero(sem, /*Negative=*/true)`。
+3. **`emitRowReduction()` 的双快路径尾块处理**：
+   - 静态维度且 `staticN % lanes == 0` → 直接发射无掩码 `vector.load`（零掩码构造开销）；
+   - 动态维度或非整除尾块（如 `N=251`）→ `vector.create_mask(dimN - col)` + `vector.maskedload` 并用单位元 `initVec` 填充越界 lane，既不越界读内存也不污染归约结果。
+4. **`Zve32f` 位宽护栏**：
+   - 遇到 `elemBits == 0 || elemBits > 32` 直接 `return failure()`，保证 `f64`/`i64` 安全回退到标量循环（门禁 7/7 实测验证）。
+
+---
+
+## 四、怎么解读 `N=256 f32 sum` RTL 基准数据？
 
 | 配置 | 横向归约指令 | RTL `core_cycles` | 相对 `m1` 基线 |
 | :--- | :--- | :---: | :---: |
@@ -12,14 +69,18 @@
 | `m2, num_acc=1, fast_math=False` | `vfredosum.vs` | `905` | `1.23×`（−19.0%） |
 | `m2, num_acc=2, fast_math=False` | `vfredosum.vs` | `819` | `1.36×`（−26.7%） |
 | `m4, num_acc=1, fast_math=False` | `vfredosum.vs` | `818` | `1.37×`（−26.8%） |
-| `m2, num_acc=1, fast_math=True` | `vfredusum.vs` | `905` | `1.23×`（仅 1 次循环外归约） |
+| `m2, num_acc=1, fast_math=True` | `vfredusum.vs` | `905` | `1.23×` |
 | **`m4, num_acc=2, fast_math=True`** | **`vfredusum.vs`** | **`809`** | **`1.38×`（−27.6%）** |
+
+**两个值得记住的实测观察**：
+1. **`m2, acc=2` ≈ `m4, acc=1`**：两者的并行吞吐几乎一样（`819c` vs `818c`），但 `m2` 每次只绑 2 个向量寄存器，对复杂算子的寄存器压力更友好。
+2. **为什么 `fast_math=True` 只省了 `~9c`（`m4, acc=2`）甚至持平（`m2, acc=1`）？** 因为 1D 求和的循环外只有 **1 次** `vfred*` 指令！`vfredusum.vs` 真正的优势出现在**多行小行宽 2D 归约**（每行都要水平归约）或 **`m4/m8` 大寄存器组**场景。
 
 其余实测：2D `linalg.reduce (8×32→8, m2, acc=2)` **`1130c`**（`max_err=0.0`）；非整除尾块 `N=251` **`383c`**（`exact=251.0`）。
 
 ---
 
-## 二、完整源码：`CoralReduceToRvvPass.cpp`
+## 五、完整源码：`CoralReduceToRvvPass.cpp`
 
 ```cpp
 // CoralReduceToRvvPass.cpp — Ch06 路线 A（MLIR Vector -> LLVM）：

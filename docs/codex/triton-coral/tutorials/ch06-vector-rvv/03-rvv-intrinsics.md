@@ -1,10 +1,76 @@
 # 6.3 节：路线 B — 13 个 `llvm.intr.riscv.*` 可伸缩原语 `[已验证]`
 
-> **本节主题**：用 `LLVM::CallIntrinsicOp` 在 MLIR 中直接发射可伸缩 `<vscale x 2*LMUL x T>` RVV 1.0 内建指令（仍由 LLVM 负责寄存器分配与调度），一次补齐标准 MLIR `vector` 方言表达不了的 **13 个 `Zve32f` 原语 / 26 条操作码**。
+> **本节主题**：为什么说 **Route B 是 RVV 编译器真正的“杀手锏”**？因为标准 MLIR `vector` 方言是跨平台设计的，根本没有 `vslideup`、`vfirst.m`、`vnclip`、`viota` 这些 RVV 特色语义。本节教你用 `LLVM::CallIntrinsicOp` 直接发可伸缩 `<vscale x 2*LMUL x T>` LLVM Intrinsics，既**精准命中硬件指令**，又白嫖 **LLVM 的寄存器分配、调度与立即数折叠**。完整代码见文末 [CoralRvvIntrinsicsPass.cpp](../../examples/ch06/CoralRvvIntrinsicsPass.cpp)。
 
 ---
 
-## 一、13 个原语与 LLVM 24 Intrinsic 映射表
+## 一、Route B 的工作原理：可伸缩向量 + 统一 `strip-mining` 循环
+
+在 RVV 1.0 里，`e32, m2` 在 `VLEN=128` 上是 8 个元素，在 `VLEN=256` 上是 16 个元素。LLVM 用**可伸缩向量类型** `<vscale x 4 x i32>` 表示 `e32, m2`（其中 `vscale = VLEN / 64`，在 CoralNPU `VLEN=128` 时 `vscale = 2`）：
+- `e32, m1` → `<vscale x 2 x i32>`（`vtype` 编码 `lmul=0`）
+- `e32, m2` → `<vscale x 4 x i32>`（`vtype` 编码 `lmul=1`）
+- `e32, m4` → `<vscale x 8 x i32>`（`vtype` 编码 `lmul=2`）
+
+**为什么 Route B 不需要 `maskedload` 尾块？**
+看 Pass 里的 `emitStripMineLoop()` 骨架：每次循环开头调用 `vl = llvm.riscv.vsetvli(rem, sew, lmul)`，硬件自动把 `vl` 截断为 `min(rem, VLMAX)`！当 `n=11`、`m2`（`VLMAX=8`）时：
+- 第 1 轮：`rem=11` → 硬件返回 `vl=8`，算完 `[0..7]`；
+- 第 2 轮：`rem=3` → 硬件返回 `vl=3`，算完 `[8..10]`，**绝不越界访问第 11 个元素**；
+- `rem=0` → 退出循环。
+
+这比 Route A 的定长 `create_mask + maskedload + ConstantMaskToArith` 更短、分支更少，而且天生兼容不同 `VLEN`。
+
+---
+
+## 二、4 组核心原语拆解（看懂指令是怎么配合的）
+
+### 1. 前缀扫描：`cumsum`（Hillis-Steele `vslideup.vi`）
+串行前缀和 `out[i] = out[i-1] + in[i]` 存在数据依赖。`buildCumsumI32()` 用经典的 **Hillis-Steele 并行扫描**，在 `VLMAX=8` 内只需 `log2(8) = 3` 步：
+- 初始 `v = [1, 2, 3, 4, 5, 6, 7, 8]`
+- `off = 1`：`vslideup.vi` 填 `0` 得 `[0, 1, 2, 3, 4, 5, 6, 7]`，相加得 `[1, 3, 5, 7, 9, 11, 13, 15]`
+- `off = 2`：右移 2 位相加得 `[1, 3, 6, 10, 14, 18, 22, 26]`
+- `off = 4`：右移 4 位相加得 **`[1, 3, 6, 10, 15, 21, 28, 36]`**
+- 跨 strip 时加上上一轮的标量尾值 `carry`（`vadd.vx`），最后 `lw a4, -4(a4)` 取出本轮末尾写回 `carry`。
+
+`llc` 实际生成的 RVV 汇编（留意 LLVM 自动把寄存器偏移折叠成了更紧凑的 **`vslideup.vi`**）：
+
+```asm
+	vsetvli	a5, a5, e32, m2, ta, ma
+	vle32.v	v10, (a7)
+	vslideup.vi	v12, v10, 1
+	vadd.vv	v10, v10, v12
+	vslideup.vi	v12, v10, 2
+	vadd.vv	v10, v10, v12
+	vslideup.vi	v8, v10, 4
+	vadd.vv	v8, v10, v8
+	vadd.vx	v8, v8, a4
+	vse32.v	v8, (a6)
+```
+
+### 2. 查找与破平：`find_eq`（`vmseq.vx + vfirst.m`）与 `select_eq`（`vmerge.vvm`）
+- `find_eq` 用 `vmseq.vx` 生成 1-bit 掩码，再调 **`vfirst.m`** 硬件指令一步找出**最小下标**的命中位置（全部为 0 则返回 `-1`）。一旦命中立即 `return idx + first` 提前退出循环。
+- 这正是 Triton `tl.argmax` / `tl.argmin` 遇到多个并列最大值时“返回最小下标”的标准语义——所以 `BlockLowering` 可以放心地把 Triton 的两步 `argmax` 重定向到这里！
+- `select_eq` 同理用 `vmseq.vx` + **`vmerge.vvm`** 完成无分支向量条件选择（`tl.where`）。
+
+### 3. 排列 / 滑动 / 稀疏压缩：`vrgather`、`vslidedown`、`vcompress`、`vid`、`viota`
+- `vrgather.vv`：任意向量内下标查表/置换（如 `flip`、`transpose`、小型 LUT）；
+- `vslidedown.vx`：滑动窗口左移（stencil / 邻域差分）；
+- `vmsgt.vi` + `vcompress.vm`：把满足条件的元素紧凑压到向量开头（LLVM 自动把 `x > 0` 优化成 **`vmsgt.vi`**）；
+- `vid.v` + `viota.m`：硬件直接生成 `[0, 1, 2, ...]` 索引序列与掩码前缀计数（稀疏算子 / scatter 目标偏移计算）。
+
+### 4. 量化 / 近似倒数 / 索引访存：`vwadd/vwmul/vwmacc`、`vsadd`、`vnclip/vnclipu`、`vfrec7/vfrsqrt7`、`vluxei32/vsuxei32`
+- **整型扩宽是合法的！** CoralNPU 只 trap *浮点*扩宽（`f32 → f64`），`i16 (e16, m1) → i32 (e32, m2)` 的 `vwadd`/`vwmul`/`vwmacc` 在 `Zve32f` 上完全合法且实测精确。
+- **饱和运算**：`vsadd.vv` 溢出时钳位到 `INT32_MAX` / `INT32_MIN`（实测 `-0x7fffffff + (-10) = -2147483648`）；`vnclip.wx` / `vnclipu.wx` 带舍入模式 `vxrm = 0`（`RNU` 就近向上舍入），是第 9 章 INT16/INT8 量化反量化的核心。
+- **`vfrec7.v` / `vfrsqrt7.v`**：7-bit 硬件近似倒数与平方根倒数（`softmax`/`layernorm`/`rms_norm` 可先发 `vfrsqrt7.v`，再接 1~2 步牛顿迭代逼近完整 FP32 精度）。
+- **`vluxei32.v` / `vsuxei32.v`**：硬件按字节偏移向量做 gather / scatter 访存。
+
+> **小技巧：以后想给 Route B 再加新指令，怎么查 LLVM 24 精确签名？**
+> 不要翻几千行 `.td` 猜！直接用 `<riscv_vector.h>` 写 3 行 C，跑：
+> `clang -target riscv32-unknown-elf -march=rv32imf_zicsr_zve32f_zvl128b -O2 -S -emit-llvm test.c -o - | grep llvm.riscv.`
+> 5 秒就能拿到 100% 精确的参数个数、顺序与 `immarg` 编码。
+
+---
+
+## 三、13 个原语与 LLVM 24 Intrinsic 映射总表
 
 | # | 导出的函数 | 生成的标准 RVV 1.0 操作码 | LLVM 24 Intrinsic |
 | :---: | :--- | :--- | :--- |
@@ -22,11 +88,9 @@
 | 12 | `coral_intr_frec7_rsqrt7_f32` | **`vfrec7.v`**, **`vfrsqrt7.v`** | `llvm.riscv.vfrec7/vfrsqrt7` |
 | 13 | `coral_intr_indexed_copy_i32` | **`vluxei32.v`**, **`vsuxei32.v`** | `llvm.riscv.vluxei/vsuxei` |
 
-> `tl.cumsum` 与 `tl.argmax`/`tl.argmin` 已由 `BlockLowering.cpp` 自动重定向至上表 #1 / #2，并在 `compiler.py` 的 `make_llir()` 中自动调用 `add_coral_rvv_intrinsics(pm, lmul=2)`（Live RTL：`910c` / `629c`；13 原语合并 **`765c`**）。
-
 ---
 
-## 二、完整源码：`CoralRvvIntrinsicsPass.cpp`
+## 四、完整源码：`CoralRvvIntrinsicsPass.cpp`
 
 ```cpp
 // CoralRvvIntrinsicsPass.cpp — Ch06 路线 B（MLIR -> llvm.intr.riscv.* 可伸缩内建指令）：

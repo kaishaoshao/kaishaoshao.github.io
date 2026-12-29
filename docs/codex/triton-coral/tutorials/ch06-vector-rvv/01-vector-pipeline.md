@@ -1,34 +1,82 @@
 # 6.1 节：路线 A① — 统一 RV32V 向量化管线与 LLVM 24 两大坑修复 `[已验证]`
 
-> **本节主题**：讲清 CoralNPU 单核 `VLEN=128` / `LMUL` 模型、`Zve32f` 支持 vs trap 红线，并给出修复 LLVM 24 两大坑（`index=32` 描述符冲突、`vector.constant_mask` 折叠报错）后的完整 [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp)。
+> **本节主题**：讲清为什么 Triton 的 GPU `BLOCK` 概念到了 CoralNPU 单核上要变成 **`VLEN` / `LMUL` / `vl`**，逐阶段拆解 `addCoralVectorToRVVLLVM()` 的降级顺序，以及我们在 LLVM 24 上实际踩中并修掉的两个致命报错。完整代码见文末 [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp)。
 
 ---
 
-## 一、`VLEN / LMUL` 基础与 `Zve32f` 支持矩阵
+## 一、心智模型：GPU 的 Warp vs CoralNPU 的 `VLEN / LMUL`
 
-CoralNPU 是单核 `warp_size = 1`、`VLEN = 128 bit` 的 `Zve32f` 处理器。在 `e32`（`f32`/`i32`）下：
+在 GPU 上，你写 `BLOCK = 64`，Triton 会把 64 个元素分给一个或多个 warp（几十条线程同时执行同一条标量指令）。但在 **CoralNPU 单核（`warp_size = 1`、`VLEN = 128 bit`、`Zve32f`）** 上**没有多线程 warp**，硬件并行度来自一条向量指令一次处理 `VLMAX` 个元素：
 
-| `LMUL` | 向量寄存器占用 | 单次 `VLMAX` | 典型场景 |
+$$
+\mathrm{VLMAX} = \frac{\mathrm{VLEN}}{\mathrm{SEW}} \times \mathrm{LMUL}
+$$
+
+以最常用的单精度 `f32` 或 `i32`（`SEW = 32`）为例，`VLEN = 128` 意味着**单个向量寄存器（`LMUL=1`）只能装 4 个元素**。RVV 允许把相邻 2 个或 4 个向量寄存器绑成一组（`LMUL=2` 或 `m4`），让一条指令吞下 8 个或 16 个元素：
+
+| `LMUL` | 向量寄存器占用 | 单次 `VLMAX`（`e32`） | 何时选用 |
 | :---: | :---: | :---: | :--- |
-| **`m1`** | 1 个 | `4` lanes | 寄存器极紧张的小算子 |
-| **`m2`** | 2 个 | `8` lanes | 常规默认档（`N=256` 较 `m1` **−19.0%**） |
-| **`m4`** | 4 个 | `16` lanes | 大块连续逐元素 / 规约（`N=256` 较 `m1` **−26.8%**） |
+| **`m1`** | 1 个（如 `v8`） | `4` lanes | 循环体里 live 变量极多、寄存器紧张时 |
+| **`m2`** | 2 个（如 `v8–v9`） | `8` lanes | **默认推荐档**：寄存器富余，且 `N=256` 较 `m1` **−19.0%** |
+| **`m4`** | 4 个（如 `v8–v11`） | `16` lanes | 简单连续逐元素/规约算子（`N=256` 较 `m1` **−26.8%**） |
 
-**CoralNPU 硬件支持 vs 译码期 trap 红线（`flags.bzl` / `RvvDecode.scala`）：**
-- **合法常用**：`vsetvli`/`vsetivli`、`vle32.v`/`vse32.v`/`vse16.v`、32-bit 算术与归约、`vfredosum.vs`/`vfredusum.vs`、6.3 节 13 种 Route B 原语、6.4 节 `vlseg2/vsseg2` 与 BF16（`vfncvtbf16`/`vfwcvtbf16`/`vfwmaccbf16`）；
-- **硬件 trap（Pass 已拦截）**：浮点头扩宽 **`vfwadd/vfwsub/vfwmul/vfwmacc/vfwnmacc/vfwmsac/vfwnmsac`** 与 **`e64`**（`f64`/`i64` 向量）。
-
----
-
-## 二、LLVM 24 必踩的两个坑与 `fastMathReduce` 开关
-
-1. **统一 `overrideIndexBitwidth(32)`**：独立 `--convert-vector-to-llvm` 没有 `--index-bitwidth`，混用 `--finalize-memref-to-llvm=index-bitwidth=32` 会残留 `unrealized_conversion_cast (i32 <-> i64)`；必须使用单一共享 `LLVMTypeConverter`。
-2. **`Lower1DConstantMaskToArith`**：`canonicalizer` 会把静态尾块 `vector.create_mask(k)` 折叠成 `vector.constant_mask [k]`，而 LLVM 24 的 `populateVectorToLLVMConversionPatterns` 不再直接合法化 1D `vector.constant_mask`（`N=251` 实测抓出）。在此把它展开为 `arith.constant dense<...>`。
-3. **`fastMathReduce`**：`false`（默认）强制严格 IEEE-754 **`vfredosum.vs`**；`true` 传入 `reassociateFPReductions=true`，允许发射无序归约 **`vfredusum.vs`**。
+> **为什么不能无限加大 `LMUL`（比如 `m8`）？**
+> 硬件一共只有 32 个向量寄存器（`v0–v31`）。一旦寄存器组太大、再加上 `numAcc=2` 多累加器和 `mask`，LLVM 会把中间向量寄存器 **spill 到栈上**；而 CoralNPU 只有 **32 KiB DTCM**，栈访存反而会让周期暴涨。所以实际调优一般停在 `m2` 或 `m4`。
 
 ---
 
-## 三、完整源码：`RVVVectorizePipeline.cpp`
+## 二、CoralNPU `Zve32f` 支持 vs 译码期 trap 红线
+
+`RVVVectorizePipeline.cpp` 在向量化之前必须检查元素位宽（`computeVectorLanes()`）：
+
+- **硬件合法且常用**：`vsetvli`/`vsetivli`、`vle32.v`/`vse32.v`/`vse16.v`、所有 ≤32-bit 的整型/单精度算术与归约（含 `vfredosum.vs` / `vfredusum.vs`）、6.3 节的 13 种 Route B 原语、6.4 节的 `vlseg2/vsseg2` 与 BF16 扩展指令（`vfncvtbf16` / `vfwcvtbf16` / `vfwmaccbf16`）。
+- **硬件不支持（`RvvDecode.scala` 会直接触发非法指令 trap）**：
+  - 浮点头扩宽指令：**`vfwadd` / `vfwsub` / `vfwmul` / `vfwmacc` / `vfwnmacc` / `vfwmsac` / `vfwnmsac`**（注意：`BF16 → FP32` 的 `vfwcvtbf16`/`vfwmaccbf16` 属于合法的 `Zvfbf*` 扩展，不在这个 trap 名单里）；
+  - 64-bit 向量元素：**`e64`**（如 `f64` / `i64`）。
+- 当 `elemBits > 32` 时，`computeVectorLanes()` 直接返回 `0`，Pass 跳过该 `linalg` 算子，留给后面的 `ConvertLinalgToLoopsPass` 生成标量代码兜底——**宁可慢，绝不让硬件 trap**。
+
+---
+
+## 三、降级流水线的 6 个阶段（为什么必须按这个顺序？）
+
+`addCoralVectorToRVVLLVM()` 接在第 5 章 `Bufferization` 之后，步骤顺序非常讲究：
+
+1. **`CoralLinalgVectorizePass` + `Canonicalizer`**：趁着 `linalg.generic` 还保留着完整的并行/归约维度语义，先按 `(VLEN, LMUL, scalable)` 向量化到 MLIR `vector` 方言。失败的复杂算子静默保留，后面还有标量兜底。
+2. **`LowerVectorMultiReduction` + `LowerVectorMask`**：高维归约必须先拍平成 1D `vector.reduction`，显式 `vector.mask` 也必须先展开，否则后面的 `VectorToSCF` 不认。
+3. **`ConvertVectorToSCFPass`**：把高维或带复杂步长的 `vector.transfer_{read,write}` 拆解成 1D 向量操作或带边界保护的 SCF 循环。
+4. **`ConvertLinalgToLoopsPass`**：把第 1 步没能向量化的剩余 `linalg` Op（例如 `e64`、动态变长复杂二维 Op）降成普通 `scf.for` 标量循环。
+5. **`ConvertMathToLibm` → `SCFToControlFlow` → `ExpandStridedMetadata` → `LowerAffine`**：超越函数先收口到 C99 `libm`（对齐第 8 章 `libcoral_math.a`），再把所有控制流和 `affine` 铺平，准备一次性进入 LLVM Dialect。
+6. **`CoralRV32VectorToLLVMPass` + `ReconcileUnrealizedCasts`**：在**同一个 32-bit `LLVMTypeConverter`** 下一次性把剩余 7 个方言全部收口到 `LLVM`。
+
+---
+
+## 四、LLVM 24 实测踩中的两个坑 & `fastMathReduce` 开关
+
+### 坑 1：`i32 <-> i64` MemRef 描述符冲突
+LLVM 24 中，独立的 `--convert-vector-to-llvm` Pass **没有 `--index-bitwidth` 参数**，它默认按 64-bit `index` 构造 MemRef 描述符。一旦你和 `--finalize-memref-to-llvm=index-bitwidth=32` 混用，IR 里就会残留消除不掉的 `builtin.unrealized_conversion_cast (i32 <-> i64)`，导致 `mlir-translate` 直接报错。
+
+**解法**：放弃串联独立 Pass，改为在 `CoralRV32VectorToLLVMPass` 中手工创建一个共享的 `LLVMTypeConverter` 并调用 `options.overrideIndexBitwidth(32)`，然后把 `Vector / MemRef / Arith / Math / Func / CF / UB` 七组 pattern 一次性喂给 `applyFullConversion`。
+
+### 坑 2：折叠后的 1D `vector.constant_mask` 合法化失败（`N=251` 实测抓出）
+当归约长度不是 `lanes` 的整数倍（例如 `N=251`、`lanes=8`，尾块剩 `3` 个元素）时，`CoralReduceToRvvPass` 发出 `vector.create_mask(3)`。随后的 `canonicalizer` 会非常积极地把它折叠成常量形式：
+
+```mlir
+// canonicalizer 折叠后：
+%44 = "vector.constant_mask"() <{mask_dim_sizes = array<i64: 3>}> : () -> vector<8xi1>
+```
+
+但 LLVM 24 的 `populateVectorToLLVMConversionPatterns` **不再直接处理 1D `vector.constant_mask`**，会直接报 `failed to legalize operation 'vector.constant_mask'`。
+
+**解法**：加一个 15 行的 `Lower1DConstantMaskToArith` 重写模式，在转 LLVM 之前把它展开为普通的 `arith.constant dense<[1, 1, 1, 0, 0, 0, 0, 0]> : vector<8xi1>`，彻底根除。
+
+### 性能开关：`fastMathReduce`（`vfredosum.vs` vs `vfredusum.vs`）
+浮点加法不满足结合律。所以 `populateVectorToLLVMConversionPatterns` 的 `reassociateFPReductions` 参数决定了生成哪条 RVV 指令：
+- **`fastMathReduce = false`（默认，严格 IEEE-754）** → 生成 **`vfredosum.vs`**（按顺序串行累加，结果完全可复现，适合精度门禁）；
+- **`fastMathReduce = true`（快数学）** → 生成 **`vfredusum.vs`**（允许硬件做树状无序并行归约，适合推理中的 `softmax` / `layernorm`）。
+
+---
+
+## 五、完整源码：`RVVVectorizePipeline.cpp`
 
 ```cpp
 // RVVVectorizePipeline.cpp — Ch06 路线 A（Linalg -> MLIR Vector -> RV32V LLVM IR）：

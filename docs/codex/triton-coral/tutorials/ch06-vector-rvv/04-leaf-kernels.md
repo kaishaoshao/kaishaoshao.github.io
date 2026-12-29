@@ -1,23 +1,33 @@
 # 6.4 节：路线 C — `rvv_bf16_seg.c` 与 `collectives.c` 微内核 `[已验证]`
 
-> **本节主题**：说明什么时候保留 `<riscv_vector.h>` C 微内核（LLVM tuple 类型的 `vlseg2/vsseg2`、需额外 `-march` 扩展的 BF16、以及 `u32` 位归约兜底），并完整内嵌 [rvv_bf16_seg.c](../../examples/ch06/rvv_bf16_seg.c) 与 [collectives.c](../../examples/ch06/collectives.c)。
+> **本节主题**：既然已经有了 Route A 和 Route B，为什么还要保留 C 语言 `<riscv_vector.h>` 叶子库（Route C）？本节讲清 **哪些指令天然更适合放在 Route C**、**为什么不要把所有归约都甩给 `collectives.c`**，以及必须遵守的链接安全规则。
 
 ---
 
-## 一、小行宽周期教训（为什么不把所有归约都甩给 `collectives.c`）
+## 一、什么时候该用 Route C，什么时候别用？
 
-把 `BlockLowering::lowerReduceOp()` 强行路由到 `collectives.c`（`LMUL=1`，每 4 元素做 1 次水平 `vfred*.vs`）虽然数值正确，但在小行宽算子上比循环内纵向累加略慢：
+### 适合放在 Route C 的两类场景（[rvv_bf16_seg.c](../../examples/ch06/rvv_bf16_seg.c)）
+1. **分段访存 `vlseg2e32.v` / `vsseg2e32.v`**：
+   - 在 AoS（Array of Structs，例如复数 `(re, im)` 或 2D 坐标 `(x, y)` 交错存放）中，`vlseg2e32.v` 可以**一条指令自动把偶/奇元素拆进两个向量寄存器 `v0` / `v1`**，`vsseg2e32.v` 再交错写回（实测输入 `[1,2,3,4,5,6,7,8]` 交换后精确输出 `[2,1,4,3,6,5,8,7]`）。
+   - 之所以放 C 而不是 Route B：LLVM 24 对 `vlseg2` 使用了专用不透明类型 `target("riscv.vector.tuple", <vscale x 8 x i8>, 2)`，在 MLIR 里构造起来既繁琐又易随 LLVM 版本变动，直接用 `<riscv_vector.h>` 清晰稳固。
+2. **BF16 转换与混精乘加（`zvfbfmin` + `zvfbfwma`）**：
+   - 需要额外的编译扩展标志 `-march=rv32imf_zicsr_zve32f_zvl128b_zvfbfmin_zvfbfwma`（不污染默认 `Zve32f` 编译参数）。
+   - 流程是：`FP32` → `vfncvtbf16.f.f.w` 窄化成 `BF16` → `vfwcvtbf16.f.f.v` 扩回 `FP32` 累加器 → **`vfwmaccbf16.vv`**（`BF16 × BF16 + FP32`）。注意这属于合法的 BF16 扩展指令，**不会**触发 `RvvDecode.scala` 的 FP32→FP64 `vfwmacc` 非法 trap！
+
+### 不要滥用 Route C 的实测教训（[collectives.c](../../examples/ch06/collectives.c)）
+早期我们把 `BlockLowering::lowerReduceOp()` 直接接到 `collectives.c`（内部是 `LMUL=1`、每 4 个元素做 1 次水平 `vfred*.vs`），结果数值虽然全对，但在小行宽算子上比循环内纵向累加**慢了 1.5%–5.8%**：
 - `02-fused-softmax`：`4688 → 4856c`（`+3.6%`）
 - `05-layer-norm-fwd`：`4873 → 4947c`（`+1.5%`）
 - FlagGems `rms_norm` / `layernorm` / `softmax`：`+3.5%` / `+5.8%` / `+5.3%`
 
-因此 **Route C 只承接两类场景**：① `vlseg2/vsseg2`、`BF16` 这类需要特殊类型或扩展 flag 的微内核；② `u32` 位归约（`vred{maxu,minu,and,or,xor}.vs`）等兜底叶函数。两个文件均严格遵守 `_RUNTIME_EXTRA_SRCS` 约束：测试 `kernel_entry()` 放在 `#ifdef CORAL_STANDALONE_FIXTURE` 内。
+原因很简单：C 叶函数调用无法和周围的 Triton 算子融合，而且每 4 元素做一次水平归约浪费了向量并行度。所以 **Route C 的定位很克制**：只负责 **`vlseg2/vsseg2`、`BF16` 混精扩展、`u32` 位归约（`vred{maxu,minu,and,or,xor}.vs`）** 与兜底兼容。
+
+### 链接安全硬约束（`_RUNTIME_EXTRA_SRCS`）
+所有加进 `backend/runtime/` 的 C 文件（`collectives.c`、`rvv_bf16_seg.c`）**绝不能默认导出 `kernel_entry()`**，否则会与 `entry.c.in` 生成的入口符号多重定义冲突。需要独立测试入口时，必须包在 `#ifdef CORAL_STANDALONE_FIXTURE` 里。
 
 ---
 
-## 二、完整源码 1：`rvv_bf16_seg.c`（`vlseg2/vsseg2` + BF16 `zvfbfmin`/`zvfbfwma`）
-
-在 `coral-rvv-sim` 上 Live RTL 精确通过（**`201c`**，`[2,1,4,3,6,5,8,7]` 与 `[3,8,15,24]`）：
+## 二、完整源码 1：`rvv_bf16_seg.c`
 
 ```c
 // rvv_bf16_seg.c — Ch06 路线 C 扩展叶函数库：
@@ -68,7 +78,7 @@ void kernel_entry(void) {}
 
 ---
 
-## 三、完整源码 2：`collectives.c`（`u32` 位归约与兜底叶子库）
+## 三、完整源码 2：`collectives.c`
 
 ```c
 /* collectives.c — CoralNPU RVV 1.0 (RV32IMF_Zve32f_Zvl128b) 设备端归约与扫描叶函数库。

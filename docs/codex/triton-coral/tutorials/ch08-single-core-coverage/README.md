@@ -4,7 +4,7 @@
 
 > **可运行性**：`examples/ch08/` 的 19 项 RV32/QEMU 参考可直接运行；G9 的正式验收需要正式编译器、AOT/JIT 与设备证据。
 >
-> **本章定位**：阶段号说明：保留 `S9` 阶段编号作为进入多级存储和多核前的单核总验收门禁。原 8.3 官方 FP32 Vector Add 已合并升级到 [6.3 节](../ch06-vector-rvv/03-rvv-acceptance.md)；8.1/8.3/8.3 提供独立 RV32/宿主叶函数参考验证。
+> **本章定位**：阶段号说明：保留 `S9` 阶段编号作为进入多级存储和多核前的单核总验收门禁。原 8.3 官方 FP32 Vector Add 已合并升级到 [6.5 节](../ch06-vector-rvv/05-official-vector-add.md)；8.1/8.3/8.3 提供独立 RV32/宿主叶函数参考验证。
 
 > **动手边界（初学者必看）**：
 > - **你要写进 `triton-coral/` 的主线代码**：`libcoral_math.a`（8.1/8.3）、ABI v4 参数帧、`flaggems_adapter.py` 与 `examples/ch08/passes/` 下 8 个单核 MLIR 优化 Pass（8.5）；

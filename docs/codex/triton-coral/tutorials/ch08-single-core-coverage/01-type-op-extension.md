@@ -157,7 +157,7 @@ cflags="--target=riscv32-unknown-elf -march=rv32imf_zicsr -mabi=ilp32 -mno-relax
 "$sdk/bin/clang" $cflags -emit-llvm -c "$examples/ch08/coral_libm.c" -o /tmp/coral_libm.bc
 ```
 
-在 [6.1 的设备叶对象链接步骤](../ch06-vector-rvv/01-vlen-vectorization.md) 基础上，将 `libcoral_math.a` 加进 `_RUNTIME_EXTRA_OBJECTS`。归档排在引用数学符号的对象后。使用 `--gc-sections` 裁掉未用代码时，在定义 `link_flags` 的位置加入该选项，Coral ELF 和 QEMU 配套 ELF 会使用同一参数。原有 linker script 仍负责保留各自的启动入口。
+在 [6.1 的设备叶对象链接步骤](../ch06-vector-rvv/01-vector-pipeline.md) 基础上，将 `libcoral_math.a` 加进 `_RUNTIME_EXTRA_OBJECTS`。归档排在引用数学符号的对象后。使用 `--gc-sections` 裁掉未用代码时，在定义 `link_flags` 的位置加入该选项，Coral ELF 和 QEMU 配套 ELF 会使用同一参数。原有 linker script 仍负责保留各自的启动入口。
 
 ```python
 _RUNTIME_EXTRA_OBJECTS = ("libcoral_math.a",)

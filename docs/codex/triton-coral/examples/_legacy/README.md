@@ -5,4 +5,4 @@
 | 归档文件 | 原位置 | 现行正式替代 |
 | --- | --- | --- |
 | `SelectDeviceMatmul.cpp` | `examples/ch07/` | [examples/ch07/LowerCoralTile.cpp](../ch07/LowerCoralTile.cpp)（统一两阶段 `linalg.matmul → coral.tile_mma → func.call`） |
-| `upstream_vector.py` / `Fp32VectorAdd.cpp` / `fp32_start.S` / `fp32_entry.c` | `examples/ch08/` | 主线 Ch02.4–Ch03.1 + [6.4 节 `examples/ch06/official_vector_add_rvv.py`](../ch06/official_vector_add_rvv.py)（标量 RV32F 与 RVV `vfadd.vv` 双模式） |
+| `upstream_vector.py` / `Fp32VectorAdd.cpp` / `fp32_start.S` / `fp32_entry.c` | `examples/ch08/` | 主线 Ch02.4–Ch03.1 + [6.5 节 `examples/ch06/official_vector_add_rvv.py`](../ch06/official_vector_add_rvv.py)（标量 RV32F 与 RVV `vfadd.vv` 双模式） |

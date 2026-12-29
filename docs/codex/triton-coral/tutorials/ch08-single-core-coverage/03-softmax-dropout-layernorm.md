@@ -2,7 +2,7 @@
 
 ## 1. 这节课做什么
 
-在 [6.3 节官方 Vector Add（标量/RVV）](../ch06-vector-rvv/03-rvv-acceptance.md) 的浮点有掩码访存基础上，引入归约、数学函数和随机数。先用 RV32 设备叶函数核对语义，之后在 Linalg/Vector 保留归约结构，按目标能力做 fusion、分块和 RVV 降级。
+在 [6.5 节官方 Vector Add（标量/RVV）](../ch06-vector-rvv/05-official-vector-add.md) 的浮点有掩码访存基础上，引入归约、数学函数和随机数。先用 RV32 设备叶函数核对语义，之后在 Linalg/Vector 保留归约结构，按目标能力做 fusion、分块和 RVV 降级。
 
 | 官方源码 | 首版工作 |
 | --- | --- |
@@ -67,7 +67,7 @@ docs="$(dirname "${CORAL_TUTORIAL:?set CORAL_TUTORIAL to docs/codex/triton-coral
 
 ## 2. 把叶函数接到转换组件
 
-将完整的 [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c) 放到 `third_party/coral/backend/runtime/`，并在 [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 预留的 `compiler.py` `_RUNTIME_EXTRA_SRCS` 中加入 `"PortableWorkloadLeaves.c"`（自动随 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 的 `make_elf()` 静态链接并纳入缓存哈希）。在现有转换组件分析实际 TTIR 的布局、有效区和 alias，给匹配路径声明设备函数并生成 LLVM 调用。第 5 章的 MemRef 内部描述符提供行偏移和 stride，传给叶函数的 `cols` 是逻辑有效列数。
+将完整的 [PortableWorkloadLeaves.c](../../examples/ch08/PortableWorkloadLeaves.c) 放到 `third_party/coral/backend/runtime/`，并在 [6.1 节](../ch06-vector-rvv/01-vector-pipeline.md) 预留的 `compiler.py` `_RUNTIME_EXTRA_SRCS` 中加入 `"PortableWorkloadLeaves.c"`（自动随 [2.5 节](../ch02-scalar-single-core/05-runtime-wrapper-and-elf.md) 的 `make_elf()` 静态链接并纳入缓存哈希）。在现有转换组件分析实际 TTIR 的布局、有效区和 alias，给匹配路径声明设备函数并生成 LLVM 调用。第 5 章的 MemRef 内部描述符提供行偏移和 stride，传给叶函数的 `cols` 是逻辑有效列数。
 
 `coral_softmax_row_f32` 使用减去最大值后的非正指数近似，首版接受有限输入。Y 可暂存分子，要求输出与输入相离或精确原地。任意带洞的 mask 要保留逐 lane 谓词。有限输入、非有限输入和指数下溢分别验收。
 

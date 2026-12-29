@@ -117,9 +117,9 @@
 - [5.6 节：接通结构化编译与 core0 验收](tutorials/ch05-structured-tts/06-converge-structured.md) `[已验证]`
 
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
-- [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) `[待工程落地]`
-- [6.2 节：实现 sum/max、并列 argmax 与整数扫描](tutorials/ch06-vector-rvv/02-reduce-scan.md) `[待工程落地]`
-- [6.3 节：接入主线、端到端生成标准 RVV 与验收](tutorials/ch06-vector-rvv/03-rvv-acceptance.md) `[已验证]`
+- [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vector-pipeline.md) `[待工程落地]`
+- [6.2 节：实现 sum/max、并列 argmax 与整数扫描](tutorials/ch06-vector-rvv/02-reduce-loop.md) `[待工程落地]`
+- [6.6 节：接入 `libtriton.so`、`7/7` Live RTL 实测与验收](tutorials/ch06-vector-rvv/06-rvv-acceptance.md) `[已验证]`
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
 - [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](tutorials/ch07-matrix-zvt/00-zvt-basics.md) `[已验证]`
@@ -210,7 +210,7 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 3 | [ABI 坐标与 entry_codegen](tutorials/ch03-block-mask/00-abi-v2-program-context.md)、[完整 C++ BlockLowering](examples/ch03/BlockLowering.cpp)、[RTL 验收与边界](tutorials/ch03-block-mask/02-mask-grid-and-boundary.md) | 3.0–3.1 一次写完 C++ Pass 出裸机 ELF，3.2 复用 `rtl_transport.py` 在真实 Coral RTL 上验完 Mask、1D/3D Grid 与正负边界。 |
 | 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-本节验收覆盖矩阵) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
 | 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
-| 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/03-rvv-acceptance.md) 核对两个 VLEN 与反汇编。 |
+| 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/06-rvv-acceptance.md) 核对两个 VLEN 与反汇编。 |
 | 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF 并核对两组矩阵。 |
 | 8 | [扩展算子 C 实现](examples/ch08/extended.c)、[runner](examples/ch08/run.py)、[G9 设备汇总](examples/run_stage.py) | [8.1](tutorials/ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |
 | 9 | [工业优化 Pass](examples/ch08/passes/CoralAscendOptPasses.cpp)、[RVV 归约基准](examples/ch09/rvv_vec_acc_bench.c)、[Roofline 模型](examples/ch08/coral_costmodel.py) | [9.2](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) 实测 RVV 动态指令 −80.8%；[9.4](tutorials/ch09-industrial-opt-patterns/04-roofline-costmodel-and-escape-hatch.md) 剪枝 10→2 组 Zvt 配置。 |
@@ -330,7 +330,7 @@ ch07 的 IR 随设备 kernel 降为 LLVM。第 10 章先用单核控制器串行
 | 在哪一课读 | 重点资料 | 读完能在 Coral 做什么 |
 | --- | --- | --- |
 | [ch05 二维计算与循环](tutorials/ch05-structured-tts/01-tts-subset.md) | TTS 指针状态、SCF `iter_args`、Linalg `indexing_maps`、One-Shot Bufferize | 跟踪行 stride、列广播和循环 offset，检查 tensor 降到 memref 后出现的分配、拷贝与别名。 |
-| [ch06 Vector 到 RVV](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) | `vector.create_mask`、掩码访存和 LLVM RISC-V lowering | 区分 Triton `BLOCK`、目标 `VLEN`、本轮 `vl` 和逐 lane mask。验证尾部和非连续 mask。 |
+| [ch06 Vector 到 RVV](tutorials/ch06-vector-rvv/01-vector-pipeline.md) | `vector.create_mask`、掩码访存和 LLVM RISC-V lowering | 区分 Triton `BLOCK`、目标 `VLEN`、本轮 `vl` 和逐 lane mask。验证尾部和非连续 mask。 |
 | [ch07 Zvt lowering](tutorials/ch07-matrix-zvt/02-tile-representation.md) | 选读 HIVMAVE 的掩码访存及其降到 `hivm_regbaseintrins` 的回归 | 学习在目标专用 IR 中保留布局、效果和类型约束，再用 verifier 与指令证据分别验证。 |
 | [ch08 单核数值扩展](tutorials/ch08-single-core-coverage/01-type-op-extension.md#手写-rvv-数学函数) | MLIR `math`、RISC-V ABI、可选设备数学例程 | 保留 `math.exp` 等数学语义，选择合法设备实现，单独检查误差、特殊值和最终链接。 |
 | [可选：量化扩展](tutorials/ch08-single-core-coverage/01-type-op-extension.md#可选阅读-tosa-量化重缩放) | TOSA `rescale` 及 `tosa-to-linalg` | 写清 INT32 累加结果到 INT8 的量化契约。将来接收 TOSA 模型 IR 时，可从模型侧共用 Linalg。 |

@@ -41,7 +41,7 @@ static int zvt_tile(const int8_t *a, const int8_t *b, int32_t *c) {
 
 ### 接入 Coral 后端：`start.S`、`compiler.py` 与 Zvt 静态链接
 
-承接 [6.1 节](../ch06-vector-rvv/01-vlen-vectorization.md) 预留的后端钩子，启用 Zvt 矩阵微内核只需同步更新三处：
+承接 [6.1 节](../ch06-vector-rvv/01-vector-pipeline.md) 预留的后端钩子，启用 Zvt 矩阵微内核只需同步更新三处：
 
 1. **`third_party/coral/backend/runtime/start.S`**：在 6.1 的 `FS (0x6000) | VS (0x0600)` 基础上同步打开 Zvt 矩阵扩展使能位 `0x60000000`（`zvt.c` 内部也会做幂等设置）：
    ```asm

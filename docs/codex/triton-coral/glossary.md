@@ -33,15 +33,15 @@
 | **ITCM / DTCM** | Instruction / Data Tightly Coupled Memory（指令/数据紧耦合内存）。官方 CoralNPU 片上仅有 **8 KiB ITCM**（`0x00000000`）与 **32 KiB DTCM**（`0x00010000`，可用工作集约 24 KiB），无硬件透明 Cache。 | [0.4 节](tutorials/ch00-triton-ir/04-riscv-rv32-abi-elf.md)、[README](README.md#1-硬件目标与约束) |
 | **ABI v2 / v3 / v4** | 宿主与 CoralNPU 裸机核之间约定的 DTCM 参数帧格式：v2 为固定 68 B（最多 4 个 32-bit 参数）、v3 为 128 B（最多 6 个参数 + 会话元数据）、v4 为变长指针表（支持 LayerNorm 9+ 指针）。 | [1.2 节](tutorials/ch01-skeleton/02-abi-contract.md)、[4.2 节](tutorials/ch04-jit-runtime/02-buffer-lifecycle-v3-abi.md)、[8.2 节](tutorials/ch08-single-core-coverage/02-single-core-acceptance.md) |
 | **`PT_LOAD`** | ELF 程序头中标记“需要装载到物理内存”的段；CoralNPU 裸机 ELF 通常只有 ITCM 代码段与 DTCM 数据段两个 `PT_LOAD` 段。 | [0.4 节](tutorials/ch00-triton-ir/04-riscv-rv32-abi-elf.md)、[4.1 节](tutorials/ch04-jit-runtime/01-driver-dispatch.md) |
-| **`mstatus.FS` / `.VS`** | RISC-V 机器态控制寄存器 `mstatus` 中的浮点（`0x6000`）与向量（`0x0600`）状态位；裸机启动代码 `start.S` 必须先置位，否则执行浮点或 RVV 指令会直接报非法指令异常。 | [2.5 节](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[6.1 节](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) |
+| **`mstatus.FS` / `.VS`** | RISC-V 机器态控制寄存器 `mstatus` 中的浮点（`0x6000`）与向量（`0x0600`）状态位；裸机启动代码 `start.S` 必须先置位，否则执行浮点或 RVV 指令会直接报非法指令异常。 | [2.5 节](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[6.1 节](tutorials/ch06-vector-rvv/01-vector-pipeline.md) |
 | **`mpause`** | CoralNPU 专用停机指令（机器码 `0x08000073`），置于 `start.S` 末尾通知 Verilator RTL 仿真器（`coral-rvv-sim`）核函数已正常退出。 | [2.5 节](tutorials/ch02-scalar-single-core/05-runtime-wrapper-and-elf.md)、[2.6 节](tutorials/ch02-scalar-single-core/06-single-core-execution.md) |
 
 ## 四、RVV 1.0 向量与 Zvt 矩阵扩展
 
 | 术语 / 缩写 | 全称与通俗含义 | 对应章节 |
 | --- | --- | --- |
-| **`Zve32x` / `Zve32f`** | RISC-V 嵌入式 32 位向量扩展子集；`Zve32x` 含整数向量，`Zve32f` 追加单精度 FP32 向量。CoralNPU 配置 `VLEN=128`（32 个 128-bit 向量寄存器 `v0`–`v31`）。 | [0.5 节](tutorials/ch00-triton-ir/05-rvv-zvt-and-numerics.md)、[6.1 节](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) |
-| **VLEN / SEW / LMUL / VLMAX** | RVV 四大核心参数：`VLEN` 单个向量寄存器位宽（128 bit）；`SEW` 单元素位宽（8/16/32 bit）；`LMUL` 寄存器分组倍数（1/2/4/8）；`VLMAX = (VLEN / SEW) × LMUL` 即每轮最多处理的并发元素数。 | [6.1 节](tutorials/ch06-vector-rvv/01-vlen-vectorization.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
+| **`Zve32x` / `Zve32f`** | RISC-V 嵌入式 32 位向量扩展子集；`Zve32x` 含整数向量，`Zve32f` 追加单精度 FP32 向量。CoralNPU 配置 `VLEN=128`（32 个 128-bit 向量寄存器 `v0`–`v31`）。 | [0.5 节](tutorials/ch00-triton-ir/05-rvv-zvt-and-numerics.md)、[6.1 节](tutorials/ch06-vector-rvv/01-vector-pipeline.md) |
+| **VLEN / SEW / LMUL / VLMAX** | RVV 四大核心参数：`VLEN` 单个向量寄存器位宽（128 bit）；`SEW` 单元素位宽（8/16/32 bit）；`LMUL` 寄存器分组倍数（1/2/4/8）；`VLMAX = (VLEN / SEW) × LMUL` 即每轮最多处理的并发元素数。 | [6.1 节](tutorials/ch06-vector-rvv/01-vector-pipeline.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
 | **`ta` / `tu` / `ma`** | RVV 尾/掩码策略：`ta`（tail agnostic，允许硬件覆盖尾元素）、`tu`（tail undisturbed，严格保留尾元素旧值——向量累加器必开！）、`ma`（mask agnostic）。 | [9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |
 | **Zvt / `coral.tile_mma`** | CoralNPU 专用矩阵乘扩展（INT8 `16×16×32`、FP16 `16×16×16`），在 MLIR 中以自定义 `coral.tile_mma` Op 表达，经锁定 LLVM 24 补丁降级到 `vtmms.tvv` 等机器码。 | [7.2 节](tutorials/ch07-matrix-zvt/02-tile-representation.md)、[7.3 节](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) |
 | **`linalg.mmt4d`** | 4 维预打包矩阵乘（外层 tile 索引 + 内层连续微块 `[M_tile, K_tile]`），可将权重重排移到离线完成，消除设备端在线重排开销。 | [8.5 节](tutorials/ch08-single-core-coverage/05-single-core-optimizations.md)、[9.2 节](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) |

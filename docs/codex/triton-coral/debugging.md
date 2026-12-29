@@ -74,7 +74,7 @@ NM="$CORAL_LLVM_ROOT/bin/llvm-nm"
 2. **检查 `mpause` 停机指令**：`start.S` 返回后必须执行 `.word 0x08000073`（`mpause`），否则 CPU 会一路执行到 ITCM 末尾的 `nop` 填充区并跑飞。
 3. **检查硬件扩展使能位**：
    - 执行任何 FP32 指令前，`start.S` 必须开启 `mstatus.FS`（`li t0, 0x6000; csrs mstatus, t0`）；
-   - 执行任何 RVV 指令（`vsetvli` / `vle32.v`）前，必须同时开启 `mstatus.VS`（`li t0, 0x6600; csrs mstatus, t0`，见 [6.1 节](tutorials/ch06-vector-rvv/01-vlen-vectorization.md)）。
+   - 执行任何 RVV 指令（`vsetvli` / `vle32.v`）前，必须同时开启 `mstatus.VS`（`li t0, 0x6600; csrs mstatus, t0`，见 [6.1 节](tutorials/ch06-vector-rvv/01-vector-pipeline.md)）。
 
 ---
 

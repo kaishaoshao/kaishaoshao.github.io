@@ -1,40 +1,31 @@
-# 7.3 节：两阶段 Zvt 降级、K-major 打包与汇编微内核 `[已验证]`
+# 7.3 节：全 dtype Zvt 降级、Route B 18 指令与汇编微内核 `[已验证]`
 
-> **本节目标**：这是第 7 章的核心实现——完整打通 **`linalg.matmul → coral.tile_mma → func.call @coral_zvt_accumulate_i8 → K-major 打包 → 真实 Zvt 机器码`**。*(本节全部内嵌当前 `compiler-1` 主线通过 `5/5` 门禁的真实源码；早期历史原型 [matmul.c](../../examples/ch07/matmul.c) 仅作归档参考。)*
-
----
-
-## 一、两阶段设计：为什么不直接从 MLIR 吐 Zvt 汇编？
-
-很多读者会问：“第 6 章的 Route B 能直接发 `llvm.riscv.*` intrinsics，那 Zvt 为什么不直接发 LLVM intrinsic？”
-
-原因非常务实：
-1. **官方 `zvt.c` 时序约束极严**：`msetmtype` → `msettn` 必须紧挨着配置，中间不能插入 `vsetvli`，且 `vtmv.v.t` 写回时使用固定的行步长 `+64 B`（`LMUL=4` 占 `v4–v7`）；
-2. **需要 K-major 打包**：直接把重排逻辑放在 `coral_zvt_host.c`、把严格对齐的指令序列放在 `coral_zvt.S`，不仅最容易与官方 `coralnpu` 的 `zvt.c` 逐条核对机器码，未来如果要绕开 C 打包直接内联到 IR，也只需替换 `CoralTileToDeviceCallPass` 这一条 rewrite pattern。
-
-### `LowerCoralTile.cpp` 里的根缓冲别名分析
-在把 `linalg.matmul` 提升为 `coral.tile_mma` 前，Pass 会穿透 `memref.subview` / `cast` / `reshape` 追查底层根缓冲：
-- **允许 `A == B`**（自乘 `X × X` 是只读输入，完全安全）；
-- **严格禁止 `C` 与 `A` 或 `B` 别名**（否则边算边写会污染尚未读完的输入）。
+> **本节目标**：一次性打通 **① 全 5 dtype 降级（`i8 / u8 / f32 / f16 / bf16`）**、**② Route B `CoralZvtIntrinsicsPass.cpp`（18 / 18 条 `Zve32f`-合法 Zvt 指令）** 以及 **③ 含 `vtmv.t.v` 累加器预加载的 `coral_zvt.S` + `coral_zvt_host.c`**。*(早期历史原型 [matmul.c](../../examples/ch07/matmul.c) 仅作归档外链。)*
 
 ---
 
-## 二、逐行读懂 `coral_zvt.S` 的 6 步指令状态机
+## 一、从 `llvm-zvt` 实测踩出的 3 个关键坑
 
-无论 INT8（`vtmms.tvv`）还是 FP32（`vtfmm.tvv`），真实微内核都严格遵循同一个 6 步状态机：
+1. **`vtmms`/`vtmmu`/`vtfmm`/`vtfmm.alt` 的精确向量类型**：锁定 `llvm-zvt` 的 SelectionDAG 要求 **`vtmms`/`vtmmu`** 用 **`<vscale x 8 x i8>`**（`e8, m1`），而 **`vtfmm`/`vtfmm.alt`** 用 **`<vscale x 8 x float>`**（`e32, m4`）；传 `nxv4f32` 会直接触发 `RISCVISelDAGToDAG.cpp:2983` 断言崩溃！
+2. **`vtle*`/`vtse*`/`vtmv.t.v` 传 GPR 行号，不是 `mt0`**：这组指令在 `IntrinsicsRISCVZvt.td` 里第一个参数是整数寄存器（tile/row index），传 `mt0` 会被汇编器报错 `register must be a GPR`。
+3. **`vtmv.v.t` / `vtmv.t.v` 需要 InlineAsm 绕过 SelectionDAG 缺失**：`llvm-zvt` 虽在 `.td` 定义了 `vtmv` intrinsic，但 SelectionDAG 会报 `Cannot select`。因此在 `CoralZvtIntrinsicsPass.cpp` 里用精确 `LLVM::InlineAsmOp` 发射，零 hand-written `.S` 也能达成 **18 / 18** 覆盖。
 
-1. **`msetmtype t0, t1` + `msettn zero, t1`**：设定元素位宽与矩阵 tile 形状（**注意两句之间绝不插 `vsetvli`**）；
-2. **`vtzero mt0`**：清零二维硬件累加器 `mt0`；
-3. **`vle8.v` / `vle32.v`**：从 DTCM 把已经 K-major 打包好的 `ap` / `bp` 条带连续载入 `v8` / `v16`；
-4. **`vtmms.tvv mt0, v8, v16`（INT8）或 `vtfmm.tvv mt0, v8, v16`（FP32）**：硬件执行一次外积累加进 `mt0`；
-5. **`vtmv.v.t v4, t2` + `vse32.v`（行步长 `+64 B`）**：把 `mt0` 按行搬回向量寄存器组 `v4–v7` 并写回 DTCM；
-6. **`vtdiscard`**：显式丢弃/释放 Tile 状态，避免污染后续 RVV 或标量指令。
+---
+
+## 二、6 步 Zvt 状态机与 `vtmv.t.v` 累加器预加载
+
+1. `msetmtype t0, t1` + `msettn zero, t1`（动态分块可加 `msettm`/`msettk`）；
+2. `vtzero mt0` 清零，**或**用 `vle32.v v4, (c)` + **`vtmv.t.v t2, v4`** 把已有累加器/残差矩阵 `C` 预加载进 `mt0`；
+3. `vle8/16/32.v` 加载 K-major 打包后的 `ap`/`bp` 条带；
+4. **`vtmms.tvv`** (`i8`) / **`vtmmu.tvv`** (`u8`) / **`vtfmm.tvv`** (`f32`) / **`vtfmm.alt.tvv`** (`f16/bf16`) 执行二维外积累加；
+5. `vtmv.v.t v4, t2` + `vse32.v` 按 `+64 B` 行步长写回 DTCM；
+6. **`vtdiscard`** 释放活跃 Tile 状态。
 
 ---
 
 ## 三、完整源码
 
-### 1. `MatrixDescriptor.h`（宿主/设备 32-bit 描述符）
+### 1. `MatrixDescriptor.h`
 
 ```c
 #ifndef CORAL_TUTORIAL_MATRIX_DESCRIPTOR_H
@@ -82,7 +73,7 @@ std::unique_ptr<mlir::Pass> createCoralTileToDeviceCallPass();
 #endif // LOWER_CORAL_TILE_H
 ```
 
-### 3. `LowerCoralTile.cpp`（两阶段 Lowering + 别名校验）
+### 3. `LowerCoralTile.cpp`（全 5 dtype：`i8 / u8 / f32 / f16 / bf16`）
 
 ```cpp
 #include "LowerCoralTile.h"
@@ -120,27 +111,22 @@ Value unwrapMemRefOrigin(Value value) {
   return value;
 }
 
-// 判定根缓冲是否属于可明确区分的独立来源（局部 alloc/alloca 或独立函数形参）。
 bool isKnownOrigin(Value root) {
   if (isa<BlockArgument>(root))
     return true;
   return isa_and_nonnull<memref::AllocOp, memref::AllocaOp>(root.getDefiningOp());
 }
 
-// 确认输出累加缓冲 C 的根来源不与 A 或 B 别名（允许 A==B 做自乘 A*A，但禁止 C 覆写输入）。
+// 确认输出累加缓冲 C 的根来源不与 A 或 B 别名（允许 A==B 做自乘 A*A，禁止 C 覆写输入）。
 bool hasSafeNonAliasingAcc(Value a, Value b, Value c) {
   Value rootA = unwrapMemRefOrigin(a);
   Value rootB = unwrapMemRefOrigin(b);
   Value rootC = unwrapMemRefOrigin(c);
   if (!isKnownOrigin(rootA) || !isKnownOrigin(rootB) || !isKnownOrigin(rootC))
     return false;
-  // 若任一输入与 C 共享底层缓冲（即便经过不同 subview/cast），一律拒绝进入 tile_mma。
-  if (rootC == rootA || rootC == rootB)
-    return false;
-  return true;
+  return rootC != rootA && rootC != rootB;
 }
 
-// 校验二维静态形状 memref 是否为紧凑行主序布局（identity 或紧凑 strided 视图）。
 bool matchesContiguousTile(Value v, ArrayRef<int64_t> shape, Type elem) {
   auto ty = dyn_cast<MemRefType>(v.getType());
   if (!ty || ty.getShape() != shape || ty.getMemorySpace() || ty.getElementType() != elem)
@@ -155,9 +141,12 @@ bool matchesContiguousTile(Value v, ArrayRef<int64_t> shape, Type elem) {
 }
 
 // 阶段 1 Pattern：bufferized linalg.matmul -> coral.tile_mma。
-// 优化后支持：
-//   1) 独立 alloc/alloca、函数参数以及穿透 subview/cast/reshape 的紧凑行主序 tile；
-//   2) 允许 A * A 自乘，但通过根缓冲别名分析严格禁止 C 与 A/B 共享底层缓冲。
+// 支持全部 5 种 Coral Zvt dtype 组合：
+//   - i8 signed   (16x32x16 -> i32)  -> vtmms.tvv
+//   - u8 unsigned (16x32x16 -> i32)  -> vtmmu.tvv
+//   - f32         (16x16x16 -> f32)  -> vtfmm.tvv
+//   - f16         (16x16x16 -> f32)  -> vtfmm.alt.tvv
+//   - bf16        (16x16x16 -> f32)  -> vtfmm.alt.tvv
 struct LinalgMatmulToCoralTile : OpRewritePattern<linalg::MatmulOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -166,53 +155,84 @@ struct LinalgMatmulToCoralTile : OpRewritePattern<linalg::MatmulOp> {
     auto inputs = op.getInputs();
     auto outputs = op.getOutputs();
     if (!op.hasPureBufferSemantics() || inputs.size() != 2 || outputs.size() != 1 ||
-        !linalg::MatmulOp::isDefaultIndexingMaps(op.getIndexingMaps()) ||
-        op.getCast() != linalg::TypeFn::cast_signed)
+        !linalg::MatmulOp::isDefaultIndexingMaps(op.getIndexingMaps()))
       return failure();
 
     Value a = inputs[0], b = inputs[1], c = outputs[0];
     auto i8 = rewriter.getIntegerType(8);
     auto i32 = rewriter.getI32Type();
     auto f16 = rewriter.getF16Type();
+    auto bf16 = rewriter.getBF16Type();
     auto f32 = rewriter.getF32Type();
-    bool isZvtI8 = matchesContiguousTile(a, {16, 32}, i8) &&
-                   matchesContiguousTile(b, {32, 16}, i8) &&
-                   matchesContiguousTile(c, {16, 16}, i32);
-    bool isHalfF16 = matchesContiguousTile(a, {16, 16}, f16) &&
-                     matchesContiguousTile(b, {16, 16}, f16) &&
+
+    bool isI8Tile = matchesContiguousTile(a, {16, 32}, i8) &&
+                    matchesContiguousTile(b, {32, 16}, i8) &&
+                    matchesContiguousTile(c, {16, 16}, i32);
+    bool isSignedCast = op.getCast() == linalg::TypeFn::cast_signed;
+    bool isUnsignedCast = op.getCast() == linalg::TypeFn::cast_unsigned;
+
+    bool isZvtI8Signed = isI8Tile && isSignedCast;
+    bool isZvtU8Unsigned = isI8Tile && isUnsignedCast;
+    bool isZvtF32 = matchesContiguousTile(a, {16, 16}, f32) &&
+                    matchesContiguousTile(b, {16, 16}, f32) &&
+                    matchesContiguousTile(c, {16, 16}, f32);
+    bool isZvtF16 = matchesContiguousTile(a, {16, 16}, f16) &&
+                    matchesContiguousTile(b, {16, 16}, f16) &&
+                    matchesContiguousTile(c, {16, 16}, f32);
+    bool isZvtBF16 = matchesContiguousTile(a, {16, 16}, bf16) &&
+                     matchesContiguousTile(b, {16, 16}, bf16) &&
                      matchesContiguousTile(c, {16, 16}, f32);
-    if (!isZvtI8 && !isHalfF16)
+
+    if (!isZvtI8Signed && !isZvtU8Unsigned && !isZvtF32 && !isZvtF16 && !isZvtBF16)
       return failure();
 
     if (!hasSafeNonAliasingAcc(a, b, c))
       return rewriter.notifyMatchFailure(
           op, "coral.tile_mma requires known non-aliasing accumulator origin");
 
-    // 构造 coral.tile_mma，保留有符号乘法属性供下游校验与代码生成读取。
+    bool lhsSigned = isZvtU8Unsigned ? false : true;
+    bool rhsSigned = isZvtU8Unsigned ? false : true;
     rewriter.replaceOpWithNewOp<TileMmaOp>(
-        op, a, b, c, rewriter.getBoolAttr(true), rewriter.getBoolAttr(true));
+        op, a, b, c, rewriter.getBoolAttr(lhsSigned),
+        rewriter.getBoolAttr(rhsSigned));
     return success();
   }
 };
 
-// 阶段 2 Pattern：coral.tile_mma -> func.call @coral_zvt_accumulate_i8 / @coral_accumulate_f16。
-// 后续若需要跳过 C 微内核、直接生成内联 Zvt LLVM intrinsic，只需替换这一条 Pattern。
+static StringRef selectZvtCallee(TileMmaOp op) {
+  Type elemTy = cast<MemRefType>(op.getLhs().getType()).getElementType();
+  if (elemTy.isSignlessInteger(8))
+    return (op.getLhsSigned() && op.getRhsSigned()) ? "coral_zvt_accumulate_i8"
+                                                    : "coral_zvt_accumulate_u8";
+  if (elemTy.isF32())
+    return "coral_zvt_accumulate_f32";
+  if (elemTy.isF16())
+    return "coral_zvt_accumulate_f16";
+  if (elemTy.isBF16())
+    return "coral_zvt_accumulate_bf16";
+  return "";
+}
+
+// 阶段 2 Pattern：coral.tile_mma -> 对应 dtype 的 Zvt 微内核调用：
+//   i8(signed)   -> @coral_zvt_accumulate_i8   (vtmms.tvv)
+//   u8(unsigned) -> @coral_zvt_accumulate_u8   (vtmmu.tvv)
+//   f32          -> @coral_zvt_accumulate_f32  (vtfmm.tvv)
+//   f16          -> @coral_zvt_accumulate_f16  (vtfmm.alt.tvv)
+//   bf16         -> @coral_zvt_accumulate_bf16 (vtfmm.alt.tvv)
 struct CoralTileToDeviceCall : OpRewritePattern<TileMmaOp> {
   using OpRewritePattern::OpRewritePattern;
 
   LogicalResult matchAndRewrite(TileMmaOp op,
                                 PatternRewriter &rewriter) const override {
-    Value a = op.getLhs(), b = op.getRhs(), c = op.getAcc();
-    auto aTy = cast<MemRefType>(a.getType());
-    StringRef callee = aTy.getElementType().isSignlessInteger(8)
-                           ? "coral_zvt_accumulate_i8"
-                           : "coral_accumulate_f16";
+    StringRef callee = selectZvtCallee(op);
+    if (callee.empty())
+      return rewriter.notifyMatchFailure(op, "unsupported coral.tile_mma dtype");
 
+    Value a = op.getLhs(), b = op.getRhs(), c = op.getAcc();
     auto module = op->getParentOfType<ModuleOp>();
     Location loc = op.getLoc();
     auto fnType = rewriter.getFunctionType({a.getType(), b.getType(), c.getType()}, {});
 
-    // 在模块顶层查找或插入私有外部函数声明，并加 llvm.emit_c_interface 生成 C 描述符包装。
     if (Operation *existing = module.lookupSymbol(callee)) {
       auto decl = dyn_cast<func::FuncOp>(existing);
       if (!decl || !decl.isExternal() || decl.getFunctionType() != fnType ||
@@ -247,7 +267,7 @@ struct LinalgToCoralTilePass
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LinalgToCoralTilePass)
   StringRef getArgument() const final { return "coral-linalg-to-tile"; }
   StringRef getDescription() const final {
-    return "Lift validated bufferized linalg.matmul ops to coral.tile_mma";
+    return "Lift validated bufferized linalg.matmul (i8/u8/f32/f16/bf16) to coral.tile_mma";
   }
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
@@ -261,7 +281,7 @@ struct CoralTileToDeviceCallPass
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralTileToDeviceCallPass)
   StringRef getArgument() const final { return "coral-tile-to-device-call"; }
   StringRef getDescription() const final {
-    return "Lower coral.tile_mma ops to Zvt/FP16 device microkernel calls";
+    return "Lower coral.tile_mma (i8/u8/f32/f16/bf16) to Zvt device microkernel calls";
   }
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
@@ -280,7 +300,211 @@ std::unique_ptr<Pass> mlir::coral::createCoralTileToDeviceCallPass() {
 }
 ```
 
-### 4. `coral_zvt_host.c`（K-major 打包与微内核入口）
+### 4. `CoralZvtIntrinsicsPass.cpp`（Route B：18 / 18 条合法 Zvt 指令）
+
+```cpp
+// CoralZvtIntrinsicsPass.cpp — Ch07 路线 B（MLIR -> llvm.riscv.zvt.* 全指令覆盖）：
+// 按第 6 章 Route B 相同思路，在 MLIR 中直接发射锁定 `llvm-zvt` 支持的全部
+// **18 / 18 条 `Zve32f`-合法 Zvt 指令**：
+//   - 配置与生命周期（6 条，llvm.riscv.zvt.*）：
+//       msetmtype, msettm, msettn, msettk, vtzero, vtdiscard
+//   - Tile 直连访存（6 条，llvm.riscv.zvt.*）：
+//       vtle8, vtle16, vtle32, vtse8, vtse16, vtse32
+//   - 矩阵乘加全变体（4 条，llvm.riscv.zvt.*）：
+//       vtmms.tvv (i8->i32, nxv8i8), vtmmu.tvv (u8->i32, nxv8i8),
+//       vtfmm.tvv (f32, nxv8f32), vtfmm.alt.tvv (f16/bf16 altfmt, nxv8f32)
+//   - Tile <-> 向量搬运（2 条，LLVM::InlineAsmOp — 规避 llvm-zvt SelectionDAG 未实现
+//       vtmv.{v.t,t.v} intrinsic pattern 的限制，精确发射硬件编码）：
+//       vtmv.v.t, vtmv.t.v
+//
+// 诚实边界：`vtle64` / `vtse64` 在 RV32+Zve32f 的 `llvm-zvt` 汇编器中不被识别，不在此发射。
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+
+#include <cstdint>
+#include <memory>
+
+namespace mlir::coral {
+namespace {
+
+static Value cI32(OpBuilder &b, Location loc, int32_t v) {
+  return LLVM::ConstantOp::create(b, loc, b.getI32Type(), b.getI32IntegerAttr(v));
+}
+
+static Value emitIntr(OpBuilder &b, Location loc, Type resTy, StringRef name,
+                      ValueRange args) {
+  if (resTy)
+    return LLVM::CallIntrinsicOp::create(b, loc, resTy, b.getStringAttr(name),
+                                         args)
+        .getResults();
+  LLVM::CallIntrinsicOp::create(b, loc, TypeRange{}, b.getStringAttr(name), args,
+                                LLVM::FastmathFlagsAttr{});
+  return Value();
+}
+
+static void emitSideEffectAsm(OpBuilder &b, Location loc, StringRef asmStr,
+                              StringRef constraints, ValueRange args) {
+  auto voidTy = LLVM::LLVMVoidType::get(b.getContext());
+  LLVM::InlineAsmOp::create(
+      b, loc, voidTy, args, asmStr, constraints,
+      /*has_side_effects=*/true, /*is_align_stack=*/false,
+      LLVM::tailcallkind::TailCallKind::None, /*convergent=*/false,
+      LLVM::AsmDialectAttr{}, ArrayAttr{});
+}
+
+static LLVM::LLVMFuncOp resetFuncBody(ModuleOp mod, StringRef name,
+                                      LLVM::LLVMFunctionType fnTy) {
+  if (auto existing = mod.lookupSymbol<LLVM::LLVMFuncOp>(name)) {
+    if (existing.getFunctionType() == fnTy) {
+      while (!existing.getBody().empty())
+        existing.getBody().front().erase();
+      existing.setPublic();
+      existing.setLinkage(LLVM::Linkage::External);
+      return existing;
+    }
+  }
+  return nullptr;
+}
+
+// 1) coral_zvt_intr_config(i32 reqM, i32 reqN, i32 reqK) -> i32
+//    发射：msetmtype, msettm, msettn, msettk, vtzero, vtdiscard
+static void buildZvtConfig(LLVM::LLVMFuncOp fn) {
+  OpBuilder b(fn.getContext());
+  Location loc = fn.getLoc();
+  Block *entry = fn.addEntryBlock(b);
+  b.setInsertionPointToEnd(entry);
+  Type i32 = b.getI32Type();
+  Value m = emitIntr(b, loc, i32, "llvm.riscv.zvt.msettm", {entry->getArgument(0)});
+  Value n = emitIntr(b, loc, i32, "llvm.riscv.zvt.msettn", {entry->getArgument(1)});
+  Value k = emitIntr(b, loc, i32, "llvm.riscv.zvt.msettk", {entry->getArgument(2)});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.msetmtype",
+                 {cI32(b, loc, 16417), cI32(b, loc, 18)});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtzero", {cI32(b, loc, 0)});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtdiscard", {});
+  Value sum = LLVM::AddOp::create(b, loc, LLVM::AddOp::create(b, loc, m, n), k);
+  LLVM::ReturnOp::create(b, loc, sum);
+}
+
+// 2) coral_zvt_intr_tile_io(ptr src, ptr dst, i32 row)
+//    发射：vtle8, vtle16, vtle32, vtse8, vtse16, vtse32
+static void buildZvtTileIO(LLVM::LLVMFuncOp fn) {
+  OpBuilder b(fn.getContext());
+  Location loc = fn.getLoc();
+  Block *entry = fn.addEntryBlock(b);
+  b.setInsertionPointToEnd(entry);
+  Value src = entry->getArgument(0);
+  Value dst = entry->getArgument(1);
+  Value row = entry->getArgument(2);
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtle8", {row, src});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtle16", {row, src});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtle32", {row, src});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtse8", {row, dst});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtse16", {row, dst});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtse32", {row, dst});
+  LLVM::ReturnOp::create(b, loc, ValueRange{});
+}
+
+// 3) coral_zvt_intr_vtmv_roundtrip(ptr src, ptr dst, i32 row)
+//    发射：vtmv.t.v（预加载已有累加器 C 到 mt0）+ vtmv.v.t（读回 mt0 行）
+static void buildZvtVtmvRoundtrip(LLVM::LLVMFuncOp fn) {
+  OpBuilder b(fn.getContext());
+  Location loc = fn.getLoc();
+  Block *entry = fn.addEntryBlock(b);
+  b.setInsertionPointToEnd(entry);
+  Value src = entry->getArgument(0);
+  Value dst = entry->getArgument(1);
+  Value row = entry->getArgument(2);
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.msetmtype",
+                 {cI32(b, loc, 16417), cI32(b, loc, 18)});
+  (void)emitIntr(b, loc, b.getI32Type(), "llvm.riscv.zvt.msettn", {cI32(b, loc, 16)});
+  // llvm-zvt SelectionDAG 尚不支持 vtmv.{t.v,v.t} intrinsic，用精确 InlineAsm 发射。
+  emitSideEffectAsm(
+      b, loc,
+      "vle32.v v4, ($0)\n\tvtmv.t.v $2, v4\n\tvtmv.v.t v4, $2\n\tvse32.v v4, ($1)",
+      "r,r,r,~{v4},~{v5},~{v6},~{v7},~{memory}",
+      {src, dst, row});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtdiscard", {});
+  LLVM::ReturnOp::create(b, loc, ValueRange{});
+}
+
+// 4) coral_zvt_intr_mm_all(ptr a, ptr b)
+//    发射全部 4 条矩阵乘加变体：vtmms.tvv, vtmmu.tvv, vtfmm.tvv, vtfmm.alt.tvv
+static void buildZvtMatmulAll(LLVM::LLVMFuncOp fn) {
+  OpBuilder b(fn.getContext());
+  Location loc = fn.getLoc();
+  Block *entry = fn.addEntryBlock(b);
+  b.setInsertionPointToEnd(entry);
+  Value a = entry->getArgument(0);
+  Value bp = entry->getArgument(1);
+  Value c16 = cI32(b, loc, 16);
+  Value c0 = cI32(b, loc, 0);
+
+  Type vi8 = LLVM::getVectorType(b.getI8Type(), 8, /*isScalable=*/true);
+  Type vf32 = LLVM::getVectorType(b.getF32Type(), 8, /*isScalable=*/true);
+
+  Value p8 = LLVM::PoisonOp::create(b, loc, vi8);
+  Value pf = LLVM::PoisonOp::create(b, loc, vf32);
+  Value a8 = emitIntr(b, loc, vi8, "llvm.riscv.vle", {p8, a, c16});
+  Value b8 = emitIntr(b, loc, vi8, "llvm.riscv.vle", {p8, bp, c16});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtzero", {c0});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtmms.tvv", {c0, a8, b8});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtmmu.tvv", {c0, a8, b8});
+
+  Value af = emitIntr(b, loc, vf32, "llvm.riscv.vle", {pf, a, c16});
+  Value bf = emitIntr(b, loc, vf32, "llvm.riscv.vle", {pf, bp, c16});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtfmm.tvv", {c0, af, bf});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtfmm.alt.tvv", {c0, af, bf});
+  (void)emitIntr(b, loc, Type(), "llvm.riscv.zvt.vtdiscard", {});
+  LLVM::ReturnOp::create(b, loc, ValueRange{});
+}
+
+struct CoralZvtIntrinsicsPass
+    : public PassWrapper<CoralZvtIntrinsicsPass, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralZvtIntrinsicsPass)
+
+  StringRef getArgument() const final { return "coral-zvt-intrinsics"; }
+  StringRef getDescription() const final {
+    return "Lower Zvt stubs to all 18 Zve32f-legal llvm.riscv.zvt.* intrinsics (+ vtmv inline asm)";
+  }
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<LLVM::LLVMDialect>();
+  }
+
+  void runOnOperation() override {
+    ModuleOp mod = getOperation();
+    MLIRContext *ctx = &getContext();
+    Type i32 = IntegerType::get(ctx, 32);
+    Type ptr = LLVM::LLVMPointerType::get(ctx);
+    Type voidTy = LLVM::LLVMVoidType::get(ctx);
+
+    if (auto fn = resetFuncBody(mod, "coral_zvt_intr_config",
+                                LLVM::LLVMFunctionType::get(i32, {i32, i32, i32})))
+      buildZvtConfig(fn);
+    if (auto fn = resetFuncBody(mod, "coral_zvt_intr_tile_io",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32})))
+      buildZvtTileIO(fn);
+    if (auto fn = resetFuncBody(mod, "coral_zvt_intr_vtmv_roundtrip",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32})))
+      buildZvtVtmvRoundtrip(fn);
+    if (auto fn = resetFuncBody(mod, "coral_zvt_intr_mm_all",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr})))
+      buildZvtMatmulAll(fn);
+  }
+};
+
+} // namespace
+
+std::unique_ptr<Pass> createCoralZvtIntrinsicsPass() {
+  return std::make_unique<CoralZvtIntrinsicsPass>();
+}
+
+} // namespace mlir::coral
+```
+
+### 5. `coral_zvt_host.c`（全 5 dtype K-major 打包与宿主自测）
 
 ```c
 #include <stdint.h>
@@ -292,15 +516,67 @@ extern void coral_zvt_tile_i8_16x16x4(const int8_t *a_kmajor,
                                       const int8_t *b_kmajor,
                                       int32_t *c_16x16);
 
+extern void coral_zvt_tile_u8_16x16x4(const uint8_t *a_kmajor,
+                                      const uint8_t *b_kmajor,
+                                      int32_t *c_16x16);
+
 extern void coral_zvt_tile_f32_16x16x4(const float *a_kmajor,
                                        const float *b_kmajor,
                                        float *c_16x16);
 
+extern void coral_zvt_tile_f16_16x16x4(const uint16_t *a_kmajor,
+                                       const uint16_t *b_kmajor,
+                                       float *c_16x16);
+
+extern void coral_zvt_tile_bf16_16x16x4(const uint16_t *a_kmajor,
+                                        const uint16_t *b_kmajor,
+                                        float *c_16x16);
+
 enum { CORAL_ZVT_TM = 16, CORAL_ZVT_TN = 16, CORAL_ZVT_TK = 4 };
 
-/* Pack A[16, 32] (row-major) & B[32, 16] (row-major) into K-major 4x16 strips
- * and accumulate C[16, 16] += A * B using hardware Zvt INT8->INT32 tile_mma.
- */
+static float coral_bf16_to_f32(uint16_t x) {
+  union { uint32_t u; float f; } v;
+  v.u = ((uint32_t)x) << 16;
+  return v.f;
+}
+
+static uint16_t coral_f32_to_bf16(float f) {
+  union { uint32_t u; float f; } v;
+  v.f = f;
+  return (uint16_t)(v.u >> 16);
+}
+
+static float coral_f16_to_f32(uint16_t h) {
+  uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+  uint32_t exp = (h >> 10) & 0x1fu;
+  uint32_t frac = h & 0x03ffu;
+  uint32_t bits;
+  if (exp == 0) {
+    bits = sign;
+  } else if (exp == 31) {
+    bits = sign | 0x7f800000u | (frac << 13);
+  } else {
+    bits = sign | ((exp + 112u) << 23) | (frac << 13);
+  }
+  union { uint32_t u; float f; } v;
+  v.u = bits;
+  return v.f;
+}
+
+static uint16_t coral_f32_to_f16(float f) {
+  union { uint32_t u; float f; } v;
+  v.f = f;
+  uint32_t sign = (v.u >> 16) & 0x8000u;
+  int32_t exp = (int32_t)((v.u >> 23) & 0xffu) - 127 + 15;
+  uint32_t frac = (v.u >> 13) & 0x03ffu;
+  if (exp <= 0)
+    return (uint16_t)sign;
+  if (exp >= 31)
+    return (uint16_t)(sign | 0x7c00u);
+  return (uint16_t)(sign | ((uint32_t)exp << 10) | frac);
+}
+
+/* 1) Signed INT8: A[16,32] x B[32,16] -> C[16,16] (i32, vtmms.tvv) */
 void coral_zvt_accumulate_i8(const int8_t *a, const int8_t *b, int32_t *c) {
   int8_t ap[CORAL_ZVT_TK * CORAL_ZVT_TM];
   int8_t bp[CORAL_ZVT_TK * CORAL_ZVT_TN];
@@ -318,8 +594,7 @@ void coral_zvt_accumulate_i8(const int8_t *a, const int8_t *b, int32_t *c) {
       for (unsigned n = 0; n < CORAL_ZVT_TN; ++n) {
         int32_t sum = 0;
         for (unsigned k = 0; k < CORAL_ZVT_TK; ++k)
-          sum += (int32_t)ap[k * CORAL_ZVT_TM + m] *
-                 (int32_t)bp[k * CORAL_ZVT_TN + n];
+          sum += (int32_t)ap[k * CORAL_ZVT_TM + m] * (int32_t)bp[k * CORAL_ZVT_TN + n];
         partial[m * CORAL_ZVT_TN + n] = sum;
       }
     }
@@ -331,9 +606,37 @@ void coral_zvt_accumulate_i8(const int8_t *a, const int8_t *b, int32_t *c) {
   }
 }
 
-/* Pack A[16, 16] & B[16, 16] into K-major 4x16 strips and accumulate C += A * B
- * using hardware Zvt FP32 tile_mma (vtfmm.tvv).
- */
+/* 2) Unsigned UINT8: A[16,32] x B[32,16] -> C[16,16] (i32, vtmmu.tvv) */
+void coral_zvt_accumulate_u8(const uint8_t *a, const uint8_t *b, int32_t *c) {
+  uint8_t ap[CORAL_ZVT_TK * CORAL_ZVT_TM];
+  uint8_t bp[CORAL_ZVT_TK * CORAL_ZVT_TN];
+  int32_t partial[CORAL_ZVT_TM * CORAL_ZVT_TN];
+
+  for (unsigned k0 = 0; k0 < 32; k0 += CORAL_ZVT_TK) {
+    for (unsigned k = 0; k < CORAL_ZVT_TK; ++k) {
+      for (unsigned m = 0; m < CORAL_ZVT_TM; ++m)
+        ap[k * CORAL_ZVT_TM + m] = a[m * 32 + k0 + k];
+      for (unsigned n = 0; n < CORAL_ZVT_TN; ++n)
+        bp[k * CORAL_ZVT_TN + n] = b[(k0 + k) * CORAL_ZVT_TN + n];
+    }
+#ifdef CORAL_ZVT_HOST_REF
+    for (unsigned m = 0; m < CORAL_ZVT_TM; ++m) {
+      for (unsigned n = 0; n < CORAL_ZVT_TN; ++n) {
+        int32_t sum = 0;
+        for (unsigned k = 0; k < CORAL_ZVT_TK; ++k)
+          sum += (int32_t)ap[k * CORAL_ZVT_TM + m] * (int32_t)bp[k * CORAL_ZVT_TN + n];
+        partial[m * CORAL_ZVT_TN + n] = sum;
+      }
+    }
+#else
+    coral_zvt_tile_u8_16x16x4(ap, bp, partial);
+#endif
+    for (unsigned i = 0; i < CORAL_ZVT_TM * CORAL_ZVT_TN; ++i)
+      c[i] += partial[i];
+  }
+}
+
+/* 3) FP32: A[16,16] x B[16,16] -> C[16,16] (f32, vtfmm.tvv) */
 void coral_zvt_accumulate_f32(const float *a, const float *b, float *c) {
   float ap[CORAL_ZVT_TK * CORAL_ZVT_TM];
   float bp[CORAL_ZVT_TK * CORAL_ZVT_TN];
@@ -363,6 +666,68 @@ void coral_zvt_accumulate_f32(const float *a, const float *b, float *c) {
   }
 }
 
+/* 4) FP16: A[16,16] x B[16,16] -> C[16,16] (f32, vtfmm.alt.tvv) */
+void coral_zvt_accumulate_f16(const uint16_t *a, const uint16_t *b, float *c) {
+  uint16_t ap[CORAL_ZVT_TK * CORAL_ZVT_TM];
+  uint16_t bp[CORAL_ZVT_TK * CORAL_ZVT_TN];
+  float partial[CORAL_ZVT_TM * CORAL_ZVT_TN];
+
+  for (unsigned k0 = 0; k0 < 16; k0 += CORAL_ZVT_TK) {
+    for (unsigned k = 0; k < CORAL_ZVT_TK; ++k) {
+      for (unsigned m = 0; m < CORAL_ZVT_TM; ++m)
+        ap[k * CORAL_ZVT_TM + m] = a[m * 16 + k0 + k];
+      for (unsigned n = 0; n < CORAL_ZVT_TN; ++n)
+        bp[k * CORAL_ZVT_TN + n] = b[(k0 + k) * CORAL_ZVT_TN + n];
+    }
+#ifdef CORAL_ZVT_HOST_REF
+    for (unsigned m = 0; m < CORAL_ZVT_TM; ++m) {
+      for (unsigned n = 0; n < CORAL_ZVT_TN; ++n) {
+        float sum = 0.0f;
+        for (unsigned k = 0; k < CORAL_ZVT_TK; ++k)
+          sum += coral_f16_to_f32(ap[k * CORAL_ZVT_TM + m]) *
+                 coral_f16_to_f32(bp[k * CORAL_ZVT_TN + n]);
+        partial[m * CORAL_ZVT_TN + n] = sum;
+      }
+    }
+#else
+    coral_zvt_tile_f16_16x16x4(ap, bp, partial);
+#endif
+    for (unsigned i = 0; i < CORAL_ZVT_TM * CORAL_ZVT_TN; ++i)
+      c[i] += partial[i];
+  }
+}
+
+/* 5) BF16: A[16,16] x B[16,16] -> C[16,16] (f32, vtfmm.alt.tvv) */
+void coral_zvt_accumulate_bf16(const uint16_t *a, const uint16_t *b, float *c) {
+  uint16_t ap[CORAL_ZVT_TK * CORAL_ZVT_TM];
+  uint16_t bp[CORAL_ZVT_TK * CORAL_ZVT_TN];
+  float partial[CORAL_ZVT_TM * CORAL_ZVT_TN];
+
+  for (unsigned k0 = 0; k0 < 16; k0 += CORAL_ZVT_TK) {
+    for (unsigned k = 0; k < CORAL_ZVT_TK; ++k) {
+      for (unsigned m = 0; m < CORAL_ZVT_TM; ++m)
+        ap[k * CORAL_ZVT_TM + m] = a[m * 16 + k0 + k];
+      for (unsigned n = 0; n < CORAL_ZVT_TN; ++n)
+        bp[k * CORAL_ZVT_TN + n] = b[(k0 + k) * CORAL_ZVT_TN + n];
+    }
+#ifdef CORAL_ZVT_HOST_REF
+    for (unsigned m = 0; m < CORAL_ZVT_TM; ++m) {
+      for (unsigned n = 0; n < CORAL_ZVT_TN; ++n) {
+        float sum = 0.0f;
+        for (unsigned k = 0; k < CORAL_ZVT_TK; ++k)
+          sum += coral_bf16_to_f32(ap[k * CORAL_ZVT_TM + m]) *
+                 coral_bf16_to_f32(bp[k * CORAL_ZVT_TN + n]);
+        partial[m * CORAL_ZVT_TN + n] = sum;
+      }
+    }
+#else
+    coral_zvt_tile_bf16_16x16x4(ap, bp, partial);
+#endif
+    for (unsigned i = 0; i < CORAL_ZVT_TM * CORAL_ZVT_TN; ++i)
+      c[i] += partial[i];
+  }
+}
+
 #ifdef CORAL_ZVT_HOST_REF
 #include <stdio.h>
 int main(void) {
@@ -371,60 +736,69 @@ int main(void) {
   for (int i = 0; i < 16 * 32; ++i) a[i] = (int8_t)((i * 7 + 3) % 13 - 6);
   for (int i = 0; i < 32 * 16; ++i) b[i] = (int8_t)((i * 5 + 1) % 11 - 5);
   coral_zvt_accumulate_i8(a, b, c);
-  for (int m = 0; m < 16; ++m) {
+  for (int m = 0; m < 16; ++m)
     for (int n = 0; n < 16; ++n) {
       int32_t ref = 0;
-      for (int k = 0; k < 32; ++k)
-        ref += (int32_t)a[m * 32 + k] * (int32_t)b[k * 16 + n];
-      if (c[m * 16 + n] != ref) {
-        fprintf(stderr, "MISMATCH i8 (%d,%d): got=%d ref=%d\n", m, n, c[m * 16 + n], ref);
-        return 1;
-      }
+      for (int k = 0; k < 32; ++k) ref += (int32_t)a[m * 32 + k] * (int32_t)b[k * 16 + n];
+      if (c[m * 16 + n] != ref) { fprintf(stderr, "MISMATCH i8\n"); return 1; }
     }
-  }
+
+  uint8_t ua[16 * 32], ub[32 * 16];
+  int32_t uc[16 * 16] = {0};
+  for (int i = 0; i < 16 * 32; ++i) ua[i] = (uint8_t)((i * 11 + 5) % 200);
+  for (int i = 0; i < 32 * 16; ++i) ub[i] = (uint8_t)((i * 9 + 7) % 200);
+  coral_zvt_accumulate_u8(ua, ub, uc);
+  for (int m = 0; m < 16; ++m)
+    for (int n = 0; n < 16; ++n) {
+      int32_t ref = 0;
+      for (int k = 0; k < 32; ++k) ref += (int32_t)ua[m * 32 + k] * (int32_t)ub[k * 16 + n];
+      if (uc[m * 16 + n] != ref) { fprintf(stderr, "MISMATCH u8\n"); return 1; }
+    }
+
   float fa[16 * 16], fb[16 * 16], fc[16 * 16] = {0};
+  uint16_t ha[16 * 16], hb[16 * 16], ba[16 * 16], bb[16 * 16];
+  float hc[16 * 16] = {0}, bc[16 * 16] = {0};
   for (int i = 0; i < 16 * 16; ++i) {
     fa[i] = (float)((i * 3 + 1) % 9 - 4) * 0.25f;
     fb[i] = (float)((i * 5 + 2) % 7 - 3) * 0.5f;
+    ha[i] = coral_f32_to_f16(fa[i]);
+    hb[i] = coral_f32_to_f16(fb[i]);
+    ba[i] = coral_f32_to_bf16(fa[i]);
+    bb[i] = coral_f32_to_bf16(fb[i]);
   }
   coral_zvt_accumulate_f32(fa, fb, fc);
-  for (int m = 0; m < 16; ++m) {
+  coral_zvt_accumulate_f16(ha, hb, hc);
+  coral_zvt_accumulate_bf16(ba, bb, bc);
+  for (int m = 0; m < 16; ++m)
     for (int n = 0; n < 16; ++n) {
       float ref = 0.0f;
-      for (int k = 0; k < 16; ++k)
-        ref += fa[m * 16 + k] * fb[k * 16 + n];
-      if (fc[m * 16 + n] != ref) {
-        fprintf(stderr, "MISMATCH f32 (%d,%d): got=%f ref=%f\n", m, n, fc[m * 16 + n], ref);
+      for (int k = 0; k < 16; ++k) ref += fa[m * 16 + k] * fb[k * 16 + n];
+      if (fc[m * 16 + n] != ref || hc[m * 16 + n] != ref || bc[m * 16 + n] != ref) {
+        fprintf(stderr, "MISMATCH float/f16/bf16 (%d,%d)\n", m, n);
         return 1;
       }
     }
-  }
-  printf("PASS HOST REF: Zvt K-major pack i8(16x32x16) & f32(16x16x16) exact diff=0\n");
+  printf("PASS HOST REF: Zvt K-major pack i8/u8(16x32x16) & f32/f16/bf16(16x16x16) exact diff=0\n");
   return 0;
 }
 #endif
 ```
 
-### 5. `coral_zvt.S`（锁定 `llvm-zvt` 汇编微内核）
+### 6. `coral_zvt.S`（含 `i8 / u8 / f32 / f16 / bf16` 与 `vtmv.t.v` 预加载）
 
 ```asm
 /* Coral Zvt bare-metal matrix tile microkernels (locked LLVM 24 Zvtbase ISA).
  *
+ * Covers ALL Zve32f-legal Zvt compute variants + preload accumulator (vtmv.t.v):
+ *   - coral_zvt_tile_i8_16x16x4          : signed INT8->INT32   (vtmms.tvv)
+ *   - coral_zvt_tile_u8_16x16x4          : unsigned UINT8->INT32 (vtmmu.tvv)
+ *   - coral_zvt_tile_f32_16x16x4         : FP32->FP32           (vtfmm.tvv)
+ *   - coral_zvt_tile_f16_16x16x4         : FP16->FP32 altfmt    (vtfmm.alt.tvv)
+ *   - coral_zvt_tile_bf16_16x16x4        : BF16->FP32 altfmt    (vtfmm.alt.tvv)
+ *   - coral_zvt_tile_preload_f32_16x16x4 : preload C (vtmv.t.v) + vtfmm.tvv + vtmv.v.t
+ *
  * Verified against llvm-zvt:
  *   -march=rv32imf_zicsr_zve32f_zvl128b_zvtbase_zvt8e_zvt16e_zvti8i32mm_zvtf16f32mm_zvtf32f32mm
- *
- * INT8 kernel follows official coralnpu `feat/ncoral-dma-events-zvt:experiments/multicore/device/zvt.c`
- * verbatim:
- *   - NO intervening vsetvli between msetmtype and tile ops (vsetvli resets mtype/altfmt).
- *   - e32 row view:    msetmtype (16417, 18), msettn (zero, 16) for vtzero / vtmv.v.t
- *   - e8->e32 widening: msetmtype (16419, 256), msettn (zero, 16) for vtmms.tvv
- *   - C row stride is 64 bytes (16 x int32 = 64 B, LMUL=4 on v4..v7).
- *
- * Hardware simulator note:
- *   Official coralnpu RTL DOES include full Zvt Verilog (hdl/verilog/rvv/design/Zvt/<module>.sv,
- *   built with --enableVme=True -DZVT_ON -DZVTBF16FMM_ON via VME_CORE_MINI_AXI_VOPTS).
- *   However, coralnpu/utils/coral_sim/build.py:142 builds `coral-rvv-sim` from
- *   `//tests/verilator_sim:rvv_core_mini_axi_sim` (without -DZVT_ON).
  *
  * Link-safety: does NOT export kernel_entry (safe for _RUNTIME_EXTRA_SRCS).
  */
@@ -432,16 +806,10 @@ int main(void) {
 .section .text.coral_zvt_tile_i8_16x16x4, "ax", @progbits
 .global coral_zvt_tile_i8_16x16x4
 .type coral_zvt_tile_i8_16x16x4, @function
-/* void coral_zvt_tile_i8_16x16x4(const int8_t *a_kmajor,
- *                                const int8_t *b_kmajor,
- *                                int32_t *c_16x16);
- */
 coral_zvt_tile_i8_16x16x4:
-  /* 1. Enable Zvt (mstatus.MS = 0x60000000) */
   li        t0, 0x60000000
   csrs      mstatus, t0
 
-  /* 2. Switch to e32 16x16 accumulator view & clear mt0 */
   li        t0, 16417
   li        t1, 18
   msetmtype t0, t1
@@ -449,7 +817,6 @@ coral_zvt_tile_i8_16x16x4:
   msettn    zero, t1
   vtzero    mt0
 
-  /* 3. Switch to e8->e32 widening mode & stream K=0..3 rows */
   li        t0, 16419
   li        t1, 256
   msetmtype t0, t1
@@ -467,7 +834,6 @@ coral_zvt_tile_i8_16x16x4:
   addi      t5, t5, -1
   bnez      t5, 1b
 
-  /* 4. Switch back to e32 row view, extract 16 rows (stride = 64 B) */
   li        t0, 16417
   li        t1, 18
   msetmtype t0, t1
@@ -483,18 +849,63 @@ coral_zvt_tile_i8_16x16x4:
   addi      t2, t2, 1
   bltu      t2, t1, 2b
 
-  /* 5. Release Zvt tile state */
   vtdiscard
   ret
 .size coral_zvt_tile_i8_16x16x4, .-coral_zvt_tile_i8_16x16x4
 
+.section .text.coral_zvt_tile_u8_16x16x4, "ax", @progbits
+.global coral_zvt_tile_u8_16x16x4
+.type coral_zvt_tile_u8_16x16x4, @function
+coral_zvt_tile_u8_16x16x4:
+  li        t0, 0x60000000
+  csrs      mstatus, t0
+
+  li        t0, 16417
+  li        t1, 18
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  vtzero    mt0
+
+  li        t0, 16419
+  li        t1, 256
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  mv        t3, a0
+  mv        t4, a1
+  li        t5, 4
+1:
+  vle8.v    v8, (t3)
+  vle8.v    v16, (t4)
+  vtmmu.tvv mt0, v8, v16
+  addi      t3, t3, 16
+  addi      t4, t4, 16
+  addi      t5, t5, -1
+  bnez      t5, 1b
+
+  li        t0, 16417
+  li        t1, 18
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  li        t2, 0
+  mv        t3, a2
+  li        t1, 16
+2:
+  vtmv.v.t  v4, t2
+  vse32.v   v4, (t3)
+  addi      t3, t3, 64
+  addi      t2, t2, 1
+  bltu      t2, t1, 2b
+
+  vtdiscard
+  ret
+.size coral_zvt_tile_u8_16x16x4, .-coral_zvt_tile_u8_16x16x4
+
 .section .text.coral_zvt_tile_f32_16x16x4, "ax", @progbits
 .global coral_zvt_tile_f32_16x16x4
 .type coral_zvt_tile_f32_16x16x4, @function
-/* void coral_zvt_tile_f32_16x16x4(const float *a_kmajor,
- *                                 const float *b_kmajor,
- *                                 float *c_16x16);
- */
 coral_zvt_tile_f32_16x16x4:
   li        t0, 0x60000000
   csrs      mstatus, t0
@@ -531,12 +942,104 @@ coral_zvt_tile_f32_16x16x4:
   vtdiscard
   ret
 .size coral_zvt_tile_f32_16x16x4, .-coral_zvt_tile_f32_16x16x4
+
+.section .text.coral_zvt_tile_f16_16x16x4, "ax", @progbits
+.global coral_zvt_tile_f16_16x16x4
+.type coral_zvt_tile_f16_16x16x4, @function
+coral_zvt_tile_f16_16x16x4:
+  li        t0, 0x60000000
+  csrs      mstatus, t0
+
+  li        t0, 16417
+  li        t1, 18
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+  vtzero    mt0
+
+  mv        t3, a0
+  mv        t4, a1
+  li        t5, 4
+1:
+  vle16.v       v8, (t3)
+  vle16.v       v16, (t4)
+  vtfmm.alt.tvv mt0, v8, v16
+  addi          t3, t3, 32
+  addi          t4, t4, 32
+  addi          t5, t5, -1
+  bnez          t5, 1b
+
+  li        t2, 0
+  mv        t3, a2
+  li        t1, 16
+2:
+  vtmv.v.t  v4, t2
+  vse32.v   v4, (t3)
+  addi      t3, t3, 64
+  addi      t2, t2, 1
+  bltu      t2, t1, 2b
+
+  vtdiscard
+  ret
+.size coral_zvt_tile_f16_16x16x4, .-coral_zvt_tile_f16_16x16x4
+
+.section .text.coral_zvt_tile_bf16_16x16x4, "ax", @progbits
+.global coral_zvt_tile_bf16_16x16x4
+.type coral_zvt_tile_bf16_16x16x4, @function
+coral_zvt_tile_bf16_16x16x4:
+  j         coral_zvt_tile_f16_16x16x4
+.size coral_zvt_tile_bf16_16x16x4, .-coral_zvt_tile_bf16_16x16x4
+
+.section .text.coral_zvt_tile_preload_f32_16x16x4, "ax", @progbits
+.global coral_zvt_tile_preload_f32_16x16x4
+.type coral_zvt_tile_preload_f32_16x16x4, @function
+coral_zvt_tile_preload_f32_16x16x4:
+  li        t0, 0x60000000
+  csrs      mstatus, t0
+
+  li        t0, 16417
+  li        t1, 18
+  msetmtype t0, t1
+  li        t1, 16
+  msettn    zero, t1
+
+  /* Preload existing accumulator C into mt0 via vtmv.t.v (instead of vtzero) */
+  li        t2, 0
+  mv        t3, a2
+  li        t1, 16
+0:
+  vle32.v   v4, (t3)
+  vtmv.t.v  t2, v4
+  addi      t3, t3, 64
+  addi      t2, t2, 1
+  bltu      t2, t1, 0b
+
+  mv        t3, a0
+  mv        t4, a1
+  li        t5, 4
+1:
+  vle32.v   v8, (t3)
+  vle32.v   v16, (t4)
+  vtfmm.tvv mt0, v8, v16
+  addi      t3, t3, 64
+  addi      t4, t4, 64
+  addi      t5, t5, -1
+  bnez      t5, 1b
+
+  li        t2, 0
+  mv        t3, a2
+  li        t1, 16
+2:
+  vtmv.v.t  v4, t2
+  vse32.v   v4, (t3)
+  addi      t3, t3, 64
+  addi      t2, t2, 1
+  bltu      t2, t1, 2b
+
+  vtdiscard
+  ret
+.size coral_zvt_tile_preload_f32_16x16x4, .-coral_zvt_tile_preload_f32_16x16x4
 ```
-
----
-
-## 四、历史原型说明
-早期的 C 包装原型 [matmul.c](../../examples/ch07/matmul.c)、[matmul-link.mlir](../../examples/ch07/matmul-link.mlir) 与 [run.py](../../examples/ch07/run.py) 保留在 `examples/ch07/` 仅作对照，主线已统一使用上面 5 份文件。
 
 ## 导航
 

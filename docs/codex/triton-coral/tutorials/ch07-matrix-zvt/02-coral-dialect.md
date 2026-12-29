@@ -1,23 +1,20 @@
 # 7.2 节：`coral.tile_mma` 目标计算方言与别名安全检查 `[已验证]`
 
-> **本节目标**：搞清楚为什么要在 `linalg.matmul` 和最终 Zvt 汇编之间插入自定义 **`coral` 方言（`coral.tile_mma`）**，从零编写 TableGen、头文件、Verifier 与构建约束（全部完整内嵌）。*(两阶段 Lowering 与汇编微内核拆到 [7.3 节](03-zvt-lowering.md)，不再塞在一篇里。)*
+> **本节目标**：搞清楚为什么要在 `linalg.matmul` 和最终 Zvt 指令之间插入自定义 **`coral` 方言（`coral.tile_mma`）**，并给出已扩展为支持 **全部 5 种 Zvt dtype（`i8 / u8 / f32 / f16 / bf16`）** 的 `Coral.td`、`Coral.h`、`Coral.cpp`。
 
 ---
 
 ## 一、为什么需要专门的 `coral.tile_mma` 方言？
 
-如果直接让 `linalg.matmul` 一路降到 LLVM，它会立刻被展开成三重 `scf.for` 标量循环，硬件矩阵语义就彻底丢失了——后端再也不可能可靠地把它恢复成 `vtmms.tvv` / `vtfmm.tvv`。
-
-自定义 **`coral.tile_mma`** Op 的作用就是**“锁住矩阵语义”**：
-1. 在 IR 上把 `A`、`B`、`C` 三个 MemRef 打包成一个单一的矩阵乘累加原语；
-2. 用 **Verifier** 在编译期强制校验形状、元素位宽与内存约束；
-3. 让后续优化 Pass（如第 8 章的 `CoralElementwiseFusion`）绕开或安全对接矩阵块，直到 [7.3 节](03-zvt-lowering.md) 再精确降为 Zvt 微内核调用。
+如果直接让 `linalg.matmul` 一路降到 LLVM，它会被拆成三重 `scf.for` 标量循环，硬件矩阵语义就彻底丢了。`coral.tile_mma` 把 `A`、`B`、`C` 三个 MemRef 锁成单一矩阵乘累加原语，并在 Verifier 中强制校验：
+- **有符号 INT8（`vtmms.tvv`）**：`16×16×32`，累加器 `i32`，`lhsSigned && rhsSigned`；
+- **无符号 UINT8（`vtmmu.tvv`）**：`16×16×32`，累加器 `i32`，`!lhsSigned && !rhsSigned`；
+- **FP32（`vtfmm.tvv`）**：`16×16×16`，累加器 `f32`；
+- **FP16 / BF16（`vtfmm.alt.tvv`）**：`16×16×16`，累加器 `f32`。
 
 ---
 
 ## 二、LLVM 24 与 Triton 静态库编译约束（必加）
-
-因为 Triton 主体使用 `-fno-rtti -fno-exceptions` 编译，新增的 `Coral` 方言库和 `CMakeLists.txt` 必须保持一致，否则链接 `libtriton.so` 会报 `undefined reference to typeinfo`：
 
 ```cmake
 add_tablegen_library(CoralDialectIncGen ...)
@@ -26,13 +23,11 @@ target_compile_options(TritonCoralDialect PRIVATE -fno-rtti -fno-exceptions)
 set_target_properties(TritonCoralDialect PROPERTIES POSITION_INDEPENDENT_CODE ON)
 ```
 
-并在 `third_party/coral/triton_coral.cc` 的 `load_dialects()` 中注册 `mlir::coral::CoralDialect`。
-
 ---
 
 ## 三、完整源码：`Coral.td`、`Coral.h`、`Coral.cpp`
 
-### 1. TableGen 定义：`include/Dialect/Coral/Coral.td`
+### 1. `include/Dialect/Coral/Coral.td`
 
 ```tablegen
 #ifndef CORAL_DIALECT_TD
@@ -70,7 +65,7 @@ def Coral_TileMmaOp : Op<Coral_Dialect, "tile_mma"> {
 #endif // CORAL_DIALECT_TD
 ```
 
-### 2. 方言声明头文件：`include/Dialect/Coral/Coral.h`
+### 2. `include/Dialect/Coral/Coral.h`
 
 ```cpp
 #ifndef CORAL_DIALECT_H
@@ -93,9 +88,7 @@ def Coral_TileMmaOp : Op<Coral_Dialect, "tile_mma"> {
 #endif // CORAL_DIALECT_H
 ```
 
-### 3. 方言注册与 Verifier：`lib/Dialect/Coral/Coral.cpp`
-
-读这段代码时重点关注 `verify()`：它保证 `coral.tile_mma` 的三个操作数 rank、维度匹配（`M×K`、`K×N`、`M×N`）与元素类型完全符合 CoralNPU Zvt 契约，避免非法 IR 悄悄流到汇编生成阶段。
+### 3. `lib/Dialect/Coral/Coral.cpp`（支持全部 5 种 dtype）
 
 ```cpp
 #include "Coral.h"
@@ -127,7 +120,6 @@ bool isContiguousRowMajorTile(MemRefType ty) {
 } // namespace
 
 void CoralDialect::initialize() {
-  // 向当前 MLIRContext 注册本方言下的全部 Op（目前为 coral.tile_mma）。
   addOperations<
 #define GET_OP_LIST
 #include "CoralOps.cpp.inc"
@@ -139,8 +131,7 @@ LogicalResult TileMmaOp::verify() {
   auto b = dyn_cast<MemRefType>(getRhs().getType());
   auto c = dyn_cast<MemRefType>(getAcc().getType());
 
-  // 1. 三个操作数都必须是二维、静态形状、紧凑行主序的默认空间 memref
-  //    （支持 identity 或紧凑 strided 视图；非紧凑跨步视图须先 pack 成连续缓冲）。
+  // 1. 三个操作数都必须是二维、静态形状、紧凑行主序的默认空间 memref。
   if (!isContiguousRowMajorTile(a) || !isContiguousRowMajorTile(b) ||
       !isContiguousRowMajorTile(c))
     return emitOpError("requires rank-2 contiguous row-major static-shape memref tiles");
@@ -154,18 +145,27 @@ LogicalResult TileMmaOp::verify() {
   if (b.getDimSize(0) != k || c.getDimSize(0) != m || c.getDimSize(1) != n)
     return emitOpError("mismatched matrix tile dimensions");
 
-  // 4. 核对 Coral 支持的硬件/软件 tile 组合：
-  //    - Zvt 有符号 INT8：16x16x32，累加器 INT32；
-  //    - FP16 扩展基线：16x16x16，累加器 FP32。
+  // 4. 核对 Coral Zvt 支持的全部 5 种 dtype 组合：
+  //    - INT8 signed   (vtmms.tvv):     16x16x32, acc i32, lhsSigned && rhsSigned
+  //    - UINT8 unsigned (vtmmu.tvv):    16x16x32, acc i32, !lhsSigned && !rhsSigned
+  //    - FP32          (vtfmm.tvv):     16x16x16, acc f32
+  //    - FP16          (vtfmm.alt.tvv): 16x16x16, acc f32
+  //    - BF16          (vtfmm.alt.tvv): 16x16x16, acc f32
   Type lhsTy = a.getElementType();
   Type rhsTy = b.getElementType();
   Type accTy = c.getElementType();
-  bool isZvtI8 = lhsTy.isSignlessInteger(8) && rhsTy.isSignlessInteger(8) &&
-                 accTy.isSignlessInteger(32) && m == 16 && n == 16 && k == 32 &&
-                 getLhsSigned() && getRhsSigned();
-  bool isHalfF16 = lhsTy.isF16() && rhsTy.isF16() && accTy.isF32() &&
+  bool isI8Pair = lhsTy.isSignlessInteger(8) && rhsTy.isSignlessInteger(8) &&
+                  accTy.isSignlessInteger(32) && m == 16 && n == 16 && k == 32;
+  bool isZvtI8Signed = isI8Pair && getLhsSigned() && getRhsSigned();
+  bool isZvtU8Unsigned = isI8Pair && !getLhsSigned() && !getRhsSigned();
+  bool isZvtF32 = lhsTy.isF32() && rhsTy.isF32() && accTy.isF32() &&
+                  m == 16 && n == 16 && k == 16;
+  bool isZvtF16 = lhsTy.isF16() && rhsTy.isF16() && accTy.isF32() &&
+                  m == 16 && n == 16 && k == 16;
+  bool isZvtBF16 = lhsTy.isBF16() && rhsTy.isBF16() && accTy.isF32() &&
                    m == 16 && n == 16 && k == 16;
-  if (!isZvtI8 && !isHalfF16)
+
+  if (!isZvtI8Signed && !isZvtU8Unsigned && !isZvtF32 && !isZvtF16 && !isZvtBF16)
     return emitOpError("unsupported Coral tile_mma shape, dtype, or signedness");
 
   return success();
@@ -176,8 +176,6 @@ LogicalResult TileMmaOp::verify() {
 
 ## 四、本节验证
 
-运行独立 TableGen + C++ 编译检查脚本（无需 `coral-rvv-sim`，只需本地 LLVM 24 SDK）：
-
 ```bash
 DOCS=/home/kaikai/private/kaishaoshao.github.io/docs/codex/triton-coral
 SDK=/home/kaikai/work/coral/coralnpu-compiler/out/llvm-zvt/install
@@ -187,5 +185,5 @@ python3 -B "$DOCS/examples/ch07/check_coral_dialect.py" --sdk "$SDK" --out /tmp/
 ## 导航
 
 - 上一节：[7.1 节：`tl.dot` 契约与 `DotToLinalg` 转换](01-dot-contract.md)
-- 下一节：[7.3 节：两阶段 Zvt 降级、K-major 打包与汇编微内核](03-zvt-lowering.md)
+- 下一节：[7.3 节：全 dtype Zvt 降级、Route B 18 指令与汇编微内核](03-zvt-lowering.md)
 - 返回：[全书总目录](../../README.md)

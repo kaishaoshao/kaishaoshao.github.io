@@ -27,18 +27,33 @@ RUNTIME_DIR = REPO / "third_party" / "coral" / "backend" / "runtime"
 START_S = RUNTIME_DIR / "start.S"
 LINK_LD = RUNTIME_DIR / "link.ld"
 
-SDK = Path(
-    os.environ.get("CORAL_LLVM_ROOT")
-    or os.environ.get("LLVM_SYSPATH")
-    or Path.home() / "work/coral/coralnpu-compiler/out/llvm-zvt/install"
+def _pick_path(env_vars: tuple[str, ...], candidates: list[Path]) -> Path:
+    for v in env_vars:
+        val = os.environ.get(v)
+        if val:
+            return Path(val)
+    for c in candidates:
+        if c.exists():
+            return c
+    return candidates[0]
+
+SDK = _pick_path(
+    ("CORAL_LLVM_ROOT", "LLVM_SYSPATH"),
+    [
+        REPO.parent / "llvm-zvt/install",
+        Path.home() / "work/coral/coralnpu-compiler/out/llvm-zvt/install",
+    ],
 )
 CLANG = SDK / "bin" / "clang"
 LD_LLD = SDK / "bin" / "ld.lld"
 OBJDUMP = SDK / "bin" / "llvm-objdump"
 SIZE_TOOL = SDK / "bin" / "llvm-size"
-SIM = Path(
-    os.environ.get("CORAL_RTL_SIM")
-    or Path.home() / "work/coral/coralnpu/out/coral-sim/bin/coral-rvv-sim"
+SIM = _pick_path(
+    ("CORAL_RTL_SIM", "CORAL_SIM"),
+    [
+        REPO.parent / "coral-sim/bin/coral-rvv-sim",
+        Path.home() / "work/coral/coralnpu/out/coral-sim/bin/coral-rvv-sim",
+    ],
 )
 
 IO_BASE = 0x14000

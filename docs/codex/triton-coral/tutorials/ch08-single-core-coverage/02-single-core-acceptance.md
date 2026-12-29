@@ -82,7 +82,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 
 `report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch10 core0 多级存储](../ch10-single-core-memory/01-region-resource-model.md)。
 
-实现练习见 [6.5 官方 Vector Add（标量/RVV）](../ch06-vector-rvv/05-official-vector-add.md)、[8.3 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md) 和 [8.3 FP16 点积与 Attention](04-fp16-dot-and-attention.md)。完成各自的构建、数值和设备断言后回到本节验收。
+实现练习见 [6.5 官方 Vector Add（标量/RVV）](../ch06-vector-rvv/05-official-vector-add.md)、[8.3 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md) 和 [8.4 FP16 点积与 Attention](04-fp16-dot-and-attention.md)。完成各自的构建、数值和设备断言后回到本节验收。
 
 ## 5. 用官方 python/tutorials 交叉检查
 
@@ -92,7 +92,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 | --- | --- | --- |
 | 01 Vector Add | FP32 加法、空 Grid、跨 block 尾部、保护区 | 已由第 2.4–3.1 主线原生覆盖，[6.5 节](../ch06-vector-rvv/05-official-vector-add.md)（`--mode scalar` 学完第 4 章即可提前跑，`--mode rvv` 在第 6 章验收）直接核对 BLOCK 64/128 的真实 ELF 与数值结果。 |
 | 02 Fused Softmax | 长度 1、非 2 的幂、带 padding 的行、多个逻辑 program 处理不同的行 | `expf` 已在 [8.1 节](01-type-op-extension.md) 收口到 `libcoral_math.a`，[8.3 节](03-softmax-dropout-layernorm.md) 提供行归约与验证闭环；宿主的 SM/warp/寄存器估算由本节 `flaggems_adapter.py` 替换为 Coral DTCM 配置。 |
-| 03 Matrix Multiplication | FP16 输入、FP32 累加、FP16 输出、融合激活及 M/N/K 尾块 | INT8 Zvt 不能替代 FP16 签核；[8.5 节](04-fp16-dot-and-attention.md) 已给出 `HalfMatmul.c` FP16 软件路径并接入 `coral.tile_mma`，待补设备端全量 RTL 回归与 FP8 契约登记。 |
+| 03 Matrix Multiplication | FP16 输入、FP32 累加、FP16 输出、融合激活及 M/N/K 尾块 | INT8 Zvt 不能替代 FP16 签核；[8.4 节](04-fp16-dot-and-attention.md) 已给出 `HalfMatmul.c` FP16 软件路径并接入 `coral.tile_mma`，待补设备端全量 RTL 回归与 FP8 契约登记。 |
 | 04 Low-memory Dropout | 显式 mask、Philox seeded dropout、不同 block 划分下同 seed 的一致性 | 需要 FP32 除法、比较/select、32 位乘积的高位和随机数转换；核对同一 seed/offset 的输出。 |
 | 05 Layer Norm | 前向 mean/rstd/输出、列尾部和常量输入；后向分段归约 | 9 指针超 v3 上限问题已在本节 [ABI v4 变长参数表](02a-abi-v4-and-flaggems.md#完整的-abi-v4-设备头文件) 解决（或拆分为两阶段无锁规约）；仍需补齐跨核原子 CAS/exchange 与两个反向 kernel 的真实设备回归。 |
 | 06 Fused Attention | 先用 FP16、普通指针创建 descriptor、关闭 warp specialization、核对在线 softmax；可独立测反向预处理 | 扩展 FP16 dot、descriptor 的 stride/padding 和 DTCM 分块，分别测 causal、非 causal 与完整反向。FP8 输出及专用 warp 路径单独登记。 |
@@ -136,6 +136,14 @@ examples="$PWD/docs/codex/triton-coral/examples"
 
 为保持本节聚焦于 **G9 单核总验收、覆盖表与官方教程盘点**，原第 6 节（`ABI v4` 56 B 变长参数表头、FlagGems `flaggems_adapter.py`、8 KiB ITCM `.text` 实测预算表）已独立拆至 **[8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](02a-abi-v4-and-flaggems.md)**。
 
+### 当前一键验收入口
+
+- 本章代码与脚本索引：[examples/ch08/README.md](../../examples/ch08/README.md)
+- 官方 01–10 教程：[examples/ch04/run_tutorials_01_to_10.py](../../examples/ch04/run_tutorials_01_to_10.py)（`01–08 PASS`）
+- 上游 FlagGems 单算子 CLI：[examples/ch08/run_one_flaggems.py](../../examples/ch08/run_one_flaggems.py)（`--all` **9/9 PASS**）
+- 官方 + FlagGems 综合验收：[examples/ch08/test_official_and_flaggems_rtl.py](../../examples/ch08/test_official_and_flaggems_rtl.py)
+- Opt1–Opt8 成对 Live RTL 基准：[examples/ch08/bench_opt_passes_rtl.py](../../examples/ch08/bench_opt_passes_rtl.py)（**8/8 PASS**）
+
 ---
 
 ## 导航
@@ -144,9 +152,3 @@ examples="$PWD/docs/codex/triton-coral/examples"
 - 下一节：[8.2a 节：ABI v4 变长参数表、FlagGems 适配与 ITCM 实测预算](02a-abi-v4-and-flaggems.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)
-
-### 当前一键验收入口
-
-- 官方 01–10 教程：[examples/ch04/run_tutorials_01_to_10.py](../../examples/ch04/run_tutorials_01_to_10.py)（`01–08 PASS`）
-- 上游 FlagGems 单算子 CLI：[examples/ch08/run_one_flaggems.py](../../examples/ch08/run_one_flaggems.py)（`--all` **9/9 PASS**）
-- 官方 + FlagGems 综合验收：[examples/ch08/test_official_and_flaggems_rtl.py](../../examples/ch08/test_official_and_flaggems_rtl.py)

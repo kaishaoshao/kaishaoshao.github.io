@@ -215,7 +215,7 @@ func.func @requantize(%acc: tensor<6xi32>) -> tensor<6xi8> {
 
 ## 完整的标量数学设备库及转换
 
-设备叶函数 `coral_libm.c` 放进 `backend/runtime/`，前端映射放进 `language/coral/`，C++ 转换放进 `lib/TritonCoralToLLVM/`。与上文的模块映射和静态链接配合使用。增量验证先检查调用符号可解析，再用实际 Triton kernel 核对数值与容差。
+设备叶函数 `coral_libm.c` 放进 `backend/runtime/`，前端映射放进 `language/coral/`，C++ 转换放进 `lib/Conversion/TritonCoralToLLVM/`。与上文的模块映射和静态链接配合使用。增量验证先检查调用符号可解析，再用实际 Triton kernel 核对数值与容差。
 
 ### `libdevice.py`
 

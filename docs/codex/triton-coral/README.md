@@ -123,10 +123,10 @@
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
 - [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](tutorials/ch07-matrix-zvt/00-zvt-basics.md) `[已验证]`
-- [7.1 节：提供 Coral 真实 dot 形状和类型契约](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[已验证]`
-- [7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](tutorials/ch07-matrix-zvt/02-tile-representation.md) `[已验证]`
-- [7.3 节：按固定 SDK 生成可执行的 Zvt 指令](tutorials/ch07-matrix-zvt/03-zvt-instruction-gen.md) `[已验证]`
-- [7.4 节：验收 core0 矩阵、尾块与指令状态](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) `[待工程落地]`
+- [7.1 节：`tl.dot` 契约与 `DotToLinalg` 转换](tutorials/ch07-matrix-zvt/01-dot-contract.md) `[已验证]`
+- [7.2 节：`coral.tile_mma` 目标计算方言与别名安全检查](tutorials/ch07-matrix-zvt/02-coral-dialect.md) `[已验证]`
+- [7.3 节：两阶段 Zvt 降级、K-major 打包与汇编微内核](tutorials/ch07-matrix-zvt/03-zvt-lowering.md) `[已验证]`
+- [7.4 节：Zvt 端到端验收与收尾缺口](tutorials/ch07-matrix-zvt/04-zvt-acceptance.md) `[待工程落地]`
 
 ### [第 8 章：补齐单核语法与累计验收](tutorials/ch08-single-core-coverage/README.md)（阶段 S9）
 - [8.1 节：补齐单核类型、数学库（coral_libm / libdevice）与核心算子](tutorials/ch08-single-core-coverage/01-type-op-extension.md) `[已验证]`
@@ -211,7 +211,7 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-本节验收覆盖矩阵) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
 | 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
 | 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/06-rvv-acceptance.md) 核对两个 VLEN 与反汇编。 |
-| 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF 并核对两组矩阵。 |
+| 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-coral-dialect.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-zvt-acceptance.md) 生成 Zvt ELF 并核对两组矩阵。 |
 | 8 | [扩展算子 C 实现](examples/ch08/extended.c)、[runner](examples/ch08/run.py)、[G9 设备汇总](examples/run_stage.py) | [8.1](tutorials/ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |
 | 9 | [工业优化 Pass](examples/ch08/passes/CoralAscendOptPasses.cpp)、[RVV 归约基准](examples/ch09/rvv_vec_acc_bench.c)、[Roofline 模型](examples/ch08/coral_costmodel.py) | [9.2](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) 实测 RVV 动态指令 −80.8%；[9.4](tutorials/ch09-industrial-opt-patterns/04-roofline-costmodel-and-escape-hatch.md) 剪枝 10→2 组 Zvt 配置。 |
 | 10 | [DMA 计划](examples/ch10/plan.py)、[Coral ELF 生成器](examples/ch10/images.py) | [10.4](tutorials/ch10-single-core-memory/04-single-core-tiered.md#2-生成计划与-coral-elf) 生成 Coral ELF 和 68 项串行计划。硬件 DMA 用 G7 验收（实验篇）。 |
@@ -267,7 +267,7 @@ chmod +x "$qemu_rvv"
 
 | 章节 | 代码入口 | 独立验证 |
 | --- | --- | --- |
-| 7–8 | [点积转换、MemRef 调用与底层叶函数](tutorials/ch07-matrix-zvt/04-single-core-matrix.md) | 源码生成 TTIR，原生 C++ 编译检查，真实 RV32 ELF 链接，宿主数值参考 |
+| 7–8 | [点积转换、MemRef 调用与底层叶函数](tutorials/ch07-matrix-zvt/04-zvt-acceptance.md) | 源码生成 TTIR，原生 C++ 编译检查，真实 RV32 ELF 链接，宿主数值参考 |
 | 9 | [FlagTree/Ascend 工业优化与 RVV/Zvt 深度优化](tutorials/ch09-industrial-opt-patterns/README.md) | 4 个 MLIR C++ Pass（`-Werror`）、RV32V 汇编门禁与静态 Roofline 模型 |
 | 11 | [控制方言与队列计划转换](tutorials/ch11-multicore-rt/02-coral-rt-dialect.md) | TableGen、C++ 对象与 IR verifier（实验篇） |
 | 11–12 | [有界队列、双槽与控制固件](tutorials/ch12-multicore-memory/03-double-buffering-overlap.md) | 真实队列源文件的宿主测试，以及单槽/双槽 RV32 固件链接（实验篇） |
@@ -317,7 +317,7 @@ Google 公开的 Coral 架构包含标量、向量和矩阵组件。多核控制
 | 方言 | 首次出现 | IR 表达的内容 |
 | --- | --- | --- |
 | `tts`（移植） | [5.1 结构化指针状态](tutorials/ch05-structured-tts/01-tts-subset.md) | 在 Triton 转换中暂存跨迭代的指针状态，以 `tts` 独立注册。 |
-| `coral` | [7.2 单核矩阵 tile](tutorials/ch07-matrix-zvt/02-tile-representation.md) | 核内 `tile_mma` 的形状、类型、累加与 Zvt lowering 所需状态。 |
+| `coral` | [7.2 单核矩阵 tile](tutorials/ch07-matrix-zvt/02-coral-dialect.md) | 核内 `tile_mma` 的形状、类型、累加与 Zvt lowering 所需状态。 |
 | `coral_mem` | [10.3 单核分层搬运](tutorials/ch10-single-core-memory/03-dma-ordering-visibility.md) | HBF/3D DRAM/DTCM 区域、buffer 归属与 `coral_mem.copy`。 |
 | `coral_rt` | [11.2 控制核启动计划](tutorials/ch11-multicore-rt/02-coral-rt-dialect.md) | `launch`、Grid、物理核掩码、依赖事件与完成状态。 |
 
@@ -331,7 +331,7 @@ ch07 的 IR 随设备 kernel 降为 LLVM。第 10 章先用单核控制器串行
 | --- | --- | --- |
 | [ch05 二维计算与循环](tutorials/ch05-structured-tts/01-tts-subset.md) | TTS 指针状态、SCF `iter_args`、Linalg `indexing_maps`、One-Shot Bufferize | 跟踪行 stride、列广播和循环 offset，检查 tensor 降到 memref 后出现的分配、拷贝与别名。 |
 | [ch06 Vector 到 RVV](tutorials/ch06-vector-rvv/01-vector-pipeline.md) | `vector.create_mask`、掩码访存和 LLVM RISC-V lowering | 区分 Triton `BLOCK`、目标 `VLEN`、本轮 `vl` 和逐 lane mask。验证尾部和非连续 mask。 |
-| [ch07 Zvt lowering](tutorials/ch07-matrix-zvt/02-tile-representation.md) | 选读 HIVMAVE 的掩码访存及其降到 `hivm_regbaseintrins` 的回归 | 学习在目标专用 IR 中保留布局、效果和类型约束，再用 verifier 与指令证据分别验证。 |
+| [ch07 Zvt lowering](tutorials/ch07-matrix-zvt/02-coral-dialect.md) | 选读 HIVMAVE 的掩码访存及其降到 `hivm_regbaseintrins` 的回归 | 学习在目标专用 IR 中保留布局、效果和类型约束，再用 verifier 与指令证据分别验证。 |
 | [ch08 单核数值扩展](tutorials/ch08-single-core-coverage/01-type-op-extension.md#手写-rvv-数学函数) | MLIR `math`、RISC-V ABI、可选设备数学例程 | 保留 `math.exp` 等数学语义，选择合法设备实现，单独检查误差、特殊值和最终链接。 |
 | [可选：量化扩展](tutorials/ch08-single-core-coverage/01-type-op-extension.md#可选阅读-tosa-量化重缩放) | TOSA `rescale` 及 `tosa-to-linalg` | 写清 INT32 累加结果到 INT8 的量化契约。将来接收 TOSA 模型 IR 时，可从模型侧共用 Linalg。 |
 

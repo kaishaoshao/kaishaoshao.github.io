@@ -30,7 +30,7 @@
 在实现或扩展这些组合后，把对应验收用例登记到覆盖表，然后移除 `examples/coverage_config.json` 中该条 `single_core_pending`。如果任一待补项仍存在，即使当前全部回归通过，G9 仍显示 `INCOMPLETE`。
 
 
-当前交付可以分别跑 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 的编译检查和 [8.3](03-softmax-dropout-layernorm.md#3-编译与测试) 的宿主参考。下面的 G9 命令需要真实执行适配器。适配器应复用 [2.6 节](../ch02-scalar-single-core/06-single-core-execution.md) 的执行读回闭环与 [4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 的 `runtime_elf.py` 装载与 JIT dispatch。
+当前交付可以分别跑 [7.4](../ch07-matrix-zvt/04-zvt-acceptance.md) 的编译检查和 [8.3](03-softmax-dropout-layernorm.md#3-编译与测试) 的宿主参考。下面的 G9 命令需要真实执行适配器。适配器应复用 [2.6 节](../ch02-scalar-single-core/06-single-core-execution.md) 的执行读回闭环与 [4.1 节](../ch04-jit-runtime/01-driver-dispatch.md) 的 `runtime_elf.py` 装载与 JIT dispatch。
 
 ### 单核语法与指令覆盖表
 

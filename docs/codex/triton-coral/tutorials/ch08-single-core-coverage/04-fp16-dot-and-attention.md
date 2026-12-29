@@ -52,7 +52,7 @@ c[row * sc + col] = acc;
 
 7.1 的 [DotToLinalg.cpp](../../examples/ch07/DotToLinalg.cpp) 已支持首个 FP16 转换范围（`16×16×16`、两个 `f16` 输入与 `f32` 累加），7.2 的统一两阶段降级 [LowerCoralTile.cpp](../../examples/ch07/LowerCoralTile.cpp) 也已将它经 `coral.tile_mma` 降成标准 MemRef 调用 `@coral_accumulate_f16`（生成 `_mlir_ciface_coral_accumulate_f16`）。只需把 [HalfMatmul.c](../../examples/ch08/HalfMatmul.c) 放入 `backend/runtime/` 并与 `PortableWorkloadLeaves.c` 一起挂入 `compiler.py` 的 `_RUNTIME_EXTRA_SRCS`，即可直接静态链接进设备 ELF。wrapper 以 `uint16_t` 读取 binary16 位模式，算术只使用 f32，因而这一条路径不需要额外 FP16 指令或以 `fpext half` 调用未链接的 helper。
 
-先用 [7.4](../ch07-matrix-zvt/04-single-core-matrix.md) 运行真实 RV32 静态链接，再用本章参考覆盖特殊位模式和 K 尾部。第一个正式设备用例用 `BM=BN=BK=16`，其它 tile 或 attention 的累加与流水规则另行扩展。
+先用 [7.4](../ch07-matrix-zvt/04-zvt-acceptance.md) 运行真实 RV32 静态链接，再用本章参考覆盖特殊位模式和 K 尾部。第一个正式设备用例用 `BM=BN=BK=16`，其它 tile 或 attention 的累加与流水规则另行扩展。
 
 ## 4. 按工作负载扩展
 

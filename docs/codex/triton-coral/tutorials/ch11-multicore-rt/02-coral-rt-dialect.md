@@ -77,7 +77,7 @@ mlir_tablegen(CoralRTOps.cpp.inc     -gen-op-defs        -op-include-regex=coral
 add_public_tablegen_target(TritonCoralRTDialectIncGen)
 ```
 
-在 `triton_coral.cc` 的 `load_coral_dialects()`（[7.2 节](../ch07-matrix-zvt/02-tile-representation.md#step-3-接入-third_partycoral-构建链与-load_dialects)）中追加注册，使 Triton Python 前端和 `triton-opt` 都能直接解析三个 Coral 专属方言：
+在 `triton_coral.cc` 的 `load_coral_dialects()`（[7.2 节](../ch07-matrix-zvt/02-coral-dialect.md#二llvm-24-与-triton-静态库编译约束必加)）中追加注册，使 Triton Python 前端和 `triton-opt` 都能直接解析三个 Coral 专属方言：
 
 ```cpp
 context.loadDialect<mlir::coral::CoralDialect,
@@ -309,7 +309,7 @@ python3 -B docs/codex/triton-coral/examples/ch11/check_dialects.py \
   --case S6.grid.5x13.mask3 --emit-only --output "$CORAL_TEST_OUT/s6-launch-plan"
 ```
 
-用 `S6.grid.3d.jit` 核对 75 个坐标不重不漏。用 `S6.dot.shared.mask15.jit` 复用 [单核矩阵](../ch07-matrix-zvt/04-single-core-matrix.md) 并检查物理核分派。队列回收与失效用例见 [11.3](03-bounded-queue-isolation.md)。
+用 `S6.grid.3d.jit` 核对 75 个坐标不重不漏。用 `S6.dot.shared.mask15.jit` 复用 [单核矩阵](../ch07-matrix-zvt/04-zvt-acceptance.md) 并检查物理核分派。队列回收与失效用例见 [11.3](03-bounded-queue-isolation.md)。
 
 [10.3 的存储计划](../ch10-single-core-memory/03-dma-ordering-visibility.md) 与控制计划共用事件。若后续选用两个自定义方言，可以把搬运操作也放进 `coral_rt`，用同一套队列 lowering。静态区域标记仍可由 memref 的内存空间属性承载。
 
@@ -359,7 +359,7 @@ def CoralMem_CopyOp : Op<CoralMem_Dialect, "copy"> {
 
 ### 3) 接入 `third_party/coral/` CMake 与 `load_dialects()`
 
-按 [7.2 节](../ch07-matrix-zvt/02-tile-representation.md#step-3-接入-third_partycoral-构建链与-load_dialects) 相同的 `mlir_tablegen` 模板在 `include/Dialect/CoralMem/CMakeLists.txt` 生成 `CoralMemDialect.{h,cpp}.inc` 与 `CoralMemOps.{h,cpp}.inc`，再在 `triton_coral.cc` 的 `load_coral_dialects()` 中加载：
+按 [7.2 节](../ch07-matrix-zvt/02-coral-dialect.md#二llvm-24-与-triton-静态库编译约束必加) 相同的 `mlir_tablegen` 模板在 `include/Dialect/CoralMem/CMakeLists.txt` 生成 `CoralMemDialect.{h,cpp}.inc` 与 `CoralMemOps.{h,cpp}.inc`，再在 `triton_coral.cc` 的 `load_coral_dialects()` 中加载：
 
 ```cpp
 context.loadDialect<mlir::coral::rt::CoralRTDialect,

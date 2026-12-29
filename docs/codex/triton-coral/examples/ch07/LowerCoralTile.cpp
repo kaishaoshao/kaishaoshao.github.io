@@ -157,15 +157,13 @@ struct CoralTileToDeviceCall : OpRewritePattern<TileMmaOp> {
 
     if (Operation *existing = module.lookupSymbol(callee)) {
       auto decl = dyn_cast<func::FuncOp>(existing);
-      if (!decl || !decl.isExternal() || decl.getFunctionType() != fnType ||
-          !decl->hasAttr("llvm.emit_c_interface"))
+      if (!decl || !decl.isExternal() || decl.getFunctionType() != fnType)
         return rewriter.notifyMatchFailure(op, "conflicting device matmul declaration");
     } else {
       OpBuilder::InsertionGuard guard(rewriter);
       rewriter.setInsertionPointToStart(module.getBody());
       auto decl = func::FuncOp::create(rewriter, loc, callee, fnType);
       decl.setPrivate();
-      decl->setAttr("llvm.emit_c_interface", rewriter.getUnitAttr());
     }
 
     rewriter.replaceOpWithNewOp<func::CallOp>(op, callee, TypeRange{}, ValueRange{a, b, c});

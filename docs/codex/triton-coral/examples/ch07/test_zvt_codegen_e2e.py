@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Ch07 End-to-End Full Zvt Codegen & All-Dtype Lowering Gate Test.
+"""Ch07 End-to-End Full Zvt Codegen, All-Dtype Lowering & Triton tl.dot -> Zvt ELF Gate Test.
 
 Verifies on locked llvm-zvt:
   1. coral_zvt.S + coral_zvt_host.c -> real RV32+Zvt ELF (all compute variants + vtmv.t.v preload)
-  2. CoralZvtIntrinsicsPass (Route B) -> ALL 18/18 Zve32f-legal Zvt opcodes verified via llvm-objdump:
-       msetmtype, msettm, msettn, msettk, vtzero, vtdiscard,
-       vtmv.v.t, vtmv.t.v,
-       vtle8, vtle16, vtle32, vtse8, vtse16, vtse32,
-       vtmms.tvv, vtmmu.tvv, vtfmm.tvv, vtfmm.alt.tvv
+  2. CoralZvtIntrinsicsPass (Route B) -> ALL 18/18 Zve32f-legal Zvt opcodes verified via llvm-objdump
   3. Host K-major pack reference exact diff=0 across ALL 5 dtypes: i8, u8, f32, f16, bf16
   4. libtriton.so MLIR lowering for ALL 5 dtypes:
-       linalg.matmul -> coral.tile_mma -> call @coral_zvt_accumulate_{i8,u8,f32,f16,bf16}
-  5. CoralBackend CORAL_ENABLE_ZVT=1 compiled & linked RV32+Zvt ELF
+       linalg.matmul -> coral.tile_mma -> bare-ptr call @coral_zvt_accumulate_{i8,u8,f32,f16,bf16}
+  5. CoralBackend CORAL_ENABLE_ZVT=1 compiled & linked ELF
+  6. REAL Triton @triton.jit tl.dot(a, b) -> RV32+Zvt ELF for i8 (vtmms.tvv), f32 (vtfmm.tvv),
+     f16 (vtfmm.alt.tvv), bf16 (vtfmm.alt.tvv) with zero manual IR!
 """
 from __future__ import annotations
 
@@ -54,6 +52,60 @@ def _check_opcodes(label: str, dis: str, required: tuple[str, ...]) -> None:
     assert not missing, f"[{label}] missing Zvt opcodes: {missing}\n{dis[:1200]}"
 
 
+def _disasm_elf(elf: bytes) -> str:
+    with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as f:
+        f.write(elf)
+        path = Path(f.name)
+    try:
+        return subprocess.check_output([OBJDUMP, "-d", f"--mattr={ZVT_MATTR}", str(path)], text=True)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@triton.jit
+def dot_i8_k(a_ptr, b_ptr, c_ptr):
+    rm = tl.arange(0, 16)[:, None]
+    rn = tl.arange(0, 16)[None, :]
+    rk = tl.arange(0, 32)
+    a = tl.load(a_ptr + rm * 32 + rk[None, :])
+    b = tl.load(b_ptr + rk[:, None] * 16 + rn)
+    c = tl.dot(a, b)
+    tl.store(c_ptr + rm * 16 + rn, c)
+
+
+@triton.jit
+def dot_f32_k(a_ptr, b_ptr, c_ptr):
+    rm = tl.arange(0, 16)[:, None]
+    rn = tl.arange(0, 16)[None, :]
+    rk = tl.arange(0, 16)
+    a = tl.load(a_ptr + rm * 16 + rk[None, :])
+    b = tl.load(b_ptr + rk[:, None] * 16 + rn)
+    c = tl.dot(a, b, input_precision="ieee")
+    tl.store(c_ptr + rm * 16 + rn, c)
+
+
+@triton.jit
+def dot_f16_k(a_ptr, b_ptr, c_ptr):
+    rm = tl.arange(0, 16)[:, None]
+    rn = tl.arange(0, 16)[None, :]
+    rk = tl.arange(0, 16)
+    a = tl.load(a_ptr + rm * 16 + rk[None, :])
+    b = tl.load(b_ptr + rk[:, None] * 16 + rn)
+    c = tl.dot(a, b)
+    tl.store(c_ptr + rm * 16 + rn, c)
+
+
+@triton.jit
+def dot_bf16_k(a_ptr, b_ptr, c_ptr):
+    rm = tl.arange(0, 16)[:, None]
+    rn = tl.arange(0, 16)[None, :]
+    rk = tl.arange(0, 16)
+    a = tl.load(a_ptr + rm * 16 + rk[None, :])
+    b = tl.load(b_ptr + rk[:, None] * 16 + rn)
+    c = tl.dot(a, b)
+    tl.store(c_ptr + rm * 16 + rn, c)
+
+
 def test_1_asm_microkernels_elf():
     with tempfile.TemporaryDirectory(prefix="coral-zvt-asm-") as td:
         td = Path(td)
@@ -89,7 +141,7 @@ def test_1_asm_microkernels_elf():
             "msetmtype", "msettn", "vtzero", "vtdiscard",
             "vtmv.v.t", "vtmv.t.v", "vtmms.tvv", "vtmmu.tvv", "vtfmm.tvv", "vtfmm.alt.tvv",
         ))
-        print(f"PASS 1/5: coral_zvt.S all-dtype ELF linked ({elf.stat().st_size}B) — i8/u8/f32/f16/bf16 + vtmv.t.v preload!")
+        print(f"PASS 1/6: coral_zvt.S all-dtype ELF linked ({elf.stat().st_size}B) — i8/u8/f32/f16/bf16 + vtmv.t.v preload!")
 
 
 def test_2_route_b_all_18_zvt_intrinsics():
@@ -122,7 +174,7 @@ module {
         ], check=True)
         dis = subprocess.check_output([OBJDUMP, "-d", f"--mattr={ZVT_MATTR}", str(o_p)], text=True)
         _check_opcodes("route_b_all_18", dis, ALL_18_ZVT_OPCODES)
-        print(f"PASS 2/5: CoralZvtIntrinsicsPass (Route B) emitted ALL 18/18 Zve32f-legal Zvt opcodes ({o_p.stat().st_size}B obj)!")
+        print(f"PASS 2/6: CoralZvtIntrinsicsPass (Route B) emitted ALL 18/18 Zve32f-legal Zvt opcodes ({o_p.stat().st_size}B obj)!")
 
 
 def test_3_host_ref_all_5_dtypes():
@@ -131,7 +183,7 @@ def test_3_host_ref_all_5_dtypes():
         subprocess.run(["cc", "-O2", "-DCORAL_ZVT_HOST_REF", str(RT / "coral_zvt_host.c"), "-o", str(exe)], check=True)
         out = subprocess.check_output([str(exe)], text=True).strip()
         assert "PASS HOST REF" in out, out
-        print(f"PASS 3/5: {out}")
+        print(f"PASS 3/6: {out}")
 
 
 def test_4_mlir_lowering_all_5_dtypes():
@@ -164,7 +216,8 @@ module {{
             pm.run(mod, f"zvt_{label}")
             out_ir = str(mod)
             assert f"call @{expect_callee}" in out_ir, f"[{label}] missing @{expect_callee}:\n{out_ir}"
-    print("PASS 4/5: libtriton.so lowered ALL 5 dtypes (i8/u8/f32/f16/bf16) linalg.matmul -> coral.tile_mma -> call @coral_zvt_accumulate_*!")
+            assert "llvm.emit_c_interface" not in out_ir, f"[{label}] unexpected emit_c_interface (should use bare-ptr!)"
+    print("PASS 4/6: libtriton.so lowered ALL 5 dtypes (i8/u8/f32/f16/bf16) bare-ptr linalg.matmul -> coral.tile_mma -> call!")
 
 
 def test_5_backend_enable_zvt_elf():
@@ -182,7 +235,34 @@ def test_5_backend_enable_zvt_elf():
         compiled = triton.compile(src, target=tgt, options={})
         elf_len = len(compiled.asm["elf"])
         assert elf_len > 0 and getattr(compiled.metadata, "coral_zvt_enabled", False) is True
-        print(f"PASS 5/5: CoralBackend CORAL_ENABLE_ZVT=1 compiled & linked ELF ({elf_len}B, coral_zvt_enabled=True)")
+        print(f"PASS 5/6: CoralBackend CORAL_ENABLE_ZVT=1 compiled & linked ELF ({elf_len}B, coral_zvt_enabled=True)")
+    finally:
+        if old is None:
+            os.environ.pop("CORAL_ENABLE_ZVT", None)
+        else:
+            os.environ["CORAL_ENABLE_ZVT"] = old
+
+
+def test_6_real_triton_tl_dot_to_zvt_elf():
+    old = os.environ.get("CORAL_ENABLE_ZVT")
+    os.environ["CORAL_ENABLE_ZVT"] = "1"
+    try:
+        tgt = triton.runtime.driver.active.get_current_target()
+        cases = [
+            ("i8", dot_i8_k, {"a_ptr": "*i8", "b_ptr": "*i8", "c_ptr": "*i32"}, "vtmms.tvv"),
+            ("f32", dot_f32_k, {"a_ptr": "*fp32", "b_ptr": "*fp32", "c_ptr": "*fp32"}, "vtfmm.tvv"),
+            ("f16", dot_f16_k, {"a_ptr": "*fp16", "b_ptr": "*fp16", "c_ptr": "*fp32"}, "vtfmm.alt.tvv"),
+            ("bf16", dot_bf16_k, {"a_ptr": "*bf16", "b_ptr": "*bf16", "c_ptr": "*fp32"}, "vtfmm.alt.tvv"),
+        ]
+        summary = []
+        for label, fn, sig, expect_op in cases:
+            src = ASTSource(fn=fn, signature=sig)
+            compiled = triton.compile(src, target=tgt, options={})
+            elf = compiled.asm["elf"]
+            dis = _disasm_elf(elf)
+            _check_opcodes(f"triton_dot_{label}", dis, ("msetmtype", "msettn", "vtzero", expect_op, "vtmv.v.t", "vtdiscard"))
+            summary.append(f"{label}:{expect_op}({len(elf)}B)")
+        print("PASS 6/6: REAL Triton @triton.jit tl.dot -> RV32+Zvt ELF: " + ", ".join(summary))
     finally:
         if old is None:
             os.environ.pop("CORAL_ENABLE_ZVT", None)
@@ -196,7 +276,8 @@ def main():
     test_3_host_ref_all_5_dtypes()
     test_4_mlir_lowering_all_5_dtypes()
     test_5_backend_enable_zvt_elf()
-    print("=== ALL 5/5 FULL 18-OPCODE / 5-DTYPE ZVT CODEGEN GATES PASSED ===")
+    test_6_real_triton_tl_dot_to_zvt_elf()
+    print("=== ALL 6/6 FULL TRITON->ZVT AUTO-WIRING & 18-OPCODE GATES PASSED ===")
 
 
 if __name__ == "__main__":

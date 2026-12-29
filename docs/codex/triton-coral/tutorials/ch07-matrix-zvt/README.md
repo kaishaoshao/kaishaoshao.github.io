@@ -1,6 +1,6 @@
 # 第 7 章：单核矩阵语义与 Zvt 全指令生成（阶段 S8）
 
-> **本章定位**：本章**只聚焦 Zvt 矩阵指令生成**——把 Triton 的 `tl.dot` / `linalg.matmul`（**全部 5 种 dtype：`i8 / u8 / f32 / f16 / bf16`**）降级为 CoralNPU Zvt 指令，并按第 6 章 **Route B** 思路覆盖锁定 `llvm-zvt` 支持的全部 **18 / 18 条 `Zve32f`-合法 Zvt 指令**（`origin/coral-tutorial-v1 @ e1fa027bf3`，`L07` **5/5 PASS**）。
+> **本章定位**：本章**只聚焦 Zvt 矩阵指令生成**——把 Triton 的 `tl.dot` / `linalg.matmul`（**全部 5 种 dtype：`i8 / u8 / f32 / f16 / bf16`**）降级为 CoralNPU Zvt 指令，并按第 6 章 **Route B** 思路覆盖锁定 `llvm-zvt` 支持的全部 **18 / 18 条 `Zve32f`-合法 Zvt 指令**（`origin/coral-tutorial-v1 @ a8ac24c6af`，`L07` **6/6 PASS**）。
 >
 > *(注：默认 `coral-rvv-sim` 未开 `-DZVT_ON`。无 Zvt 硬件时的 RVV `vfmacc.vf` 回退脚本位于 [examples/ch07/README.md](../../examples/ch07/README.md) 的「非 Zvt 代码」栏，仅在 [7.4 节](04-zvt-acceptance.md) 末尾备注。)*
 
@@ -34,9 +34,9 @@ flowchart TD
 
 | 层次 | 状态 | 说明 |
 | :--- | :---: | :--- |
-| **全 5 dtype Lowering + `coral.tile_mma`** | `[已验证]` | `i8 / u8 / f32 / f16 / bf16` 全部接通 |
+| **全自动 Triton `tl.dot` → Zvt ELF** | `[已验证]` | `i8 / f32 / f16 / bf16` 直出 RV32+Zvt ELF；`linalg.matmul` **5/5 dtype**（含 `u8`）裸指针调用 |
 | **18/18 条 Zve32f-合法 Zvt 指令** | `[已验证]` | Route B `CoralZvtIntrinsicsPass` + `coral_zvt.S` 双路通过 `llvm-objdump` |
-| **在线 Zvt RTL 执行与裸指针 ABI** | `[待工程落地]` | 仅剩 2 个 P2 缺口：`useBarePtrCallConv = true`、`smoke_die_vme -DZVT_ON` |
+| **在线 Zvt RTL 执行** | `[待工程落地]` | 唯一外部缺口：在线 RTL 仿真需带 `--vme`/`-DZVT_ON` 的 `smoke_die_vme`（默认 `coral-rvv-sim` 不解码 Zvt） |
 
 ---
 

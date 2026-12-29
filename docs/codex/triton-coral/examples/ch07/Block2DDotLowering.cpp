@@ -18,7 +18,7 @@ namespace tt = mlir::triton;
 
 namespace {
 
-constexpr int64_t kMax2DTileElems = 256; // 16x16 = 256 (1 KiB f32 tile)
+constexpr int64_t kMax2DTileElems = 512; // 16x16 = 256 (1 KiB f32 tile)
 
 struct TileView {
   Value slot;               // !llvm.ptr to contiguous .bss array (or null if constant/scalar)
@@ -60,7 +60,7 @@ struct Dot2DLowerer {
 
   Type storageElemTy(Type t) const {
     if (t.isSignlessInteger(1)) return i8;
-    if (t.isF16()) return i16;
+    if (t.isF16() || t.isBF16()) return i16;
     return t;
   }
 
@@ -453,6 +453,50 @@ struct Dot2DLowerer {
         TileView dst = cv.isSplat() ? makeContigView(loc, rt.getShape(), rt.getElementType()) : cv;
         if (cv.isSplat())
           copyView(b, loc, dst, cv);
+        // Direct Zvt auto-wiring: when CORAL_ENABLE_ZVT=1, route supported 16x16x{16,32}
+        // tt.dot ops straight to bare-ptr @coral_zvt_accumulate_{i8,f32,f16,bf16}
+        // (implemented in coral_zvt_host.c + coral_zvt.S).
+        const char *zvtEnv = std::getenv("CORAL_ENABLE_ZVT");
+        if (zvtEnv && zvtEnv[0] == '1') {
+          Type lhsTy = a.elemTy, rhsTy = bv.elemTy, accTy = rt.getElementType();
+          const char *zvtSym = nullptr;
+          if (lhsTy.isSignlessInteger(8) && rhsTy.isSignlessInteger(8) &&
+              accTy.isSignlessInteger(32) && M == 16 && N == 16 && K == 32)
+            zvtSym = "coral_zvt_accumulate_i8";
+          else if (lhsTy.isF32() && rhsTy.isF32() && accTy.isF32() &&
+                   M == 16 && N == 16 && K == 16)
+            zvtSym = "coral_zvt_accumulate_f32";
+          else if (lhsTy.isF16() && rhsTy.isF16() && accTy.isF32() &&
+                   M == 16 && N == 16 && K == 16)
+            zvtSym = "coral_zvt_accumulate_f16";
+          else if (lhsTy.isBF16() && rhsTy.isBF16() && accTy.isF32() &&
+                   M == 16 && N == 16 && K == 16)
+            zvtSym = "coral_zvt_accumulate_bf16";
+          if (zvtSym) {
+            auto ensureContig = [&](TileView v) -> TileView {
+              if (!v.isSplat() && v.strides[1] == 1 && v.strides[0] == v.shape[1])
+                return v;
+              TileView cpy = makeContigView(loc, v.shape, v.elemTy);
+              copyView(b, loc, cpy, v);
+              return cpy;
+            };
+            TileView aC = ensureContig(a);
+            TileView bC = ensureContig(bv);
+            auto mod = dot->getParentOfType<ModuleOp>();
+            auto voidTy = LLVM::LLVMVoidType::get(b.getContext());
+            auto fnTy = LLVM::LLVMFunctionType::get(voidTy, {llvmPtrTy, llvmPtrTy, llvmPtrTy}, false);
+            auto callee = mod.lookupSymbol<LLVM::LLVMFuncOp>(zvtSym);
+            if (!callee) {
+              OpBuilder::InsertionGuard mg(b);
+              b.setInsertionPointToStart(mod.getBody());
+              callee = LLVM::LLVMFuncOp::create(b, loc, zvtSym, fnTy);
+            }
+            LLVM::CallOp::create(b, loc, callee, ValueRange{aC.slot, bC.slot, dst.slot});
+            viewMap[dot.getResult()] = dst;
+            toErase.push_back(op);
+            continue;
+          }
+        }
         const char *rvvEnv = std::getenv("CORAL_ENABLE_RVV");
         bool useRvv = rvvEnv && rvvEnv[0] == '1' && rt.getElementType().isF32() &&
                       !bv.isSplat() && bv.strides[1] == 1 && dst.strides[1] == 1 &&

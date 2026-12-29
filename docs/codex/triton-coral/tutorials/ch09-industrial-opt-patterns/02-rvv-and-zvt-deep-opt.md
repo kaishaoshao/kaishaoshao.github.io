@@ -294,7 +294,8 @@ PASS ch09 RVV opt (N=1024, VLEN=128): m1_naive=13x256=3328 insns (256 vredsum) -
 | `sum_vec_acc_m4`（大 LMUL 累加） | `m4` | 16 | 64 | 10 | **1 次** | **640** | **−80.8%** |
 | `max_vec_acc_m2`（Softmax max） | `m2` | 8 | 128 | 9（`vmax.vv`） | **1 次 `vredmax.vs`** | **1,152** | 同量级提速 |
 
-> 注：以上统计尚未计入 `vredsum.vs` 本身高于 `vadd.vv` 的多周期延迟与标量-向量跨域停顿，真实 RTL 周期（`mcycle`）降幅通常会超过 **85%**。
+实测 **`coral-rvv-sim` Verilator RTL** 周期降幅达 **−86.8%**（`4410 → 583` cycles，`7.56×`）：
+
 
 ---
 

@@ -1,6 +1,6 @@
 # 9.1 节：生产级 Triton→Linalg 中端避坑与规整 Pass
 
-> **本节定位**：当你的后端完成第 5 章（[5.1–5.6 节](../ch05-structured-tts/README.md)）的 `TTIR → tts → Linalg → Bufferization` 基础管线并开始编译真实大模型算子（FlagGems / Softmax / FlashAttention / 量化 Matmul）时，最先碰到的往往不是性能瓶颈，而是**上游 MLIR/Triton 语义与 RISC-V NPU 约束碰撞导致的编译崩溃、错误结果或静默性能退化**。本节系统拆解来自 FlagTree（SpacemiT）与 Triton-Ascend 生产管线的 8 条关键避坑模式，并给出完整的 C++ Pass 实现 [CoralLoopPtrCarryPass.cpp](../../examples/ch08/passes/CoralLoopPtrCarryPass.cpp)。
+> **本节定位**：当你的后端完成第 5 章（[5.1–5.5 节](../ch05-structured-tts/README.md)）的 `TTIR → tts → Linalg → Bufferization` 基础管线并开始编译真实大模型算子（FlagGems / Softmax / FlashAttention / 量化 Matmul）时，最先碰到的往往不是性能瓶颈，而是**上游 MLIR/Triton 语义与 RISC-V NPU 约束碰撞导致的编译崩溃、错误结果或静默性能退化**。本节系统拆解来自 FlagTree（SpacemiT）与 Triton-Ascend 生产管线的 8 条关键避坑模式，并给出完整的 C++ Pass 实现 [CoralLoopPtrCarryPass.cpp](../../examples/ch08/passes/CoralLoopPtrCarryPass.cpp)。
 
 ---
 
@@ -241,10 +241,10 @@ std::unique_ptr<Pass> createCoralLoopPtrCarryPass() {
 
 ## 四、挂接到 `triton-coral` 工程管线
 
-在你的 `triton-coral` 工程中，将该 Pass 编入 `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt` 并在结构化降级流水线中调用：
+在你的 `triton-coral` 工程中，将该 Pass 编入 `third_party/coral/lib/Transforms/CoralOpt/CMakeLists.txt` 并在结构化降级流水线中调用：
 
 ```cmake
-# third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt
+# third_party/coral/lib/Transforms/CoralOpt/CMakeLists.txt
 add_triton_library(TritonCoralOptPasses
   CoralLoopPtrCarryPass.cpp
   CoralAscendOptPasses.cpp

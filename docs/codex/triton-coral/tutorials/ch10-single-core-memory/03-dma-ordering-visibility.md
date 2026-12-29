@@ -289,3 +289,12 @@ python3 -B docs/codex/triton-coral/examples/ch11/check_dialects.py \
 预期输出：`PASS control dialects, tiered DMA emitter, and serial/multicore lowering (TableGen and C++ objects)`。
 
 下一节在 core0 上跑通完整分层搬入、计算与写回闭环：[10.4 节：先让一核完整搬入、计算并写回](04-single-core-tiered.md)。
+
+---
+
+## 导航
+
+- 上一节：[10.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](02-tile-dma-range.md)
+- 下一节：[10.4 节：先让一核完整搬入、计算并写回](04-single-core-tiered.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

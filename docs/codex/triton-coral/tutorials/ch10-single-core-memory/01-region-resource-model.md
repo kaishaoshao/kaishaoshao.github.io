@@ -209,7 +209,7 @@ python3 experiments/multicore/tools/ncoral.py storage --build --test \
 | --- | --- | --- |
 | `examples/ch10/CoralMem.td` / `CoralMem.h` | `third_party/coral/include/Dialect/CoralMem/` | 定义 `coral_mem.copy`（显式源/目标区域、owner、字节长度与输入/输出 `coral_rt.event` 依赖） |
 | `examples/ch10/CoralMem.cpp` | `third_party/coral/lib/Dialect/CoralMem/` | 方言注册与 `verify()` 静态合法性校验（拒绝写 HBF、拒绝非 4B 对齐） |
-| `examples/ch10/EmitTieredDmaPlan.cpp` | `third_party/coral/lib/TritonCoralToLLVM/` | 把逻辑 tile 计划发射为 `coral_mem.copy` + `coral_rt.event` IR |
+| `examples/ch10/EmitTieredDmaPlan.cpp` | `third_party/coral/lib/Conversion/TieredDma/`（实验建议路径，尚未合入主线） | 把逻辑 tile 计划发射为 `coral_mem.copy` + `coral_rt.event` IR |
 | `examples/ch10/plan.py` / `model.py` | `third_party/coral/backend/multicore/` | 宿主 preflight 区间校验器与差分故障模型 |
 
 ### 一键宿主验证（无需 Verilator 与 `triton-coral` 编译状态）
@@ -281,3 +281,11 @@ void control_main(void) {
   die_finish(DIE_PASS);
 }
 ```
+
+---
+
+## 导航
+
+- 下一节：[10.2 节：从 mask 与 stride 求出合法 tile 和 DMA 段](02-tile-dma-range.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

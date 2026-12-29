@@ -19,6 +19,8 @@
 | 调度与双缓冲 | `TLE` 显式分层 + 软件流水 | `AutoBlockify` + `DynamicCVPipeline` | `CoralAutoBlockify` + `CoralAllocMultiCache` | [9.3 节](03-npu-dtcm-blockify-multibuffer.md) |
 | 调优与手写微核 | `smt_rvisa` 原生微核逃生舱 | `AscendModel` 静态 Roofline + `Annotation` | `coral_costmodel.py` + `coral.tile_mma` 逃生舱 | [9.4 节](04-roofline-costmodel-and-escape-hatch.md) |
 
+> **代码索引**：本章专属基准与跨目录 Pass 1:1 映射见 **[examples/ch09/README.md](../../examples/ch09/README.md)**。
+
 ## 本章小节目录
 
 - [9.1 节：生产级 Triton→Linalg 中端避坑与规整 Pass](01-production-pipeline-and-loop-opt.md) `[本地已验证]`：系统梳理 8 大生产级中端工程模式（`ConvertScanOp` 顺序、`i1→i8` 防位打包陷阱、LLVM 22–24 `remove-dead-values` K 循环 bug、结构化/非结构化双轨、`DiscreteMaskAccess` 等），并给出完整的 [CoralLoopPtrCarryPass.cpp](../../examples/ch08/passes/CoralLoopPtrCarryPass.cpp) 源码与挂接步骤。

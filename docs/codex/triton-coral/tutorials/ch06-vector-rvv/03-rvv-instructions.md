@@ -76,14 +76,74 @@ python3 -B docs/codex/triton-coral/examples/ch06/check_rvv_codegen.py \
 PASS ch06 RVV codegen (18 opcodes, entry.o link OK): vsetvli=16, vle32.v=16, vse32.v=1, vredsum.vs=1, vredmax.vs=2, vredmin.vs=2, vredmaxu.vs=1, vredminu.vs=1, vredand.vs=1, vredor.vs=1, vredxor.vs=1, vfredosum.vs=1, vfredmax.vs=1, vfredmin.vs=1, vmseq.vx=2, vfirst.m=2, vslideup.vx=1, vslidedown.vx=1; RVVVectorizePipeline.o=82360B, CoralReduceToRvvPass.o=102752B; MLIR->RV32V(vfadd.vv,vredsum.vs,vfredosum.vs)=OK
 ```
 
-### D. 在你的 `triton-coral` 仓库中动手接入 RVV 管线清单
+### D. 完整接入代码与端到端门禁（已落地 `dec4456d9a`）
 
-当你在自己的 `triton-coral` 练习仓库推进到第 6 章时，按以下 4 步接入正式主线：
+1. **`third_party/coral/lib/Transforms/Vectorize/CMakeLists.txt`**（LLVM 24 静态库**必加 `-fno-rtti -fno-exceptions`**）：
 
-1. **拷贝文件**：把 `examples/ch06/RVVVectorizePipeline.cpp` 与 `examples/ch06/CoralReduceToRvvPass.cpp` 放入 `third_party/coral/lib/TritonCoralToLLVM/`；把 `examples/ch06/collectives.c` 放入 `third_party/coral/backend/runtime/`（并在 `_RUNTIME_EXTRA_SRCS` 中启用 `"collectives.c"`，**不定义** `CORAL_STANDALONE_FIXTURE`）。
-2. **更新 `third_party/coral/lib/TritonCoralToLLVM/CMakeLists.txt`**：加入 `RVVVectorizePipeline.cpp` 与 `CoralReduceToRvvPass.cpp`，在 `LINK_LIBS` 补充 `MLIRVectorTransforms`、`MLIRVectorToSCF`、`MLIRVectorToLLVM`、`MLIRLLVMCommonConversion`、`MLIRMemRefToLLVM`、`MLIRArithToLLVM`、`MLIRMathToLLVM`、`MLIRFuncToLLVM`、`MLIRControlFlowToLLVM`、`MLIRUBToLLVM`。
-3. **更新 `third_party/coral/triton_coral.cc` 与 `backend/compiler.py`**：暴露 `coral.passes.add_rvv_to_llvmir(pm, vlen_bits=128, scalable=False)`，把 `_CORAL_FLAGS` 升为 `-march=rv32imf_zicsr_zve32f_zvl128b`，并按 [6.1 节](01-vlen-vectorization.md#35-接入-coral-后端startscompilerpy-与-rvvvectorizepipeline-升级) 在 `start.S` 中开启 `mstatus.FS | mstatus.VS`（`0x6600`）。
-4. **验证编译与反汇编**：编译通过后，用 `llvm-objdump -d --mattr=+m,+f,+zve32f,+zvl128b` 检查导出的 ELF 包含 `vsetvli` 与向量算术/归约指令。
+```cmake
+add_library(TritonCoralRvvVectorize STATIC
+  RVVVectorizePipeline.cpp
+  CoralReduceToRvvPass.cpp
+)
+target_compile_options(TritonCoralRvvVectorize PRIVATE -fno-rtti -fno-exceptions)
+target_include_directories(TritonCoralRvvVectorize PRIVATE
+  ${CMAKE_SOURCE_DIR}/third_party/coral/include
+)
+target_link_libraries(TritonCoralRvvVectorize PUBLIC
+  MLIRVectorToLLVM MLIRVectorToSCF MLIRVectorTransforms
+  MLIRLinalgTransforms MLIRLinalgDialect MLIRVectorDialect
+  MLIRLLVMCommonConversion MLIRMemRefToLLVM MLIRMemRefTransforms
+  MLIRArithToLLVM MLIRMathToLLVM MLIRMathToLibm
+  MLIRFuncToLLVM MLIRControlFlowToLLVM MLIRSCFToControlFlow
+  MLIRAffineToStandard MLIRUBToLLVM MLIRReconcileUnrealizedCasts
+  MLIRSCFDialect MLIRArithDialect MLIRFuncDialect MLIRPass MLIRTransforms
+)
+set_target_properties(TritonCoralRvvVectorize PROPERTIES POSITION_INDEPENDENT_CODE ON)
+```
+
+2. **`third_party/coral/CMakeLists.txt` 与 `third_party/coral/triton_coral.cc`**：把 `TritonCoralRvvVectorize` 加入 `LINK_LIBS`，并暴露两个 Python Pass 绑定：
+
+```cpp
+namespace mlir::coral {
+std::unique_ptr<mlir::Pass> createCoralReduceToRvvPass(int64_t vlenBits, int64_t lmul);
+void addCoralVectorToRVVLLVM(mlir::PassManager &pm, unsigned vlenBits, bool useScalable);
+} // namespace mlir::coral
+
+passes.def("add_coral_reduce_to_rvv",
+           [](mlir::PassManager &pm, int64_t vlenBits, int64_t lmul) {
+             pm.addNestedPass<mlir::func::FuncOp>(
+                 mlir::coral::createCoralReduceToRvvPass(vlenBits, lmul));
+           },
+           py::arg("pm"), py::arg("vlen_bits") = 128, py::arg("lmul") = 2);
+passes.def("add_coral_vector_to_rvv_llvm",
+           [](mlir::PassManager &pm, unsigned vlenBits, bool useScalable) {
+             mlir::coral::addCoralVectorToRVVLLVM(pm, vlenBits, useScalable);
+           },
+           py::arg("pm"), py::arg("vlen_bits") = 128, py::arg("use_scalable") = false);
+```
+
+3. **一键端到端 RVV 自动生成 + 非法 `vfw*` 零容忍门禁**（[test_rvv_auto_codegen_e2e.py](../../examples/ch06/test_rvv_auto_codegen_e2e.py)）：
+
+```bash
+.venv/bin/python third_party/coral/unittest/L06/test_rvv_auto_codegen_e2e.py
+```
+
+**实测输出（零环境变量，`coral-rvv-sim` Live RTL + `llvm-objdump -d`）**：
+
+```text
+PASS 1/4: vec_add (structured) -> vsetvli/vle32.v/vfadd.vv/vse32.v, err=0.0e+00, cycles=199, 0 illegal vfw*
+PASS 2/4 [tl.sum(f32)]: opcode=vfredosum.vs, err=9.54e-07, cycles=2870, elf=6368B, 0 illegal vfw*
+PASS 2/4 [tl.max(f32)]: opcode=vfredmax.vs,  err=0.00e+00, cycles=2804, elf=6236B, 0 illegal vfw*
+PASS 2/4 [tl.min(f32)]: opcode=vfredmin.vs,  err=0.00e+00, cycles=2804, elf=6236B, 0 illegal vfw*
+PASS 3/4 [tl.sum(i32)]: opcode=vredsum.vs,   exact=375,    cycles=2677, elf=6368B, 0 illegal vfw*
+PASS 3/4 [tl.max(i32)]: opcode=vredmax.vs,   exact=100,    cycles=2609, elf=6236B, 0 illegal vfw*
+PASS 3/4 [tl.min(i32)]: opcode=vredmin.vs,   exact=-100,   cycles=2608, elf=6236B, 0 illegal vfw*
+PASS 4/4: libtriton.so CoralReduceToRvvPass + CoralRV32VectorToLLVMPass -> vsetivli/vle32.v/vadd.vv/vredsum.vs/vfredosum.vs (0 casts, 0 vfw*)
+=== ALL 4/4 CH06 RVV AUTO-CODEGEN & LIVE RTL GATE TESTS PASSED ===
+```
+
+> **如实记录的性能观察（`collectives.c` vs `CoralReduceToRvvPass`）**：  
+> `BlockLowering::lowerReduceOp` 调用 `collectives.c`（`LMUL=1`，每 4 元素做一次横向 `vfred*`）后，`02-fused-softmax (4×17)` 由 `4,688c → 4,856c`（`+3.6%`）、`05-layer-norm-fwd (2×16)` 由 `4,873c → 4,947c`（`+1.5%`）、`FlagGems rms_norm/layernorm/softmax (2×32)` 分别 `+3.5% / +5.8% / +5.3%`；数值精度完全一致。后续将 `tt.reduce` 直接降成 `linalg.reduce` 走 **`CoralReduceToRvvPass`**（`LMUL=2` 纵向累加 + 循环外仅 1 次 `vred*/vfred*`）即可消除这部分小向量开销。
 
 ## 3. 正式设备累计门禁（G5）
 

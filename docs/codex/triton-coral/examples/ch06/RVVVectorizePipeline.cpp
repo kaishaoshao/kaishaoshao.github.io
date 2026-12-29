@@ -34,6 +34,8 @@
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
+#include "mlir/Dialect/Vector/Transforms/LoweringPatterns.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Dialect/Vector/Transforms/Passes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/PatternMatch.h"
@@ -128,6 +130,14 @@ struct CoralRV32VectorToLLVMPass
   void runOnOperation() override {
     ModuleOp module = getOperation();
     MLIRContext *ctx = &getContext();
+
+    // Lower 1D vector.transfer_{read,write} to vector.load/maskedload/store first
+    // (populateVectorToLLVMConversionPatterns does not lower transfer ops directly).
+    {
+      RewritePatternSet transferPatterns(ctx);
+      vector::populateVectorTransferLoweringPatterns(transferPatterns, /*maxTransferRank=*/1);
+      (void)applyPatternsGreedily(module, std::move(transferPatterns));
+    }
 
     LowerToLLVMOptions options(ctx);
     options.overrideIndexBitwidth(32);

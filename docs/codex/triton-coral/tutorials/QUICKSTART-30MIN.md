@@ -6,7 +6,7 @@
 
 ## 第 1 步：准备环境（5 分钟）
 
-- **仓库**：`Learn-Compiler/triton` 分支 **`coral-tutorial-v1`**（最新提交 **`a340cda660`**）
+- **仓库**：`Learn-Compiler/triton` 分支 **`coral-tutorial-v1`**（最新提交 **`dec4456d9a`**）
 - **目录布局**（默认同级目录自动探测，**无需手敲 `export`**）：
   - `triton-coral/`
   - `llvm-zvt/install/`（锁定 LLVM 24 + Zvt）
@@ -97,7 +97,7 @@ CORAL_ENABLE_ZVT=1        .venv/bin/python ...   # 启用 Zvt 管线（切换 Zv
 
 ---
 
-## 第 3 步：官方教程 01–10 与 FlagGems 单算子实测成绩单（`a340cda660`）
+## 第 3 步：官方教程 01–10 与 FlagGems 单算子实测成绩单（`dec4456d9a`）
 
 ### 官方教程 01–10（`run_tutorials_01_to_10.py`，[同步副本](../examples/ch04/run_tutorials_01_to_10.py)）
 

@@ -1,63 +1,82 @@
-# 第 6 章：向量归约、前缀扫描与 RVV 指令生成（阶段 S5）
+# 第 6 章：Triton 特性到 Coral RVV 1.0 向量化与指令生成（阶段 S5）
 
-围绕目标物理 VLEN 与动态 VL 建立向量化语义，实现 `sum`/`min`/`max`/`umin`/`umax`/`and`/`or`/`xor`、FP32 有序归约、向量化并列 `argmax`/`argmin` 与整数前缀扫描，并将真实设备 RVV 指令证据与 CoralNPU 硬件支持矩阵纳入验收。
+> **本章重写说明（`coral-tutorial-v1 @ dec4456d9a`）**：旧版只罗列了独立自检脚本和 `collectives.c`，**没讲清楚如何把 Triton 的 Block 语义真正翻译成单核 RVV 1.0（`Zve32f` / `VLEN=128`）**。新版已把 **`CoralReduceToRvvPass` + `RVVVectorizePipeline` 正式编入 `libtriton.so`**，并把 **`tt.reduce`（`tl.sum` / `tl.max` / `tl.min`）接到真实 `vfred*.vs` / `vred*.vs` 指令**，补齐 [L06/test_rvv_auto_codegen_e2e.py](../../examples/ch06/test_rvv_auto_codegen_e2e.py) 端到端反汇编 + Live RTL 门禁（**4/4 PASS，0 非法 `vfw*`**）。
 
-> **可运行性**：`examples/ch06/check_rvv_codegen.py` 可直接在锁定 LLVM 24 SDK 下验证 **18 条真实 RVV 1.0（`Zve32f`）指令**、`collectives.o + entry.o` 无冲突静态链接、两份 C++ MLIR Pass（`-std=c++20 -Wall -Wextra -Werror`）以及统一 32-bit `index` 的 MLIR → RV32V 降级；若安装支持 RVV 1.0 的 QEMU 7.2+，还可运行 `examples/ch06/run.py`（`-DCORAL_STANDALONE_FIXTURE`）完成 `VLEN=128/256` 共 22 项检查。
->
-> **真实 RTL ISA 说明**：虽然 `coralnpu` 仓库顶层 README 仍写着旧的 `Zve32x`，但核对 `hdl/chisel/src/coralnpu/flags.bzl` 后确认 `rvv_core_mini_axi_sim`（`coral-rvv-sim`）实际以 **`-DVLEN_128 -DZVE32F_ON --enableRvv=True --enableFloat=True --enableZfbfmin=True --enableVectorBf16=True`** 构建（支持单精度向量浮点，宽化浮点 `vfw*` 仍在译码期 trap）。完整支持/非法清单见 [6.3 节指令映射表](03-rvv-instructions.md#coralnpu-真实支持-vs-非法-rvv-指令映射总表)。
->
-> **动手边界（初学者必看）**：
-> - **你要写进 `triton-coral/` 的主线代码**：`start.S`（开启 `mstatus.VS`，`0x6600`）、`compiler.py`（追加 `_zve32f_zvl128b`）、`RVVVectorizePipeline.cpp`、`CoralReduceToRvvPass.cpp` 与无 `kernel_entry` 冲突的 `collectives.c`（见 6.1–6.2）；
-> - **仅供对照/独立验证的 `examples/ch06/`**：`collectives.c`（纯叶函数库，传 `-DCORAL_STANDALONE_FIXTURE` 时才启用独立测试 `kernel_entry`）与 `check_rvv_codegen.py`（18 指令编码 + C++ 编译 + 链接自检）。
+---
 
-## 本章 RVV 指令自动生成原理总览（必读）
+## 一、先搞懂核心差异：GPU `TritonGPU` vs Coral 单核 RVV
 
-> **核心问题**：同样一段 `@triton.jit` 向量加法，为什么默认 `CORAL_PIPELINE=auto`（`structured`）能自动生成 **`vle32.v` / `vfadd.vv` / `vse32.v`**，而强制 `direct` 路径反而是 **0 条 RVV 指令**？
+在 GPU 上，Triton 依赖 **`TritonGPU`** 把一个 `BLOCK`（比如 `64` / `1024`）拆给**很多线程 / warp** 并行算；而在 **CoralNPU 单核 RVV（`warp_size = 1`，`VLEN = 128 bit`）** 上：
+- **没有多线程 warp**，没有 shared memory warp shuffle；
+- 只有 **32 个向量寄存器（每个 `128 bit = 16 B = 4 × fp32`）**、**寄存器分组 `LMUL`（`m1=4`、`m2=8`、`m4=16` 个 `fp32`）** 和 **动态向量长度 `vl`（`vsetvli` / `vsetivli`）**。
 
-### 1. 端到端下降链路
+所以，利用 Triton 特性生成合法 RVV 指令的本质是下面这张 **“Triton 特性 → Coral RVV” 映射总表**：
+
+| Triton 语言特性 | 单核 RVV 语义翻译 | 当前 `dec4456d9a` 真实状态 |
+| :--- | :--- | :--- |
+| **`tl.arange(0, BLOCK)` + 连续 `tl.load/store`** | 还原为连续步长 `linalg.generic` → 按 `vl = vsetvli(rem, e32, m2)` 发射 `vle32.v` / `vse32.v`（**不能**靠栈 `alloca [BLOCK x T]`） | **`[已验证]`** `structured`（默认 `auto`）自动生成 `vsetvli`/`vle32.v`/`vfadd.vv`/`vse32.v`（`01-vector-add` **`199c` / `9.39×`** vs 标量） |
+| **`mask = offs < N, other = val`** | 前缀尾块直接交给 `vsetvli` 动态 `vl` 截断；非连续空洞 mask 用 `v0.t` 谓词 + `vmerge`（填 `other`）；MLIR 路径用 `vector.create_mask + vector.maskedload` | **`[已验证]`** `structured` 前缀尾块 + `CoralReduceToRvvPass` 动态掩码（整除快路径直接 `vector.load`） |
+| **`tl.sum` / `tl.max` / `tl.min`（`tt.reduce`）** | **两种方式**：<br>① **快且教科书式**：`CoralReduceToRvvPass`（`m2` 向量寄存器常驻纵向累加 + **循环外唯一 1 次 `vred*.vs`/`vfred*.vs`**）<br>② **兜底/直降**：`BlockLowering` 调用 `collectives.c`（`vred*.vs` / `vfred*.vs`） | **`[已验证]`** 两条路均已编入 `libtriton.so` 并通过 **4/4 Live RTL + 反汇编门禁**（`vfredosum.vs`/`vfredmax.vs`/`vfredmin.vs`/`vredsum.vs`/`vredmax.vs`/`vredmin.vs`） |
+| **`tl.argmax` / `tl.argmin`（并列首索引）** | 先 `vredmax`/`vredmin` 找极值，再 `vmseq.vx` + `vfirst.m` 定位首个命中 lane | `collectives.c` 已实现并由 `check_rvv_codegen.py` 验证（18 指令）；**待接入 `tt.reduce` 多操作数自动分派** |
+| **`tl.cumsum`（`tt.scan`）** | `vslideup.vx` Hillis-Steele 对数步长前缀和 | `collectives.c` 已实现并验证；**待接入 `tt.scan` lowering** |
+| **`tl.dot(A, B)`** | RVV 路径 `vfmacc.vf` 外积累加（`03-matmul` **`57,462c` / `1.98×`**）；Zvt 路径 `coral.tile_mma`（`CORAL_ENABLE_ZVT=1`） | **`[已验证]`**（见 [第 7 章](../ch07-matrix-zvt/README.md)） |
+| **硬件非法指令避坑（`RvvDecode.scala`）** | 严禁发射 **`vfw*` 宽化浮点** 与 **`e64`**（`Zve32f` 仅限 ≤32-bit 元素，译码期直接 trap） | **`[已验证]`** `L06` 门禁脚本对所有 ELF 自动断言 **0 条非法 `vfw*`** |
+
+---
+
+## 二、当前已打通的 3 条真实 RVV 生成路径
 
 ```mermaid
 flowchart TD
-    A["Triton Kernel (tl.load / + / tl.store)"] --> B{"coral.can_run_structured()"}
-    B -->|True: 1D 仿射核| C["structured 管线 (tts -> linalg.generic)"]
-    C --> D["CoralMidEndSliceFusionPass (4 -> 1 融合)"]
-    D --> E["OneShotBufferize + LowerMemRefCopyToLoops (零 alloca/malloc)"]
-    E --> F["标准 32-bit index LLVM IR (连续步长 + 明确边界)"]
-    F --> G["clang -march=rv32imf_zicsr_zve32f_zvl128b -O2"]
-    G --> H["LLVM LoopVectorize 自动生成 RVV: vsetvli / vle32.v / vfadd.vv / vse32.v"]
+    A["Triton Kernel (@triton.jit)"] --> B{"算子形态"}
+    B -->|1D 仿射逐元素| C["structured 管线 (Ch05): tts -> linalg.generic -> SliceFusion -> Bufferize"]
+    C --> D["clang -march=rv32imf_zicsr_zve32f_zvl128b -O2 (LLVM LoopVectorize)"]
+    D --> E["vsetvli / vle32.v / vfadd.vv / vse32.v (0 alloca, 9.39x vs scalar)"]
 
-    B -->|False: 归约/循环/tl.dot/超越函数| I["direct 路径 (BlockLowering stack alloca)"]
-    I --> J["标量循环 / 显式 2D RVV (Block2DDotLowering vfmacc.vf)"]
+    B -->|tl.sum / tl.max / tl.min (tt.reduce)| F["direct 路径: BlockLowering::lowerReduceOp()"]
+    F --> G["LLVM::CallOp @coral_rvv_reduce_{sum,max,min}_{f32,i32}"]
+    G --> H["collectives.c (vfredosum/max/min.vs, vredsum/max/min.vs)"]
+
+    B -->|MLIR linalg.reduce (libtriton.so API)| I["CoralReduceToRvvPass (LMUL=2 纵向累加 + 循环外 1 次归约)"]
+    I --> J["addCoralVectorToRVVLLVM (vector.load/maskedload + 统一 32-bit index)"]
+    J --> K["llc -> vsetivli zero,8,e32,m2 / vle32.v / vadd.vv / vredsum.vs / vfredosum.vs"]
 ```
 
-### 2. 三条必须理解的底层原理
+### 教科书级 RVV 归约输出（`libtriton.so` 实测 `red_sum_i32`，零 `unrealized_conversion_cast`）
 
-1. **硬件前提（`start.S` + `-march`）**：
-   - RV32 启动时必须由 `start.S` 写入 `mstatus.VS`（`0x6600`），否则任何向量指令都会触发非法指令异常；
-   - `compiler.py` 传入 `-march=rv32imf_zicsr_zve32f_zvl128b`（`VLEN=128`，单个向量寄存器 16 B = 4 个 `fp32`；LMUL=`m2` 时每组处理 8 个 `fp32`），告诉 LLVM 后端可以合法发射 `Zve32f` 指令。
-2. **为什么 `structured` 能触发自动向量化，而 `direct` 不能？**
-   - **`structured` 路径**：`TritonToStructured` 把指针算术还原成连续的 `tts.make_tptr`，`CoralMidEndSliceFusionPass` 把链式逐元素算子融合成单个 `linalg.generic` 写回目标 buffer，完全消除了中间 `alloca`/`malloc`/`memref.copy`。LLVM `LoopVectorize` 看到的是**无别名、连续步长、无栈数组依赖**的干净循环，因此直接自动发射 RVV 指令；
-   - **`direct` 路径**：`BlockLowering.cpp` 为每个中间 `tensor<BLOCKxT>` 在栈上分配 `alloca [BLOCK x T]`（因此受 4 KiB 裸机栈限制，`kMaxStructuredStackBlock=256`）。LLVM 很难证明栈槽之间不重叠，也不会去向量化带复杂控制流/函数调用的循环，因此 `vec_add` 退化成纯标量循环（`0` 条 RVV）。
-3. **动态 `vl` 与尾块掩码（为什么不用手写 `if (tail)`？）**：
-   - RVV 的 `vsetvli rd, rs1, e32, m2, ta, ma` 会在每轮迭代时根据**剩余元素数 `rs1`** 自动把向量长度 `vl` 裁剪到 `min(rs1, VLMAX)`，最后一批不足 `VLMAX` 的尾元素天然安全执行，不会越界访存。
+```asm
+red_sum_i32:
+	vsetivli	zero, 8, e32, m2, ta, ma   # 一次处理 8 个 i32 (VLEN=128, LMUL=2)
+	vmv.v.i		v8, 0                      # 向量累加器清零
+.LBB0_1:                                   # 向量寄存器常驻主循环（零横向归约！）
+	add		a4, a1, a0
+	vle32.v		v10, (a4)
+	vadd.vv		v8, v8, v10                # 纵向并行累加
+	addi		a2, a2, 8
+	addi		a0, a0, 32
+	bge		a3, a2, .LBB0_1
+.LBB0_2:                                   # 退出循环后仅执行 1 次横向归约
+	lw		a0, 0(a6)
+	vmv.s.x		v10, a0
+	vredsum.vs	v8, v8, v10
+	vsetivli	zero, 1, e32, m1, ta, ma
+	vse32.v		v8, (a6)
+	ret
+```
 
-### 3. 真实反汇编对照（`coral-tutorial-v1 @ a340cda660`，`llvm-objdump -d`）
+> **重要实测教训（为什么 `collectives.c` 在小向量 `N=16..32` 上反而慢 1.5%–5.8%？）**：  
+> `collectives.c` 内部用 `LMUL=1 (vl=4)` 且在**每 4 个元素的循环体内就做一次 `vfredosum.vs` 横向归约**，加上函数调用开销，实测 `02-fused-softmax (4×17)` 从 `4,688c → 4,856c`（`+3.6%`）、`FlagGems layernorm (2×32)` 从 `8,650c → 9,151c`（`+5.8%`）。  
+> 这恰恰说明：**真正高效的 RVV 归约必须像 `CoralReduceToRvvPass` 那样“循环内纵向 `vadd.vv`/`vfadd.vv` 累加，循环外唯一 1 次 `vred*.vs`/`vfred*.vs`”**，小向量 `N<=32` 则直接内联避免调用开销。
 
-| 算子 / 管线 | 自动生成的 RVV 指令数 | 关键机器指令证据 |
-| :--- | :---: | :--- |
-| **`vec_add(BLOCK=64)` · `structured`（默认 `auto`）** | **`5` 条** | `vsetvli a1, a6, e32, m2, ta, ma` · `vle32.v v8, (a7)` · `vle32.v v10, (a7)` · `vfadd.vv v8, v8, v10` · `vse32.v v8, (a2)` |
-| **`vec_add(BLOCK=64)` · `direct`（强制回退）** | **`0` 条** | 纯标量 RV32F 循环（这也是 `structured` 快 **`2.14×–2.66×`** 的根本原因） |
-| **`matmul16(tl.dot)` · `direct`（显式 RVV 降级）** | **`42` 条** | 显式发射 `vsetvli` / `vse32.v` / `vadd.vx` / `vfmacc.vf` 等向量指令（`03-matmul` 快 **`1.98×`**） |
-
-> **一句话总结**：Ch06 的 **RVV 自动生成**不是靠“手工拼字符串”，而是通过 **“开启 `mstatus.VS` + `zve32f_zvl128b` + 中端结构化消除栈槽与别名（`structured`）→ 交给 LLVM `LoopVectorize`”** 实现；对不适合自动向量化的 `tl.dot`/归约，再由显式 MLIR Pass / 叶函数库（`collectives.c`）兜底。
+---
 
 ## 本章小节目录
 
-- [6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md) `[待工程落地]`：区分逻辑 `BLOCK`、物理 `VLEN`、`vl` 与逐 lane 掩码，修复 LLVM 24 统一 32-bit `index` 的 `CoralRV32VectorToLLVMPass`。
-- [6.2 节：实现归约、向量化并列 argmax/argmin 与整数扫描](02-reduce-scan.md) `[待工程落地]`：提供可安全静态链接的 `collectives.c` 设备叶函数库（`vmseq.vx + vfirst.m`、整数全集 + `zve32f` 浮点归约）与修正版 `CoralReduceToRvvPass.cpp`。
-- [6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](03-rvv-instructions.md) `[待工程落地]`：补齐 CoralNPU 真实支持 vs 非法 RVV 指令映射总表，验证 18 条 RVV 指令、无冲突链接与 G5 指令轨迹门禁。
-- [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](04-official-vector-add-rvv.md) `[待工程落地]`：提供独立脚本 `examples/ch06/official_vector_add_rvv.py`，在 `coral-rvv-sim` 上对照标量 RV32F（`fadd.s`）与 RVV 1.0（`vfadd.vv`）完成官方源码闭环。
-- [6.5 节：自动向量化完全指南（三条路径、目录分层与 `vfmacc.vf` 实战）](05-auto-vectorization-guide.md) `[本地已验证]`：对比 `BlockRvvLowering` / `RVVVectorizePipeline` / LLVM `LoopVectorize` 三条路径，给出 7 个官方算子反汇编画像、`03-matmul` `vfmacc.vf`（**1.71×**）实战与 `third_party/coral/lib/` 推荐分层。
+- [6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md) `[已验证]`：区分逻辑 `BLOCK`、物理 `VLEN`、`vl` 与逐 lane 掩码，说明 `CoralRV32VectorToLLVMPass`（统一 32-bit `index`）与 `vector.load`/`maskedload` 降级。
+- [6.2 节：实现归约、向量化并列 argmax/argmin 与整数扫描](02-reduce-scan.md) `[已验证]`：`collectives.c` 设备叶函数库（`vmseq.vx + vfirst.m`、8 种整数 + `zve32f` 浮点归约）与已编入 `libtriton.so` 的 `CoralReduceToRvvPass.cpp`。
+- [6.3 节：RVV 支持矩阵、接入代码与端到端门禁](03-rvv-instructions.md) `[已验证]`：CoralNPU 支持 vs 非法 RVV 清单、完整 `CMakeLists.txt` / `triton_coral.cc` 接入代码，以及 **`L06/test_rvv_auto_codegen_e2e.py`（4/4 PASS）** Live RTL 实测报告。
+- [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](04-official-vector-add-rvv.md) `[已验证]`：对照标量 RV32F（`fadd.s`）与 RVV 1.0（`vfadd.vv`）完成官方源码闭环。
+- [6.5 节：自动向量化完全指南（三条路径、目录分层与 `vfmacc.vf` 实战）](05-auto-vectorization-guide.md) `[已验证]`：对比三条路径与 `03-matmul` `vfmacc.vf`（**`1.98×`**）实战。
 
 ## 导航
 

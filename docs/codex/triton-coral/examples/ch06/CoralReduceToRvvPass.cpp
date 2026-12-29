@@ -246,8 +246,18 @@ struct Lower1DReduceToRvvVector : OpRewritePattern<linalg::ReduceOp> {
     auto vecLoop = scf::ForOp::create(
         rewriter, loc, c0, dimN, cStep, ValueRange{initVec},
         [&](OpBuilder &b, Location bodyLoc, Value iv, ValueRange iterArgs) {
-          Value chunk = vector::TransferReadOp::create(
-              b, bodyLoc, vecTy, input, ValueRange{iv}, neutralScalar);
+          bool exactMultiple = !inTy.isDynamicDim(0) && (inTy.getDimSize(0) % lanes == 0);
+          Value chunk;
+          if (exactMultiple) {
+            chunk = vector::LoadOp::create(b, bodyLoc, vecTy, input, ValueRange{iv});
+          } else {
+            Value rem = arith::SubIOp::create(b, bodyLoc, dimN, iv);
+            auto maskTy = VectorType::get({lanes}, b.getI1Type());
+            Value mask = vector::CreateMaskOp::create(b, bodyLoc, maskTy, ValueRange{rem});
+            Value passThru = arith::ConstantOp::create(
+                b, bodyLoc, vecTy, DenseElementsAttr::get(vecTy, neutralScalarAttr));
+            chunk = vector::MaskedLoadOp::create(b, bodyLoc, vecTy, input, ValueRange{iv}, mask, passThru);
+          }
           Value nextAcc = emitCombine(b, bodyLoc, kind, iterArgs[0], chunk);
           scf::YieldOp::create(b, bodyLoc, nextAcc);
         });

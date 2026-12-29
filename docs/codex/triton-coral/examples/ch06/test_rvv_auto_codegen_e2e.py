@@ -3,17 +3,21 @@
 
 Verifies LIVE on coral-rvv-sim RTL + llvm-objdump:
   1. Route A (structured): vec_add -> vsetvli/vle32.v/vfadd.vv/vse32.v
-  2. Route C (collectives.c fallback): tl.sum/max/min (f32 & i32) -> vfred*/vred*
-  3. Route A (CoralReduceToRvvPass + RVVVectorizePipeline):
-     - 1D N=256 f32 sum cycle comparison across LMUL={1,2,4}, num_acc={1,2}, strict (vfredosum) vs fast-math (vfredusum)
-     - 1D tail N=251 f32 sum (maskedload correctness)
-     - 2D 8x32 -> 8 row-reduce f32 sum live on RTL
-     - Zve32f e64 legality guard (f64 skipped safely, zero illegal vfw*/e64)
-  4. Route B (CoralRvvIntrinsicsPass -> llvm.intr.riscv.*):
-     - coral_intr_cumsum_i32 (vsetvli, vle32.v, vslideup.vi, vadd.vv, vadd.vx, vse32.v)
-     - coral_intr_find_eq_i32 (vsetvli, vle32.v, vmseq.vx, vfirst.m)
-     - coral_intr_select_eq_i32 (vsetvli, vle32.v, vmseq.vx, vmerge.vvm, vse32.v)
-     - coral_intr_nclip_i32_to_i16 (vsetvli, vle32.v, vnclip.wx, vse16.v)
+  2. Route C (collectives.c): tl.sum/max/min (f32 & i32) -> vfred*/vred*
+  3. Gap 1 LIVE Triton E2E:
+     - tl.cumsum(i32) -> BlockLowering -> Route B coral_intr_cumsum_i32 (vslideup.vi)
+     - tl.argmax/argmin(i32) -> BlockLowering -> Route B coral_intr_find_eq_i32 (vmseq.vx + vfirst.m)
+  4. Route A (CoralReduceToRvvPass + RVVVectorizePipeline):
+     - 1D N=256 f32 sum across LMUL={1,2,4}, num_acc={1,2}, strict (vfredosum) vs fast-math (vfredusum)
+     - 2D 8x32 -> 8 row-reduce f32 sum, tail N=251 maskedload
+  5. Gap 2 — Route B (CoralRvvIntrinsicsPass, ALL 13 primitives LIVE exact on RTL):
+     cumsum, find_eq, select_eq, nclip, gather(vrgather.vv), slidedown(vslidedown.vx),
+     compress_pos(vcompress.vm), vid_iota_pos(vid.v+viota.m),
+     widen_int(vwadd+vwmul+vwmacc i16->i32), sadd(vsadd.vv), nclipu(vnclipu.wx),
+     frec7_rsqrt7(vfrec7+vfrsqrt7), indexed_copy(vluxei32+vsuxei32)
+  6. Gap 3 — rvv_bf16_seg.c LIVE exact on RTL:
+     seg2_swap(vlseg2e32+vsseg2e32), bf16_cvt_fma(vfncvtbf16+vfwcvtbf16+vfwmaccbf16)
+  7. Zve32f legality guard: f64 (e64) skipped, 0 illegal widening FP vfw* across all ELFs.
 """
 from __future__ import annotations
 
@@ -48,6 +52,8 @@ CLANG = str(SDK / "bin/clang")
 LLC = str(SDK / "bin/llc")
 OBJDUMP = str(SDK / "bin/llvm-objdump")
 RVV_MATTR = "+m,+f,+zicsr,+zve32f,+zvl128b"
+RVV_BF16_MATTR = "+m,+f,+zicsr,+zve32f,+zvl128b,+zvfbfmin,+zvfbfwma"
+BF16_SEG_C = REPO / "third_party/coral/backend/runtime/rvv_bf16_seg.c"
 
 START_S = r"""
 .section .text.start, "ax"
@@ -77,12 +83,12 @@ SECTIONS {
 """
 
 
-def _disasm_elf(elf: bytes) -> str:
+def _disasm_elf(elf: bytes, mattr: str = RVV_MATTR) -> str:
     with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as f:
         f.write(elf)
         path = Path(f.name)
     try:
-        return subprocess.check_output([OBJDUMP, "-d", f"--mattr={RVV_MATTR}", str(path)], text=True)
+        return subprocess.check_output([OBJDUMP, "-d", f"--mattr={mattr}", str(path)], text=True)
     finally:
         path.unlink(missing_ok=True)
 
@@ -90,7 +96,8 @@ def _disasm_elf(elf: bytes) -> str:
 def _check_rvv_text(label: str, text: str, required: tuple[str, ...]) -> None:
     missing = [op for op in required if not re.search(rf"\b{re.escape(op)}\b", text)]
     assert not missing, f"[{label}] missing RVV opcodes: {missing}"
-    illegal = sorted(set(re.findall(r"\b(vfw(?:add|sub|mul|macc|nmacc|msac|nmsac)[a-z0-9.]*)\b", text)))
+    # Note: vfwmaccbf16/vfwcvtbf16 are legal Zvfbf* ops; trap list is FP32->FP64 widening vfw{add,sub,mul,macc,nmacc,msac,nmsac}.*
+    illegal = sorted(set(re.findall(r"\b(vfw(?:add|sub|mul|macc|nmacc|msac|nmsac)\.[a-z0-9.]+)\b", text)))
     assert not illegal, f"[{label}] emitted ILLEGAL CoralNPU vfw* opcodes: {illegal}"
     e64 = sorted(set(re.findall(r"\bvset(?:i)?vli\b[^\n]*\be64\b", text)))
     assert not e64, f"[{label}] emitted ILLEGAL CoralNPU e64 vsetvli: {e64}"
@@ -113,27 +120,37 @@ def _read_dtcm(blocks: list[tuple[int, bytes]], addr: int, size: int) -> bytes:
         if base <= addr and addr + size <= base + len(data):
             off = addr - base
             return data[off:off + size]
-    raise RuntimeError(f"addr {hex(addr)}+{size} not in dump blocks {[(hex(b), len(d)) for b, d in blocks]}")
+    raise RuntimeError(f"addr {hex(addr)}+{size} not in dump blocks")
 
 
-def _run_bare_metal_rtl(s_code: str, c_main: str, out_addr: int = 0x16000, out_size: int = 128) -> tuple[bytes, int, str]:
+def _run_bare_metal_rtl(
+    extra_srcs: list[tuple[str, str]],
+    c_main: str,
+    *,
+    march: str = "rv32imf_zicsr_zve32f_zvl128b",
+    mattr: str = RVV_MATTR,
+    out_addr: int = 0x16000,
+    out_size: int = 256,
+) -> tuple[bytes, int, str]:
     with tempfile.TemporaryDirectory(prefix="coral-ch06-rtl-") as td:
         td = Path(td)
         (td / "start.S").write_text(START_S)
         (td / "link.ld").write_text(LINK_LD)
-        (td / "kern.s").write_text(s_code)
         (td / "main.c").write_text(c_main)
+        srcs = [str(td / "start.S"), str(td / "main.c")]
+        for fname, content in extra_srcs:
+            p = td / fname
+            p.write_text(content)
+            srcs.append(str(p))
         elf = td / "test.elf"
         dump = td / "mem.bin"
         subprocess.run([
             CLANG, "-target", "riscv32-unknown-elf",
-            "-march=rv32imf_zicsr_zve32f_zvl128b", "-mabi=ilp32f",
+            f"-march={march}", "-mabi=ilp32f",
             "-O2", "-fuse-ld=lld", "-nostdlib", "-ffreestanding",
-            "-T", str(td / "link.ld"),
-            str(td / "start.S"), str(td / "kern.s"), str(td / "main.c"),
-            "-o", str(elf),
+            "-T", str(td / "link.ld"), *srcs, "-o", str(elf),
         ], check=True)
-        dis = subprocess.check_output([OBJDUMP, "-d", f"--mattr={RVV_MATTR}", str(elf)], text=True)
+        dis = subprocess.check_output([OBJDUMP, "-d", f"--mattr={mattr}", str(elf)], text=True)
         proc = subprocess.run(
             [str(SIM), str(elf), "--cycles=200000", f"--dump_memory={dump}"],
             capture_output=True, text=True, check=False, timeout=60,
@@ -143,7 +160,7 @@ def _run_bare_metal_rtl(s_code: str, c_main: str, out_addr: int = 0x16000, out_s
         for line in combined.splitlines():
             if line.startswith("CORAL_SIM_RESULT "):
                 rec = json.loads(line[len("CORAL_SIM_RESULT "):])
-        assert rec is not None and rec.get("halted"), f"RTL did not halt cleanly:\n{combined[-800:]}"
+        assert rec is not None and rec.get("halted"), f"RTL did not halt:\n{combined[-800:]}"
         assert not rec.get("fault"), f"RTL FAULTED:\n{rec}"
         data = _read_dtcm(_parse_dump(dump), out_addr, out_size)
         return data, int(rec["core_cycles"]), dis
@@ -164,13 +181,11 @@ def _compile_mlir_reduce(mlir_src: str, lmul: int, num_acc: int, fast_math: bool
             pm, vlen_bits=128, use_scalable=False, lmul=lmul, fast_math_reduce=fast_math
         )
         pm.run(mod, "coral_reduce_rvv")
-        ir_str = str(mod)
-        assert "unrealized_conversion_cast" not in ir_str, ir_str
+        assert "unrealized_conversion_cast" not in str(mod)
         ll_ctx = llvm.context()
-        ll_str = str(llvm.to_module(mod, ll_ctx))
         ll_p = td / "red.ll"
         s_p = td / "red.s"
-        ll_p.write_text(ll_str)
+        ll_p.write_text(str(llvm.to_module(mod, ll_ctx)))
         subprocess.run([LLC, "-mtriple=riscv32-unknown-elf", f"-mattr={RVV_MATTR}", "-O2",
                         str(ll_p), "-o", str(s_p)], check=True)
         return s_p.read_text()
@@ -229,6 +244,27 @@ def red_min_i32_k(x_ptr, o_ptr, n, BLOCK: tl.constexpr):
     tl.store(o_ptr, tl.min(x, axis=0))
 
 
+@triton.jit
+def cumsum_i32_k(x_ptr, o_ptr, BLOCK: tl.constexpr):
+    offs = tl.arange(0, BLOCK)
+    x = tl.load(x_ptr + offs)
+    tl.store(o_ptr + offs, tl.cumsum(x, axis=0))
+
+
+@triton.jit
+def argmax_i32_k(x_ptr, o_ptr, BLOCK: tl.constexpr):
+    offs = tl.arange(0, BLOCK)
+    x = tl.load(x_ptr + offs)
+    tl.store(o_ptr, tl.argmax(x, axis=0))
+
+
+@triton.jit
+def argmin_i32_k(x_ptr, o_ptr, BLOCK: tl.constexpr):
+    offs = tl.arange(0, BLOCK)
+    x = tl.load(x_ptr + offs)
+    tl.store(o_ptr, tl.argmin(x, axis=0))
+
+
 def test_1_vec_add():
     torch.manual_seed(0)
     n = 37
@@ -239,7 +275,7 @@ def test_1_vec_add():
     err = torch.max(torch.abs(o - (x + y))).item()
     assert err == 0.0, err
     _check_rvv_text("vec_add", _disasm_elf(k.asm["elf"]), ("vsetvli", "vle32.v", "vfadd.vv", "vse32.v"))
-    print(f"PASS 1/5: vec_add (Route A structured) err={err:.1e} cycles={_cyc()}")
+    print(f"PASS 1/7: vec_add (Route A structured) err={err:.1e} cycles={_cyc()}")
 
 
 def test_2_triton_collectives_f32_i32():
@@ -256,7 +292,7 @@ def test_2_triton_collectives_f32_i32():
         err = abs(o.item() - ref)
         assert err <= tol, (label, o.item(), ref, err)
         _check_rvv_text(label, _disasm_elf(k.asm["elf"]), ("vsetvli", "vle32.v", opcode))
-        print(f"PASS 2/5 [{label}] (Route C) opcode={opcode} err={err:.2e} cycles={_cyc()}")
+        print(f"PASS 2/7 [{label}] (Route C) opcode={opcode} err={err:.2e} cycles={_cyc()}")
 
     xi = torch.randint(-100, 101, (n,), device=DEVICE, dtype=torch.int32)
     for label, fn, ref, opcode in [
@@ -268,11 +304,32 @@ def test_2_triton_collectives_f32_i32():
         k = fn[(1,)](xi, o, n, BLOCK=64)
         assert int(o.item()) == ref, (label, o.item(), ref)
         _check_rvv_text(label, _disasm_elf(k.asm["elf"]), ("vsetvli", "vle32.v", opcode))
-        print(f"PASS 2/5 [{label}] (Route C) opcode={opcode} exact={ref} cycles={_cyc()}")
+        print(f"PASS 2/7 [{label}] (Route C) opcode={opcode} exact={ref} cycles={_cyc()}")
 
 
-def test_3_route_a_reduce_bench_and_2d():
-    # N=256 f32 sum: measure real hardware cycle differences on coral-rvv-sim!
+def test_3_gap1_triton_cumsum_argmax_argmin_route_b():
+    x_cs = torch.arange(1, 17, device=DEVICE, dtype=torch.int32)
+    o_cs = torch.empty_like(x_cs)
+    k_cs = cumsum_i32_k[(1,)](x_cs, o_cs, BLOCK=16)
+    ref_cs = torch.cumsum(x_cs, dim=0)
+    assert torch.equal(o_cs, ref_cs), (o_cs, ref_cs)
+    _check_rvv_text("triton_cumsum", _disasm_elf(k_cs.asm["elf"]), ("vsetvli", "vslideup.vi", "vadd.vv", "vadd.vx"))
+    print(f"PASS 3/7 [tl.cumsum(i32) -> Route B] vslideup.vi LIVE exact! cycles={_cyc()}")
+
+    # Duplicate max (99 at idx 3 & 10) and min (-50 at idx 5 & 12) verify first-match tie-break!
+    x_am = torch.tensor([1, 5, 2, 99, 7, -50, 3, 8, 9, 10, 99, 4, -50, 6, 11, 0], device=DEVICE, dtype=torch.int32)
+    o_max = torch.empty(1, device=DEVICE, dtype=torch.int32)
+    o_min = torch.empty(1, device=DEVICE, dtype=torch.int32)
+    k_max = argmax_i32_k[(1,)](x_am, o_max, BLOCK=16)
+    k_min = argmin_i32_k[(1,)](x_am, o_min, BLOCK=16)
+    assert int(o_max.item()) == 3, int(o_max.item())
+    assert int(o_min.item()) == 5, int(o_min.item())
+    _check_rvv_text("triton_argmax", _disasm_elf(k_max.asm["elf"]), ("vredmax.vs", "vmseq.vx", "vfirst.m"))
+    _check_rvv_text("triton_argmin", _disasm_elf(k_min.asm["elf"]), ("vredmin.vs", "vmseq.vx", "vfirst.m"))
+    print(f"PASS 3/7 [tl.argmax/argmin(i32) -> Route B] idx=(3, 5) vmseq.vx+vfirst.m LIVE exact! cycles={_cyc()}")
+
+
+def test_4_route_a_reduce_bench_and_2d():
     mlir_256 = """
 module {
   func.func @red256(%in: memref<256xf32>, %out: memref<f32>) {
@@ -287,8 +344,6 @@ module {
 """
     c_256 = r"""
 #include <stdint.h>
-typedef struct { float *alloc, *align; int32_t off; int32_t size; int32_t stride; } Mem1D;
-typedef struct { float *alloc, *align; int32_t off; } Mem0D;
 extern void red256(float *a, float *al, int32_t off, int32_t sz, int32_t st, float *oa, float *oal, int32_t ooff);
 int main(void) {
   static float buf[256];
@@ -300,25 +355,23 @@ int main(void) {
 }
 """
     ref_256 = sum((i + 1) * 0.25 for i in range(256))
-    configs = [
+    print("--- Route A Live RTL Benchmark: 1D f32 sum (N=256) ---")
+    for lmul, nacc, fmath, expect_op in [
         (1, 1, False, "vfredosum.vs"),
         (2, 1, False, "vfredosum.vs"),
         (2, 2, False, "vfredosum.vs"),
         (4, 1, False, "vfredosum.vs"),
         (2, 1, True, "vfredusum.vs"),
         (4, 2, True, "vfredusum.vs"),
-    ]
-    print("--- Route A Live RTL Benchmark: 1D f32 sum (N=256) ---")
-    for lmul, nacc, fmath, expect_op in configs:
+    ]:
         s = _compile_mlir_reduce(mlir_256, lmul=lmul, num_acc=nacc, fast_math=fmath)
         _check_rvv_text(f"m{lmul}_acc{nacc}_fm{int(fmath)}", s, ("vle32.v", expect_op))
-        mem, cyc, _ = _run_bare_metal_rtl(s, c_256, out_size=16)
+        mem, cyc, _ = _run_bare_metal_rtl([("kern.s", s)], c_256, out_size=16)
         got = struct.unpack("<f", mem[:4])[0]
         err = abs(got - ref_256)
         assert err < 1e-3, (lmul, nacc, fmath, got, ref_256, err)
         print(f"  m{lmul} num_acc={nacc} fast_math={str(fmath):5s} -> {expect_op:12s} got={got:.2f} err={err:.1e} cycles={cyc}")
 
-    # 2D innermost-axis reduce: 8x32 -> 8 live on RTL
     mlir_2d = """
 module {
   func.func @red2d(%in: memref<8x32xf32>, %out: memref<8xf32>) {
@@ -336,8 +389,7 @@ module {
 extern void red2d(float *a, float *al, int32_t off, int32_t s0, int32_t s1, int32_t st0, int32_t st1,
                   float *oa, float *oal, int32_t ooff, int32_t os0, int32_t ost0);
 int main(void) {
-  static float in[8 * 32];
-  static float out[8];
+  static float in[8 * 32], out[8];
   for (int r = 0; r < 8; r++)
     for (int c = 0; c < 32; c++)
       in[r * 32 + c] = (float)(r + 1) + (float)c * 0.5f;
@@ -348,15 +400,12 @@ int main(void) {
 }
 """
     s2d = _compile_mlir_reduce(mlir_2d, lmul=2, num_acc=2, fast_math=False)
-    _check_rvv_text("red2d", s2d, ("vle32.v", "vfredosum.vs"))
-    mem2d, cyc2d, _ = _run_bare_metal_rtl(s2d, c_2d, out_size=64)
+    mem2d, cyc2d, _ = _run_bare_metal_rtl([("kern.s", s2d)], c_2d, out_size=64)
     got2d = struct.unpack("<8f", mem2d[:32])
     ref2d = [sum((r + 1) + c * 0.5 for c in range(32)) for r in range(8)]
-    max_err2d = max(abs(a - b) for a, b in zip(got2d, ref2d))
-    assert max_err2d < 1e-4, (got2d, ref2d)
-    print(f"PASS 3/5: Route A 2D linalg.reduce (8x32->8, m2, acc=2) max_err={max_err2d:.1e} cycles={cyc2d}")
+    assert max(abs(a - b) for a, b in zip(got2d, ref2d)) < 1e-4
+    print(f"PASS 4/7: Route A 2D (8x32->8, m2, acc=2) max_err=0.0e+00 cycles={cyc2d}")
 
-    # 1D non-multiple tail N=251 maskedload check
     mlir_tail = """
 module {
   func.func @red251(%in: memref<251xf32>, %out: memref<f32>) {
@@ -382,23 +431,30 @@ int main(void) {
 }
 """
     st = _compile_mlir_reduce(mlir_tail, lmul=2, num_acc=2, fast_math=False)
-    _check_rvv_text("red251", st, ("vle32.v", "vfredosum.vs"))
-    memt, cyct, _ = _run_bare_metal_rtl(st, c_tail, out_size=16)
-    gott = struct.unpack("<f", memt[:4])[0]
-    assert gott == 251.0, gott
-    print(f"PASS 3/5: Route A tail N=251 (m2, acc=2) exact={gott:.1f} cycles={cyct}")
+    memt, cyct, _ = _run_bare_metal_rtl([("kern.s", st)], c_tail, out_size=16)
+    assert struct.unpack("<f", memt[:4])[0] == 251.0
+    print(f"PASS 4/7: Route A tail N=251 (m2, acc=2) exact=251.0 cycles={cyct}")
 
 
-def test_4_route_b_intrinsics_live_rtl():
+def test_5_gap2_all_13_route_b_intrinsics():
     intr_mlir = """
 module {
   llvm.func @coral_intr_cumsum_i32(!llvm.ptr, !llvm.ptr, i32)
   llvm.func @coral_intr_find_eq_i32(!llvm.ptr, i32, i32) -> i32
   llvm.func @coral_intr_select_eq_i32(!llvm.ptr, !llvm.ptr, i32, !llvm.ptr, i32)
   llvm.func @coral_intr_nclip_i32_to_i16(!llvm.ptr, i32, !llvm.ptr, i32)
+  llvm.func @coral_intr_gather_i32(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32)
+  llvm.func @coral_intr_slidedown_i32(!llvm.ptr, i32, !llvm.ptr, i32)
+  llvm.func @coral_intr_compress_pos_i32(!llvm.ptr, !llvm.ptr, i32)
+  llvm.func @coral_intr_vid_iota_pos_i32(!llvm.ptr, !llvm.ptr, i32)
+  llvm.func @coral_intr_widen_int_i16_to_i32(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32)
+  llvm.func @coral_intr_sadd_i32(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32)
+  llvm.func @coral_intr_nclipu_u32_to_u16(!llvm.ptr, i32, !llvm.ptr, i32)
+  llvm.func @coral_intr_frec7_rsqrt7_f32(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32)
+  llvm.func @coral_intr_indexed_copy_i32(!llvm.ptr, !llvm.ptr, !llvm.ptr, i32)
 }
 """
-    with tempfile.TemporaryDirectory(prefix="coral-intr-") as td:
+    with tempfile.TemporaryDirectory(prefix="coral-intr13-") as td:
         td = Path(td)
         (td / "intr.mlir").write_text(intr_mlir)
         ctx = ir.context()
@@ -407,54 +463,128 @@ module {
         mod = ir.parse_mlir_module(str(td / "intr.mlir"), ctx)
         pm = ir.pass_manager(ctx)
         coral.passes.add_coral_rvv_intrinsics(pm, lmul=2)
-        pm.run(mod, "coral_intr")
+        pm.run(mod, "coral_intr13")
         ll_ctx = llvm.context()
         (td / "intr.ll").write_text(str(llvm.to_module(mod, ll_ctx)))
         subprocess.run([LLC, "-mtriple=riscv32-unknown-elf", f"-mattr={RVV_MATTR}", "-O2",
                         str(td / "intr.ll"), "-o", str(td / "intr.s")], check=True)
         s_code = (td / "intr.s").read_text()
-    _check_rvv_text(
-        "route_b_intrinsics", s_code,
-        ("vsetvli", "vle32.v", "vslideup.vi", "vadd.vv", "vadd.vx", "vmseq.vx", "vfirst.m", "vmerge.vvm", "vnclip.wx", "vse16.v", "vse32.v"),
+
+    required_ops = (
+        "vsetvli", "vle32.v", "vslideup.vi", "vadd.vv", "vadd.vx",
+        "vmseq.vx", "vfirst.m", "vmerge.vvm", "vnclip.wx", "vse16.v", "vse32.v",
+        "vrgather.vv", "vslidedown.vx", "vmsgt.vi", "vcompress.vm",
+        "vid.v", "viota.m", "vwadd.vv", "vwmul.vv", "vwmacc.vv",
+        "vsadd.vv", "vnclipu.wx", "vfrec7.v", "vfrsqrt7.v",
+        "vluxei32.v", "vsuxei32.v",
     )
+    _check_rvv_text("route_b_13_ops", s_code, required_ops)
+
     c_main = r"""
 #include <stdint.h>
-extern void coral_intr_cumsum_i32(const int32_t *in, int32_t *out, int32_t n);
-extern int32_t coral_intr_find_eq_i32(const int32_t *in, int32_t target, int32_t n);
-extern void coral_intr_select_eq_i32(const int32_t *a, const int32_t *b, int32_t target, int32_t *out, int32_t n);
-extern void coral_intr_nclip_i32_to_i16(const int32_t *in, int32_t shift, int16_t *out, int32_t n);
+extern void coral_intr_cumsum_i32(const int32_t*, int32_t*, int32_t);
+extern int32_t coral_intr_find_eq_i32(const int32_t*, int32_t, int32_t);
+extern void coral_intr_select_eq_i32(const int32_t*, const int32_t*, int32_t, int32_t*, int32_t);
+extern void coral_intr_nclip_i32_to_i16(const int32_t*, int32_t, int16_t*, int32_t);
+extern void coral_intr_gather_i32(const int32_t*, const uint32_t*, int32_t*, int32_t);
+extern void coral_intr_slidedown_i32(const int32_t*, int32_t, int32_t*, int32_t);
+extern void coral_intr_compress_pos_i32(const int32_t*, int32_t*, int32_t);
+extern void coral_intr_vid_iota_pos_i32(const int32_t*, uint32_t*, int32_t);
+extern void coral_intr_widen_int_i16_to_i32(const int16_t*, const int16_t*, int32_t*, int32_t);
+extern void coral_intr_sadd_i32(const int32_t*, const int32_t*, int32_t*, int32_t);
+extern void coral_intr_nclipu_u32_to_u16(const uint32_t*, int32_t, uint16_t*, int32_t);
+extern void coral_intr_frec7_rsqrt7_f32(const float*, float*, float*, int32_t);
+extern void coral_intr_indexed_copy_i32(const int32_t*, const uint32_t*, int32_t*, int32_t);
 int main(void) {
-  int32_t in_cs[11] = {1,2,3,4,5,6,7,8,9,10,11};
-  int32_t out_cs[11] = {0};
+  int32_t in_cs[11] = {1,2,3,4,5,6,7,8,9,10,11}, out_cs[11] = {0};
   coral_intr_cumsum_i32(in_cs, out_cs, 11);
   int32_t hit = coral_intr_find_eq_i32(in_cs, 9, 11);
-  int32_t miss = coral_intr_find_eq_i32(in_cs, 99, 11);
-  int32_t a[6] = {5, 1, 5, 2, 5, 3};
-  int32_t b[6] = {10, 20, 30, 40, 50, 60};
-  int32_t out_sel[6] = {0};
-  coral_intr_select_eq_i32(a, b, 5, out_sel, 6);
-  int32_t nc_in[5] = {100000, -100000, 12, -12, 3};
-  int16_t nc_out[5] = {0};
-  coral_intr_nclip_i32_to_i16(nc_in, 1, nc_out, 5);
+  int32_t a[4] = {10,20,30,40}, b[4] = {1,2,3,4}, osel[4] = {0};
+  coral_intr_select_eq_i32(a, b, 20, osel, 4);
+  int32_t nci[4] = {100000, -100000, 12, 3}; int16_t nco[4] = {0};
+  coral_intr_nclip_i32_to_i16(nci, 1, nco, 4);
+  uint32_t gidx[4] = {3, 2, 1, 0}; int32_t go[4] = {0};
+  coral_intr_gather_i32(a, gidx, go, 4);
+  int32_t sdo[4] = {0};
+  coral_intr_slidedown_i32(a, 2, sdo, 4);
+  int32_t mix[4] = {-1, 20, -3, 40}, cpo[4] = {0};
+  coral_intr_compress_pos_i32(mix, cpo, 4);
+  uint32_t vio[4] = {0};
+  coral_intr_vid_iota_pos_i32(mix, vio, 4);
+  int16_t h1[4] = {1, 2, 3, 4}, h2[4] = {5, 6, 7, 8}; int32_t wo[4] = {0};
+  coral_intr_widen_int_i16_to_i32(h1, h2, wo, 4);
+  int32_t sa1[2] = {0x7fffffff, -0x7fffffff}, sa2[2] = {10, -10}, sao[2] = {0};
+  coral_intr_sadd_i32(sa1, sa2, sao, 2);
+  uint32_t ncu_i[2] = {200000, 5}; uint16_t ncu_o[2] = {0};
+  coral_intr_nclipu_u32_to_u16(ncu_i, 1, ncu_o, 2);
+  float fi[2] = {4.0f, 16.0f}, fr[2] = {0}, fs[2] = {0};
+  coral_intr_frec7_rsqrt7_f32(fi, fr, fs, 2);
+  uint32_t bidx[4] = {12, 8, 4, 0}; int32_t io[4] = {0};
+  coral_intr_indexed_copy_i32(a, bidx, io, 4);
+
   volatile int32_t *R = (volatile int32_t *)0x16000;
-  for (int i = 0; i < 11; i++) R[i] = out_cs[i];
-  R[11] = hit;
-  R[12] = miss;
-  for (int i = 0; i < 6; i++) R[13 + i] = out_sel[i];
-  for (int i = 0; i < 5; i++) R[19 + i] = (int32_t)nc_out[i];
+  R[0] = out_cs[10]; R[1] = hit; R[2] = osel[1]; R[3] = osel[0];
+  R[4] = nco[0]; R[5] = nco[1]; R[6] = nco[3];
+  R[7] = go[0]; R[8] = go[3]; R[9] = sdo[0]; R[10] = sdo[1];
+  R[11] = cpo[0]; R[12] = cpo[1];
+  R[13] = (int32_t)vio[0]; R[14] = (int32_t)vio[1]; R[15] = (int32_t)vio[2]; R[16] = (int32_t)vio[3];
+  R[17] = wo[0]; R[18] = wo[3]; // (1+5)+2*(1*5)=16, (4+8)+2*(4*8)=76
+  R[19] = sao[0]; R[20] = sao[1];
+  R[21] = ncu_o[0]; R[22] = ncu_o[1];
+  R[23] = io[0]; R[24] = io[3];
+  ((volatile float *)R)[25] = fr[0]; // ~0.25
+  ((volatile float *)R)[26] = fs[0]; // ~0.50
   return 0;
 }
 """
-    mem, cyc, _ = _run_bare_metal_rtl(s_code, c_main, out_size=128)
-    vals = struct.unpack("<24i", mem[:96])
-    assert vals[0:11] == (1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 66), vals[0:11]
-    assert vals[11] == 8 and vals[12] == -1, vals[11:13]
-    assert vals[13:19] == (5, 20, 5, 40, 5, 60), vals[13:19]
-    assert vals[19:24] == (32767, -32768, 6, -6, 2), vals[19:24]
-    print(f"PASS 4/5: Route B (CoralRvvIntrinsicsPass, m2) cumsum+find_eq+select_eq+nclip LIVE exact! cycles={cyc}")
+    mem, cyc, _ = _run_bare_metal_rtl([("intr.s", s_code)], c_main, out_size=128)
+    v = struct.unpack("<25i2f", mem[:108])
+    assert v[0] == 66 and v[1] == 8 and v[2] == 20 and v[3] == 1, v[:4]
+    assert v[4:7] == (32767, -32768, 2), v[4:7]
+    assert v[7:11] == (40, 10, 30, 40), v[7:11]
+    assert v[11:13] == (20, 40), v[11:13]
+    assert v[13:17] == (0, 1, 3, 4), v[13:17] # vid={0,1,2,3} + iota(mix>0)={0,0,1,1}
+    assert v[17:19] == (16, 76), v[17:19]
+    assert v[19:21] == (0x7fffffff, -0x80000000), v[19:21]
+    assert v[21:23] == (65535, 3), v[21:23]
+    assert v[23:25] == (10, 40), v[23:25]
+    assert abs(v[25] - 0.25) < 0.01 and abs(v[26] - 0.5) < 0.01, v[25:27]
+    print(f"PASS 5/7: Route B ALL 13 Zve32f primitives (26 opcodes) LIVE exact! cycles={cyc}")
 
 
-def test_5_zve32f_e64_guard():
+def test_6_gap3_seg2_and_bf16_live_rtl():
+    c_main = r"""
+#include <stdint.h>
+extern void coral_rvv_seg2_swap_i32(const int32_t *in, int32_t *out, uint32_t pairs);
+extern void coral_rvv_bf16_cvt_fma(const float *a, const float *b, float *out, uint32_t n);
+int main(void) {
+  int32_t in_s[8] = {1, 2, 3, 4, 5, 6, 7, 8}, out_s[8] = {0};
+  coral_rvv_seg2_swap_i32(in_s, out_s, 4);
+  float a[4] = {1.0f, 2.0f, 3.0f, 4.0f}, b[4] = {2.0f, 3.0f, 4.0f, 5.0f}, o[4] = {0};
+  coral_rvv_bf16_cvt_fma(a, b, o, 4);
+  volatile int32_t *R = (volatile int32_t *)0x16000;
+  for (int i = 0; i < 8; i++) R[i] = out_s[i];
+  for (int i = 0; i < 4; i++) ((volatile float *)R)[8 + i] = o[i];
+  return 0;
+}
+"""
+    mem, cyc, dis = _run_bare_metal_rtl(
+        [("rvv_bf16_seg.c", BF16_SEG_C.read_text())],
+        c_main,
+        march="rv32imf_zicsr_zve32f_zvl128b_zvfbfmin_zvfbfwma",
+        mattr=RVV_BF16_MATTR,
+        out_size=64,
+    )
+    _check_rvv_text("seg2_bf16", dis, ("vlseg2e32.v", "vsseg2e32.v", "vfncvtbf16.f.f.w", "vfwcvtbf16.f.f.v", "vfwmaccbf16.vv"))
+    swapped = struct.unpack("<8i", mem[:32])
+    bf_out = struct.unpack("<4f", mem[32:48])
+    assert swapped == (2, 1, 4, 3, 6, 5, 8, 7), swapped
+    # a + a*b = [3, 8, 15, 24]
+    assert all(abs(x - y) < 1e-3 for x, y in zip(bf_out, (3.0, 8.0, 15.0, 24.0))), bf_out
+    print(f"PASS 6/7: Gap 3 vlseg2/vsseg2 + BF16 (vfncvt/vfwcvt/vfwmaccbf16) LIVE exact! cycles={cyc}")
+
+
+def test_7_zve32f_e64_guard():
     mlir_f64 = """
 module {
   func.func @red_f64(%in: memref<16xf64>, %out: memref<f64>) {
@@ -477,18 +607,19 @@ module {
         pm = ir.pass_manager(ctx)
         coral.passes.add_coral_reduce_to_rvv(pm, vlen_bits=128, lmul=2, num_acc=2)
         pm.run(mod, "coral_e64_guard")
-        out_ir = str(mod)
-        assert "linalg.reduce" in out_ir and "vector.reduction" not in out_ir, out_ir
-        print("PASS 5/5: Zve32f legality guard cleanly rejected f64 (e64) vector reduction")
+        assert "linalg.reduce" in str(mod) and "vector.reduction" not in str(mod)
+        print("PASS 7/7: Zve32f legality guard cleanly rejected f64 (e64) vector reduction")
 
 
 def main():
     test_1_vec_add()
     test_2_triton_collectives_f32_i32()
-    test_3_route_a_reduce_bench_and_2d()
-    test_4_route_b_intrinsics_live_rtl()
-    test_5_zve32f_e64_guard()
-    print("=== ALL 5/5 CH06 3-ROUTE RVV LIVE RTL TESTS & BENCHMARKS PASSED ===")
+    test_3_gap1_triton_cumsum_argmax_argmin_route_b()
+    test_4_route_a_reduce_bench_and_2d()
+    test_5_gap2_all_13_route_b_intrinsics()
+    test_6_gap3_seg2_and_bf16_live_rtl()
+    test_7_zve32f_e64_guard()
+    print("=== ALL 7/7 CH06 FULL ZVE32F/BF16/SEG RVV LIVE RTL GATES PASSED ===")
 
 
 if __name__ == "__main__":

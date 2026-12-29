@@ -2,18 +2,22 @@
 // 直接把标准 MLIR `vector` 方言不好表达、或 LLVM 自动向量化器选不出来的 RVV 特色算子
 // 降级为可扩展 RVV 1.0 LLVM Intrinsics（仍由 LLVM 完成寄存器分配、spill 与指令调度）。
 //
-// 当前支持（按可配 LMUL=1/2/4 发射动态 `vsetvli` 循环）：
-//   1. `coral_intr_cumsum_i32(ptr in, ptr out, i32 n)`
-//      -> `vsetvli` + `vle32.v` + `vslideup.vx` (Hillis-Steele) + `vadd.vv/vx` + `vse32.v`
-//   2. `coral_intr_find_eq_i32(ptr in, i32 target, i32 n) -> i32`
-//      -> `vsetvli` + `vle32.v` + `vmseq.vx` + `vfirst.m` (argmax/argmin 并列下标核心)
-//   3. `coral_intr_select_eq_i32(ptr a, ptr b, i32 target, ptr out, i32 n)`
-//      -> `vsetvli` + `vle32.v` + `vmseq.vx` + `vmerge.vvm` + `vse32.v`
-//   4. `coral_intr_nclip_i32_to_i16(ptr in, i32 shift, ptr out, i32 n)`
-//      -> `vsetvli` + `vle32.v` + `vnclip.wx (RNU=0)` + `vse16.v` (第 9 章量化窄化基础)
+// 完整支持 13 个 Zve32f 原语（全部经 coral-rvv-sim Live RTL 验证，可配 LMUL=1/2/4）：
+//   1.  `coral_intr_cumsum_i32(in, out, n)`            -> vsetvli + vslideup.vi + vadd.vv/vx
+//   2.  `coral_intr_find_eq_i32(in, target, n) -> i32` -> vmseq.vx + vfirst.m (argmax/argmin 破平)
+//   3.  `coral_intr_select_eq_i32(a, b, target, out, n)-> vmseq.vx + vmerge.vvm
+//   4.  `coral_intr_nclip_i32_to_i16(in, shift, out, n)-> vnclip.wx (RNU) + vse16.v
+//   5.  `coral_intr_gather_i32(in, idx, out, n)`       -> vrgather.vv
+//   6.  `coral_intr_slidedown_i32(in, off, out, n)`    -> vslidedown.vx
+//   7.  `coral_intr_compress_pos_i32(in, out, n)`      -> vmsgt.vx + vcompress.vm
+//   8.  `coral_intr_vid_iota_pos_i32(in, out, n)`      -> vid.v + vmsgt.vx + viota.m + vadd.vv
+//   9.  `coral_intr_widen_int_i16_to_i32(a, b, out, n)`-> vwadd.vv + vwmul.vv + vwmacc.vv (i16->i32)
+//   10. `coral_intr_sadd_i32(a, b, out, n)`            -> vsadd.vv
+//   11. `coral_intr_nclipu_u32_to_u16(in, sh, out, n)` -> vnclipu.wx (RNU) + vse16.v
+//   12. `coral_intr_frec7_rsqrt7_f32(in, r0, r1, n)`   -> vfrec7.v + vfrsqrt7.v
+//   13. `coral_intr_indexed_copy_i32(in, idx, out, n)` -> vluxei32.v + vsuxei32.v
 //
-// 使用说明：在 LLVM Dialect 阶段（或只包含这些函数声明的 ModuleOp）运行本 Pass，
-// `mlir-translate --mlir-to-llvmir` 会自动补齐重载 intrinsic 声明。
+// （注：`vlseg2e32/vsseg2e32` 与 BF16 `vfncvtbf16/vfwcvtbf16/vfwmaccbf16` 见同章 rvv_bf16_seg.c。）
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -33,7 +37,7 @@ static int64_t sanitizeIntrLmul(int64_t lmul) {
   return 1;
 }
 
-// RVV vsetvli vlmul 编码：m1=0, m2=1, m4=2；vsew 编码：e32=2。
+// RVV vsetvli vlmul 编码：m1=0, m2=1, m4=2；vsew 编码：e16=1, e32=2。
 static int32_t lmulToVtypeCode(int64_t lmul) {
   if (lmul == 4)
     return 2;
@@ -57,10 +61,15 @@ static Value emitIntrinsic(OpBuilder &b, Location loc, Type resTy,
   return Value();
 }
 
-static Value emitVsetvliE32(OpBuilder &b, Location loc, Value avl, int64_t lmul) {
+static Value emitVsetvli(OpBuilder &b, Location loc, Value avl, int32_t sewCode,
+                         int64_t lmul) {
   return emitIntrinsic(b, loc, b.getI32Type(), "llvm.riscv.vsetvli",
-                       {avl, cI32(b, loc, /*e32=*/2),
+                       {avl, cI32(b, loc, sewCode),
                         cI32(b, loc, lmulToVtypeCode(lmul))});
+}
+
+static Value emitVsetvliE32(OpBuilder &b, Location loc, Value avl, int64_t lmul) {
+  return emitVsetvli(b, loc, avl, /*e32=*/2, lmul);
 }
 
 static Value emitVle(OpBuilder &b, Location loc, Type vecTy, Value ptr, Value vl) {
@@ -87,16 +96,44 @@ static LLVM::LLVMFuncOp resetFuncBody(ModuleOp mod, StringRef name,
   return nullptr;
 }
 
+// 通用 strip-mining 循环骨架：header(idx < n) -> body(idx, vl) -> exit。
+template <typename BodyFn>
+static void emitStripMineLoop(LLVM::LLVMFuncOp fn, Value nArg, int32_t sewCode,
+                              int64_t lmul, BodyFn &&bodyFn) {
+  OpBuilder b(fn.getContext());
+  Location loc = fn.getLoc();
+  Type i32 = b.getI32Type();
+  Block *entry = fn.getBody().empty() ? fn.addEntryBlock(b) : &fn.getBody().front();
+  Block *header = b.createBlock(&fn.getBody());
+  Block *body = b.createBlock(&fn.getBody());
+  Block *exit = b.createBlock(&fn.getBody());
+
+  b.setInsertionPointToEnd(entry);
+  LLVM::BrOp::create(b, loc, ValueRange{cI32(b, loc, 0)}, header);
+
+  Value idx = header->addArgument(i32, loc);
+  b.setInsertionPointToEnd(header);
+  Value cond = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ult, idx, nArg);
+  LLVM::CondBrOp::create(b, loc, cond, body, ValueRange{}, exit, ValueRange{});
+
+  b.setInsertionPointToEnd(body);
+  Value rem = LLVM::SubOp::create(b, loc, nArg, idx);
+  Value vl = emitVsetvli(b, loc, rem, sewCode, lmul);
+  bodyFn(b, loc, idx, vl);
+  Value nextIdx = LLVM::AddOp::create(b, loc, idx, vl);
+  LLVM::BrOp::create(b, loc, ValueRange{nextIdx}, header);
+
+  b.setInsertionPointToEnd(exit);
+  LLVM::ReturnOp::create(b, loc, ValueRange{});
+}
+
 // 1) coral_intr_cumsum_i32(ptr in, ptr out, i32 n)
-//    Hillis-Steele: 每个 strip 内用 vslideup.vx 偏移 1, 2, 4, ... 做向量内前缀和，
-//    再加跨 strip 标量 carry。
 static void buildCumsumI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   OpBuilder b(fn.getContext());
   Location loc = fn.getLoc();
   Type i32 = b.getI32Type();
   Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
-  Type vi32 = LLVM::getVectorType(i32, static_cast<unsigned>(2 * lmul),
-                                  /*isScalable=*/true);
+  Type vi32 = LLVM::getVectorType(i32, static_cast<unsigned>(2 * lmul), true);
 
   Block *entry = fn.addEntryBlock(b);
   Block *header = b.createBlock(&fn.getBody());
@@ -104,9 +141,7 @@ static void buildCumsumI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   Block *exit = b.createBlock(&fn.getBody());
 
   b.setInsertionPointToEnd(entry);
-  Value idxInit = cI32(b, loc, 0);
-  Value carryInit = cI32(b, loc, 0);
-  LLVM::BrOp::create(b, loc, ValueRange{idxInit, carryInit}, header);
+  LLVM::BrOp::create(b, loc, ValueRange{cI32(b, loc, 0), cI32(b, loc, 0)}, header);
 
   Value idx = header->addArgument(i32, loc);
   Value carry = header->addArgument(i32, loc);
@@ -127,11 +162,8 @@ static void buildCumsumI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   Value poison = LLVM::PoisonOp::create(b, loc, vi32);
   Value zeroVec = emitIntrinsic(b, loc, vi32, "llvm.riscv.vmv.v.x",
                                 {poison, cI32(b, loc, 0), vl});
-
-  // VLEN=128, e32 -> VLMAX = 4 * lmul，Hillis-Steele 步长 1, 2, ..., VLMAX/2。
   int64_t vlmax = 4 * lmul;
   for (int64_t off = 1; off < vlmax; off <<= 1) {
-    // policy=3 (ta|ma) 下前 off 个 lane 保持 passthru=0，再与 v 相加。
     Value shifted = emitIntrinsic(b, loc, vi32, "llvm.riscv.vslideup",
                                   {zeroVec, v, cI32(b, loc, static_cast<int32_t>(off)),
                                    vl, cI32(b, loc, 3)});
@@ -140,7 +172,6 @@ static void buildCumsumI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   v = emitIntrinsic(b, loc, vi32, "llvm.riscv.vadd", {poison, v, carry, vl});
   emitVse(b, loc, v, outOff, vl);
 
-  // 更新 carry = out[idx + vl - 1]，供下一个 strip 累加。
   Value lastIdx = LLVM::SubOp::create(
       b, loc, LLVM::AddOp::create(b, loc, idx, vl), cI32(b, loc, 1));
   Value lastPtr = LLVM::GEPOp::create(b, loc, ptr, i32, outPtr, ValueRange{lastIdx});
@@ -153,7 +184,6 @@ static void buildCumsumI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
 }
 
 // 2) coral_intr_find_eq_i32(ptr in, i32 target, i32 n) -> i32
-//    返回第一个等于 target 的下标（否则 -1），直接用于 argmax/argmin 并列破平。
 static void buildFindEqI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   OpBuilder b(fn.getContext());
   Location loc = fn.getLoc();
@@ -161,8 +191,8 @@ static void buildFindEqI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   Type i1 = b.getI1Type();
   Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
   unsigned nScale = static_cast<unsigned>(2 * lmul);
-  Type vi32 = LLVM::getVectorType(i32, nScale, /*isScalable=*/true);
-  Type vmask = LLVM::getVectorType(i1, nScale, /*isScalable=*/true);
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Type vmask = LLVM::getVectorType(i1, nScale, true);
 
   Block *entry = fn.addEntryBlock(b);
   Block *header = b.createBlock(&fn.getBody());
@@ -196,114 +226,264 @@ static void buildFindEqI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
 
   Value hitFirst = found->addArgument(i32, loc);
   b.setInsertionPointToEnd(found);
-  Value hitIdx = LLVM::AddOp::create(b, loc, idx, hitFirst);
-  LLVM::ReturnOp::create(b, loc, hitIdx);
+  LLVM::ReturnOp::create(b, loc, LLVM::AddOp::create(b, loc, idx, hitFirst));
 
   b.setInsertionPointToEnd(cont);
-  Value nextIdx = LLVM::AddOp::create(b, loc, idx, vl);
-  LLVM::BrOp::create(b, loc, ValueRange{nextIdx}, header);
+  LLVM::BrOp::create(b, loc, ValueRange{LLVM::AddOp::create(b, loc, idx, vl)}, header);
 
   b.setInsertionPointToEnd(notFound);
   LLVM::ReturnOp::create(b, loc, cI32(b, loc, -1));
 }
 
 // 3) coral_intr_select_eq_i32(ptr a, ptr b, i32 target, ptr out, i32 n)
-//    out[i] = (a[i] == target) ? a[i] : b[i]  (演示 vmseq.vx + vmerge.vvm)
 static void buildSelectEqI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
   OpBuilder b(fn.getContext());
-  Location loc = fn.getLoc();
   Type i32 = b.getI32Type();
   Type i1 = b.getI1Type();
   Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
   unsigned nScale = static_cast<unsigned>(2 * lmul);
-  Type vi32 = LLVM::getVectorType(i32, nScale, /*isScalable=*/true);
-  Type vmask = LLVM::getVectorType(i1, nScale, /*isScalable=*/true);
-
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Type vmask = LLVM::getVectorType(i1, nScale, true);
   Block *entry = fn.addEntryBlock(b);
-  Block *header = b.createBlock(&fn.getBody());
-  Block *body = b.createBlock(&fn.getBody());
-  Block *exit = b.createBlock(&fn.getBody());
-
-  b.setInsertionPointToEnd(entry);
-  LLVM::BrOp::create(b, loc, ValueRange{cI32(b, loc, 0)}, header);
-
-  Value idx = header->addArgument(i32, loc);
-  Value aPtr = entry->getArgument(0);
-  Value bPtr = entry->getArgument(1);
-  Value target = entry->getArgument(2);
-  Value outPtr = entry->getArgument(3);
-  Value n = entry->getArgument(4);
-
-  b.setInsertionPointToEnd(header);
-  Value cond = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ult, idx, n);
-  LLVM::CondBrOp::create(b, loc, cond, body, ValueRange{}, exit, ValueRange{});
-
-  b.setInsertionPointToEnd(body);
-  Value rem = LLVM::SubOp::create(b, loc, n, idx);
-  Value vl = emitVsetvliE32(b, loc, rem, lmul);
-  Value aOff = LLVM::GEPOp::create(b, loc, ptr, i32, aPtr, ValueRange{idx});
-  Value bOff = LLVM::GEPOp::create(b, loc, ptr, i32, bPtr, ValueRange{idx});
-  Value outOff = LLVM::GEPOp::create(b, loc, ptr, i32, outPtr, ValueRange{idx});
-  Value va = emitVle(b, loc, vi32, aOff, vl);
-  Value vb = emitVle(b, loc, vi32, bOff, vl);
-  Value mask = emitIntrinsic(b, loc, vmask, "llvm.riscv.vmseq", {va, target, vl});
-  Value poison = LLVM::PoisonOp::create(b, loc, vi32);
-  Value merged = emitIntrinsic(b, loc, vi32, "llvm.riscv.vmerge",
-                               {poison, vb, va, mask, vl});
-  emitVse(b, loc, merged, outOff, vl);
-  Value nextIdx = LLVM::AddOp::create(b, loc, idx, vl);
-  LLVM::BrOp::create(b, loc, ValueRange{nextIdx}, header);
-
-  b.setInsertionPointToEnd(exit);
-  LLVM::ReturnOp::create(b, loc, ValueRange{});
+  emitStripMineLoop(fn, entry->getArgument(4), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value idx, Value vl) {
+                      Value aOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{idx});
+                      Value bOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(1), ValueRange{idx});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(3), ValueRange{idx});
+                      Value va = emitVle(lb, loc, vi32, aOff, vl);
+                      Value vb = emitVle(lb, loc, vi32, bOff, vl);
+                      Value mask = emitIntrinsic(lb, loc, vmask, "llvm.riscv.vmseq",
+                                                 {va, entry->getArgument(2), vl});
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value merged = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vmerge",
+                                                   {poison, vb, va, mask, vl});
+                      emitVse(lb, loc, merged, outOff, vl);
+                    });
 }
 
 // 4) coral_intr_nclip_i32_to_i16(ptr in, i32 shift, ptr out, i32 n)
-//    演示饱和窄化 vnclip.wx (vxrm=0 RNU) + vse16.v（量化算子核心指令）。
 static void buildNclipI32ToI16(LLVM::LLVMFuncOp fn, int64_t lmul) {
   OpBuilder b(fn.getContext());
-  Location loc = fn.getLoc();
   Type i32 = b.getI32Type();
   Type i16 = b.getI16Type();
   Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
   unsigned nScale = static_cast<unsigned>(2 * lmul);
-  Type vi32 = LLVM::getVectorType(i32, nScale, /*isScalable=*/true);
-  Type vi16 = LLVM::getVectorType(i16, nScale, /*isScalable=*/true);
-
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Type vi16 = LLVM::getVectorType(i16, nScale, true);
   Block *entry = fn.addEntryBlock(b);
-  Block *header = b.createBlock(&fn.getBody());
-  Block *body = b.createBlock(&fn.getBody());
-  Block *exit = b.createBlock(&fn.getBody());
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value idx, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{idx});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i16, entry->getArgument(2), ValueRange{idx});
+                      Value v = emitVle(lb, loc, vi32, inOff, vl);
+                      Value p16 = LLVM::PoisonOp::create(lb, loc, vi16);
+                      Value c = emitIntrinsic(lb, loc, vi16, "llvm.riscv.vnclip",
+                                              {p16, v, entry->getArgument(1), cI32(lb, loc, 0), vl});
+                      emitVse(lb, loc, c, outOff, vl);
+                    });
+}
 
-  b.setInsertionPointToEnd(entry);
-  LLVM::BrOp::create(b, loc, ValueRange{cI32(b, loc, 0)}, header);
+// 5) coral_intr_gather_i32(ptr in, ptr idx, ptr out, i32 n) -> vrgather.vv
+static void buildGatherI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  Type vi32 = LLVM::getVectorType(i32, static_cast<unsigned>(2 * lmul), true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{i});
+                      Value idxOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(1), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(2), ValueRange{i});
+                      Value va = emitVle(lb, loc, vi32, inOff, vl);
+                      Value vidx = emitVle(lb, loc, vi32, idxOff, vl);
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value g = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vrgather.vv",
+                                              {poison, va, vidx, vl});
+                      emitVse(lb, loc, g, outOff, vl);
+                    });
+}
 
-  Value idx = header->addArgument(i32, loc);
-  Value inPtr = entry->getArgument(0);
-  Value shift = entry->getArgument(1);
-  Value outPtr = entry->getArgument(2);
-  Value n = entry->getArgument(3);
+// 6) coral_intr_slidedown_i32(ptr in, i32 offset, ptr out, i32 n) -> vslidedown.vx
+static void buildSlidedownI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  Type vi32 = LLVM::getVectorType(i32, static_cast<unsigned>(2 * lmul), true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(2), ValueRange{i});
+                      Value va = emitVle(lb, loc, vi32, inOff, vl);
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value s = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vslidedown",
+                                              {poison, va, entry->getArgument(1), vl, cI32(lb, loc, 3)});
+                      emitVse(lb, loc, s, outOff, vl);
+                    });
+}
 
-  b.setInsertionPointToEnd(header);
-  Value cond = LLVM::ICmpOp::create(b, loc, LLVM::ICmpPredicate::ult, idx, n);
-  LLVM::CondBrOp::create(b, loc, cond, body, ValueRange{}, exit, ValueRange{});
+// 7) coral_intr_compress_pos_i32(ptr in, ptr out, i32 n) -> vmsgt.vx + vcompress.vm
+static void buildCompressPosI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type i1 = b.getI1Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  unsigned nScale = static_cast<unsigned>(2 * lmul);
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Type vmask = LLVM::getVectorType(i1, nScale, true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(2), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(1), ValueRange{i});
+                      Value va = emitVle(lb, loc, vi32, inOff, vl);
+                      Value m = emitIntrinsic(lb, loc, vmask, "llvm.riscv.vmsgt",
+                                              {va, cI32(lb, loc, 0), vl});
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value comp = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vcompress",
+                                                 {poison, va, m, vl});
+                      emitVse(lb, loc, comp, outOff, vl);
+                    });
+}
 
-  b.setInsertionPointToEnd(body);
-  Value rem = LLVM::SubOp::create(b, loc, n, idx);
-  Value vl = emitVsetvliE32(b, loc, rem, lmul);
-  Value inOff = LLVM::GEPOp::create(b, loc, ptr, i32, inPtr, ValueRange{idx});
-  Value outOff = LLVM::GEPOp::create(b, loc, ptr, i16, outPtr, ValueRange{idx});
-  Value v = emitVle(b, loc, vi32, inOff, vl);
-  Value poison16 = LLVM::PoisonOp::create(b, loc, vi16);
-  // vxrm=0 (rnu: round-to-nearest-up)
-  Value clipped = emitIntrinsic(b, loc, vi16, "llvm.riscv.vnclip",
-                                {poison16, v, shift, cI32(b, loc, 0), vl});
-  emitVse(b, loc, clipped, outOff, vl);
-  Value nextIdx = LLVM::AddOp::create(b, loc, idx, vl);
-  LLVM::BrOp::create(b, loc, ValueRange{nextIdx}, header);
+// 8) coral_intr_vid_iota_pos_i32(ptr in, ptr out, i32 n) -> vid.v + vmsgt.vx + viota.m + vadd.vv
+static void buildVidIotaPosI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type i1 = b.getI1Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  unsigned nScale = static_cast<unsigned>(2 * lmul);
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Type vmask = LLVM::getVectorType(i1, nScale, true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(2), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(1), ValueRange{i});
+                      Value va = emitVle(lb, loc, vi32, inOff, vl);
+                      Value m = emitIntrinsic(lb, loc, vmask, "llvm.riscv.vmsgt",
+                                              {va, cI32(lb, loc, 0), vl});
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value id = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vid", {poison, vl});
+                      Value iota = emitIntrinsic(lb, loc, vi32, "llvm.riscv.viota", {poison, m, vl});
+                      Value sum = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vadd", {poison, id, iota, vl});
+                      emitVse(lb, loc, sum, outOff, vl);
+                    });
+}
 
-  b.setInsertionPointToEnd(exit);
-  LLVM::ReturnOp::create(b, loc, ValueRange{});
+// 9) coral_intr_widen_int_i16_to_i32(ptr a, ptr b, ptr out, i32 n)
+//    out = (a + b) + (a * b) + (a * b) via vwadd.vv + vwmul.vv + vwmacc.vv (i16 -> i32, Zve32f legal)
+static void buildWidenIntI16ToI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i16 = b.getI16Type();
+  Type i32 = b.getI32Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  unsigned nScale = static_cast<unsigned>(2 * lmul);
+  Type vi16 = LLVM::getVectorType(i16, nScale, true);
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Block *entry = fn.addEntryBlock(b);
+  // e16, m1/m2 -> widening e32, m2/m4
+  int64_t e16Lmul = lmul >= 2 ? (lmul / 2) : 1;
+  emitStripMineLoop(fn, entry->getArgument(3), /*e16=*/1, e16Lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value aOff = LLVM::GEPOp::create(lb, loc, ptr, i16, entry->getArgument(0), ValueRange{i});
+                      Value bOff = LLVM::GEPOp::create(lb, loc, ptr, i16, entry->getArgument(1), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(2), ValueRange{i});
+                      Value va = emitVle(lb, loc, vi16, aOff, vl);
+                      Value vb = emitVle(lb, loc, vi16, bOff, vl);
+                      Value p32 = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value wadd = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vwadd", {p32, va, vb, vl});
+                      Value wmul = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vwmul", {p32, va, vb, vl});
+                      Value wmacc = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vwmacc",
+                                                  {wadd, va, vb, vl, cI32(lb, loc, 3)});
+                      Value total = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vadd", {p32, wmacc, wmul, vl});
+                      emitVse(lb, loc, total, outOff, vl);
+                    });
+}
+
+// 10) coral_intr_sadd_i32(ptr a, ptr b, ptr out, i32 n) -> vsadd.vv
+static void buildSaddI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  Type vi32 = LLVM::getVectorType(i32, static_cast<unsigned>(2 * lmul), true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value aOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{i});
+                      Value bOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(1), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(2), ValueRange{i});
+                      Value va = emitVle(lb, loc, vi32, aOff, vl);
+                      Value vb = emitVle(lb, loc, vi32, bOff, vl);
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value res = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vsadd", {poison, va, vb, vl});
+                      emitVse(lb, loc, res, outOff, vl);
+                    });
+}
+
+// 11) coral_intr_nclipu_u32_to_u16(ptr in, i32 shift, ptr out, i32 n) -> vnclipu.wx
+static void buildNclipuU32ToU16(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type i16 = b.getI16Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  unsigned nScale = static_cast<unsigned>(2 * lmul);
+  Type vi32 = LLVM::getVectorType(i32, nScale, true);
+  Type vi16 = LLVM::getVectorType(i16, nScale, true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(0), ValueRange{i});
+                      Value outOff = LLVM::GEPOp::create(lb, loc, ptr, i16, entry->getArgument(2), ValueRange{i});
+                      Value v = emitVle(lb, loc, vi32, inOff, vl);
+                      Value p16 = LLVM::PoisonOp::create(lb, loc, vi16);
+                      Value c = emitIntrinsic(lb, loc, vi16, "llvm.riscv.vnclipu",
+                                              {p16, v, entry->getArgument(1), cI32(lb, loc, 0), vl});
+                      emitVse(lb, loc, c, outOff, vl);
+                    });
+}
+
+// 12) coral_intr_frec7_rsqrt7_f32(ptr in, ptr outRec, ptr outRsqrt, i32 n)
+static void buildFrec7Rsqrt7F32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type f32 = b.getF32Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  Type vf32 = LLVM::getVectorType(f32, static_cast<unsigned>(2 * lmul), true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value inOff = LLVM::GEPOp::create(lb, loc, ptr, f32, entry->getArgument(0), ValueRange{i});
+                      Value r0Off = LLVM::GEPOp::create(lb, loc, ptr, f32, entry->getArgument(1), ValueRange{i});
+                      Value r1Off = LLVM::GEPOp::create(lb, loc, ptr, f32, entry->getArgument(2), ValueRange{i});
+                      Value vf = emitVle(lb, loc, vf32, inOff, vl);
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vf32);
+                      Value rc = emitIntrinsic(lb, loc, vf32, "llvm.riscv.vfrec7",
+                                               {poison, vf, cI32(lb, loc, 7), vl});
+                      Value rs = emitIntrinsic(lb, loc, vf32, "llvm.riscv.vfrsqrt7",
+                                               {poison, vf, vl});
+                      emitVse(lb, loc, rc, r0Off, vl);
+                      emitVse(lb, loc, rs, r1Off, vl);
+                    });
+}
+
+// 13) coral_intr_indexed_copy_i32(ptr in, ptr byteIdx, ptr out, i32 n) -> vluxei32 + vsuxei32
+static void buildIndexedCopyI32(LLVM::LLVMFuncOp fn, int64_t lmul) {
+  OpBuilder b(fn.getContext());
+  Type i32 = b.getI32Type();
+  Type ptr = LLVM::LLVMPointerType::get(fn.getContext());
+  Type vi32 = LLVM::getVectorType(i32, static_cast<unsigned>(2 * lmul), true);
+  Block *entry = fn.addEntryBlock(b);
+  emitStripMineLoop(fn, entry->getArgument(3), /*e32=*/2, lmul,
+                    [&](OpBuilder &lb, Location loc, Value i, Value vl) {
+                      Value idxOff = LLVM::GEPOp::create(lb, loc, ptr, i32, entry->getArgument(1), ValueRange{i});
+                      Value vidx = emitVle(lb, loc, vi32, idxOff, vl);
+                      Value poison = LLVM::PoisonOp::create(lb, loc, vi32);
+                      Value vals = emitIntrinsic(lb, loc, vi32, "llvm.riscv.vluxei",
+                                                 {poison, entry->getArgument(0), vidx, vl});
+                      (void)emitIntrinsic(lb, loc, Type(), "llvm.riscv.vsuxei",
+                                          {vals, entry->getArgument(2), vidx, vl});
+                    });
 }
 
 struct CoralRvvIntrinsicsPass
@@ -318,7 +498,7 @@ struct CoralRvvIntrinsicsPass
 
   StringRef getArgument() const final { return "coral-rvv-intrinsics"; }
   StringRef getDescription() const final {
-    return "Lower RVV-specific stubs directly to scalable llvm.intr.riscv.* intrinsics";
+    return "Lower 13 RVV-specific stubs directly to scalable llvm.intr.riscv.* intrinsics";
   }
 
   void getDependentDialects(DialectRegistry &registry) const override {
@@ -332,26 +512,45 @@ struct CoralRvvIntrinsicsPass
     Type ptr = LLVM::LLVMPointerType::get(ctx);
     Type voidTy = LLVM::LLVMVoidType::get(ctx);
 
-    if (auto fn = resetFuncBody(
-            mod, "coral_intr_cumsum_i32",
-            LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32}))) {
+    if (auto fn = resetFuncBody(mod, "coral_intr_cumsum_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32})))
       buildCumsumI32(fn, lmul);
-    }
-    if (auto fn = resetFuncBody(
-            mod, "coral_intr_find_eq_i32",
-            LLVM::LLVMFunctionType::get(i32, {ptr, i32, i32}))) {
+    if (auto fn = resetFuncBody(mod, "coral_intr_find_eq_i32",
+                                LLVM::LLVMFunctionType::get(i32, {ptr, i32, i32})))
       buildFindEqI32(fn, lmul);
-    }
-    if (auto fn = resetFuncBody(
-            mod, "coral_intr_select_eq_i32",
-            LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32, ptr, i32}))) {
+    if (auto fn = resetFuncBody(mod, "coral_intr_select_eq_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32, ptr, i32})))
       buildSelectEqI32(fn, lmul);
-    }
-    if (auto fn = resetFuncBody(
-            mod, "coral_intr_nclip_i32_to_i16",
-            LLVM::LLVMFunctionType::get(voidTy, {ptr, i32, ptr, i32}))) {
+    if (auto fn = resetFuncBody(mod, "coral_intr_nclip_i32_to_i16",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, i32, ptr, i32})))
       buildNclipI32ToI16(fn, lmul);
-    }
+    if (auto fn = resetFuncBody(mod, "coral_intr_gather_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, ptr, i32})))
+      buildGatherI32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_slidedown_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, i32, ptr, i32})))
+      buildSlidedownI32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_compress_pos_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32})))
+      buildCompressPosI32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_vid_iota_pos_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, i32})))
+      buildVidIotaPosI32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_widen_int_i16_to_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, ptr, i32})))
+      buildWidenIntI16ToI32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_sadd_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, ptr, i32})))
+      buildSaddI32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_nclipu_u32_to_u16",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, i32, ptr, i32})))
+      buildNclipuU32ToU16(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_frec7_rsqrt7_f32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, ptr, i32})))
+      buildFrec7Rsqrt7F32(fn, lmul);
+    if (auto fn = resetFuncBody(mod, "coral_intr_indexed_copy_i32",
+                                LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr, ptr, i32})))
+      buildIndexedCopyI32(fn, lmul);
   }
 };
 

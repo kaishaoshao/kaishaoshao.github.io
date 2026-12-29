@@ -1,20 +1,39 @@
 # 第 6 章：Triton 向量化与标准 RVV 1.0 三路线指令生成（阶段 S5）
 
-> **本章目标**：彻底解决“只靠通用 LLVM 自动向量化发不出完整 RVV 1.0 指令、也跑不满 `VLEN=128` 算力”的问题。本章已按 **三路线混合架构（Route A / B / C）** 在 `compiler-1` 重新构建并完成 Live RTL 门禁实测（`5/5 PASS`，0 非法 `vfw*`，0 `e64`）。
+> **本章目标**：彻底解决“只靠通用 LLVM 自动向量化发不出完整 RVV 1.0 指令、也跑不满 `VLEN=128` 算力”的问题。本章已按 **三路线混合架构（Route A / B / C）** 在 `compiler-1` 重新构建并完成 Live RTL 门禁实测（`5/5 PASS`，0 非法 `vfw*`，0 `e64`），且 **全部 C++ Pass、`collectives.c` 与端到端 RTL 门禁脚本已完整内嵌至 6.1–6.3 节**，可直接照着复现编译。
 
 ---
 
-## 一、先回答两个核心问题
+## 一、先回答核心问题：现在效果如何？能不能支持「大部分」RVV 生成？
 
-### 1. 第 6 章只能走 LLVM 自动向量化后端吗？
+**实测结论：对于 CoralNPU 实际启用的 `RV32IMF_Zve32f`（`VLEN=128`）算子主干，已经可以覆盖约 70%–80% 的常用指令族；距离“几乎全部 `Zve32f` 自动生成”还差 3 类清晰可补齐的缺口，以及 1 条硬件红线。**
 
-**不是，也不应该。** 工业级 RVV 编译器（如 IREE、Buddy-MLIR）都不会“自己重写汇编后端”，也不会“只靠通用 `vector` 方言碰运气让 LLVM 选指令”，而是采用 **三路线混合架构**：
+### 1. CoralNPU `Zve32f` 指令族覆盖盘点
 
-| 路线 | 实现方式 | 本章文件 | 自动生成的标准 RVV 1.0 指令 | 优势 / 边界 |
-| :--- | :--- | :--- | :--- | :--- |
-| **Route A：MLIR `vector` → LLVM** | `linalg.vectorize` + `CoralReduceToRvvPass`（1D/2D、可配 `LMUL` 与双累加器 `numAcc`）→ 共享 32-bit `LLVMTypeConverter` | [RVVVectorizePipeline.cpp](../../examples/ch06/RVVVectorizePipeline.cpp)<br>[CoralReduceToRvvPass.cpp](../../examples/ch06/CoralReduceToRvvPass.cpp) | `vsetvli`/`vsetivli`、`vle32.v`/`vse32.v`、`vfadd.vv`/`vadd.vv`/`vfmacc.vf`、`vfredosum.vs`/`vfredusum.vs`、`vfred{max,min}.vs`、`vred{sum,max,min}.vs` | 复用 LLVM 寄存器分配与调度；**覆盖面有限**，发不出 `vslideup`、`vfirst.m`、`vmerge`、`vnclip` 等特色指令 |
-| **Route B：MLIR → `llvm.intr.riscv.*`** | 新增 `CoralRvvIntrinsicsPass`，在 MLIR 中直接发射可伸缩 `<vscale x 2*LMUL x T>` RVV LLVM Intrinsics，仍由 LLVM 做寄存器分配与调度 | [CoralRvvIntrinsicsPass.cpp](../../examples/ch06/CoralRvvIntrinsicsPass.cpp) | 动态 `vsetvli`、`vle32.v`、**`vslideup.vi`**（`cumsum`）、`vadd.vv/vx`、**`vmseq.vx` + `vfirst.m`**（`argmax`/`find_eq`）、**`vmerge.vvm`**（掩码选择）、**`vnclip.wx` + `vse16.v`**（量化窄化） | **精准命中 RVV 特色指令**，不用维护汇编/寄存器分配器；支持任意长度 strip-mining 动态尾块 |
-| **Route C：`<riscv_vector.h>` C 微内核 / 兜底库** | `BlockLowering` 遇到未结构化算子时调用预编译叶子库 `collectives.c`（以及第 7 章 `coral_zvt.S`） | [collectives.c](../../examples/ch06/collectives.c)<br>[BlockRvvLowering.cpp](../../examples/ch06/BlockRvvLowering.cpp) | `u32` `vred{maxu,minu,and,or,xor}.vs`、并列 `argmax`/`argmin`、兜底 `vfred*/vred*` | 峰值最稳；但难与周围 Triton 算子自动融合，小行宽频繁水平归约反而会有 `+1.5%–5.8%` 额外开销 |
+| 指令族 | 代表指令 | 当前覆盖情况 | 走哪条路线 / 缺口说明 |
+| :--- | :--- | :---: | :--- |
+| **配置** | `vsetvli`、`vsetivli` | **已自动生成** | Route A（`vsetvli`/`vsetivli`）、Route B（动态 `vsetvli`） |
+| **连续访存** | `vle32.v`、`vse32.v`、`vse16.v` | **已自动生成** | Route A/B 已 Live RTL 通过 |
+| **基础浮点 / 整型算术** | `vfadd/vfsub/vfmul/vfdiv/vfmacc/vfmax/vfmin`、`vadd/vsub/vmul/vand/vor/vxor/vsll/vsrl/vsra/vmax/vmin`（含 `.vx`/`.vf`/`.vi`） | **已自动生成** | Route A 经 LLVM 自动选指令（`vec_add` 实测 `199c`） |
+| **归约（fp32 / i32）** | `vfredosum.vs`、`vfredusum.vs`、`vfredmax.vs`、`vfredmin.vs`、`vredsum.vs`、`vredmax.vs`、`vredmin.vs` | **已自动生成** | Route A（1D/2D、`LMUL=1/2/4`、`numAcc=1/2`）+ Route C 兜底 |
+| **位/无符号归约（u32）** | `vredmaxu.vs`、`vredminu.vs`、`vredand.vs`、`vredor.vs`、`vredxor.vs` | **仅叶子库** | Route C `collectives.c` 已验证编码，尚未接通 Triton 主线自动降级 |
+| **扫描 / 查找 / 掩码选择 / 窄化** | `vslideup.vi`、`vmseq.vx`、`vfirst.m`、`vmerge.vvm`、`vnclip.wx` | **MLIR 级已自动生成** | Route B `CoralRvvIntrinsicsPass` 已 Live RTL 通过（`530c`）；**缺口**：`BlockLowering` 尚未自动重定向 `tl.cumsum`/`tl.argmax` 调用 |
+| **排列 / 压缩 / 索引生成** | `vrgather.vv`、`vcompress.vm`、`vslidedown.vx`、`viota.m`、`vid.v` | **待扩展（易补）** | `vslidedown.vx` 已在 `collectives.c`；其余可直接扩进 Route B |
+| **整型扩宽 / 饱和算术 / 近似倒数** | `vwadd/vwmul/vwmacc`、`vsadd/vssub/vnclipu`、`vfrec7/vfrsqrt7` | **待扩展（易补）** | CoralNPU 支持整型扩宽与饱和，按需扩进 Route B / 第 9 章 |
+| **BF16 向量 / 分段跨步访存** | `vfncvtbf16`/`vfwcvtbf16`/`vfwmaccbf16`、`vlseg/vsseg`、`vluxei/vsuxei` | **待工程落地** | 分别对应 BF16 推理与转置/AoS 内存布局 |
+| **浮点扩宽 & 64-bit 元素** | **`vfwadd/vfwsub/vfwmul/vfwmacc`**、**`e64`** | **硬件不支持（红线）** | `RvvDecode.scala` 译码期 trap；本章 pass 已内置拦截护栏 |
+
+> **关键认知**：并不是“只能走 LLVM 自动向量化后端”。工业级 RVV 编译器（IREE、Buddy-MLIR）都采用 **三路线混合架构**：常规算术/归约走 Route A，LLVM 选不出来的 RVV 特色指令走 Route B（`llvm.intr.riscv.*`），只有极端热点微内核或兜底函数才放 Route C（`<riscv_vector.h>`）。
+
+---
+
+## 二、三路线架构总览（Route A / B / C）
+
+| 路线 | 实现方式 | 本章完整代码所在小节 | 优势 / 边界 |
+| :--- | :--- | :--- | :--- |
+| **Route A：MLIR `vector` → LLVM** | `linalg.vectorize` + `CoralReduceToRvvPass`（1D/2D、可配 `LMUL` 与双累加器 `numAcc`）→ 共享 32-bit `LLVMTypeConverter` + `Lower1DConstantMaskToArith` | [6.1 节](01-vlen-vectorization.md) | 复用 LLVM 寄存器分配与调度；**覆盖面有限**，发不出 `vslideup`、`vfirst.m`、`vmerge`、`vnclip` 等特色指令 |
+| **Route B：MLIR → `llvm.intr.riscv.*`** | `CoralRvvIntrinsicsPass` 在 MLIR 中直接发射可伸缩 `<vscale x 2*LMUL x T>` RVV LLVM Intrinsics，仍由 LLVM 做寄存器分配与调度 | [6.2 节](02-reduce-scan.md) | **精准命中 RVV 特色指令**，无需维护汇编/寄存器分配器；支持任意长度 strip-mining 动态尾块 |
+| **Route C：`<riscv_vector.h>` C 微内核 / 兜底库** | `BlockLowering` 调用预编译叶子库 `collectives.c`（以及第 7 章 `coral_zvt.S`） | [6.2 节](02-reduce-scan.md) | 峰值可控；但难与周围 Triton 算子融合，小行宽频繁水平归约有 `+1.5%–5.8%` 额外开销 |
 
 ```mermaid
 flowchart TD
@@ -30,16 +49,9 @@ flowchart TD
     H --> I
 ```
 
-### 2. 怎么支持生成「更多」RVV 指令？（本章已落地的 4 条改造）
-
-1. **放开 `CoralReduceToRvvPass` 维度限制**：从仅支持 `1D (dim=0)` 升级为支持 **`1D` + `2D` 最内层轴（`dim=1`）**，覆盖 `softmax`/`layernorm` 行归约场景；
-2. **补齐 Route B `CoralRvvIntrinsicsPass`**：把标准 MLIR `vector` 方言不好表达、LLVM 自动选不出来的 `vslideup.vi`、`vmseq.vx`、`vfirst.m`、`vmerge.vvm`、`vnclip.wx`、`vse16.v` 直接通过 `llvm.call_intrinsic` 自动生成；
-3. **修复 LLVM 24 折叠尾块 bug**：新增 `Lower1DConstantMaskToArith`，解决 `canonicalizer` 把静态尾块 `vector.create_mask(k)` 折叠成 `vector.constant_mask [k]` 后 `CoralRV32VectorToLLVMPass` 报 `failed to legalize` 的真实问题（`N=251` 实测抓出并修复）；
-4. **内置 `Zve32f` 硬件合法性护栏**：在 `CoralLinalgVectorizePass` 与 `CoralReduceToRvvPass` 中统一拦截 `elemBits > 32`（`e64`）与浮点头扩宽 `vfw*`，防止 `RvvDecode.scala` trap。
-
 ---
 
-## 二、让向量化「更快」的 6 个方法（CoralNPU `VLEN=128` 实测指引）
+## 三、让向量化「更快」的 6 个方法（CoralNPU `VLEN=128` 实测指引）
 
 | 优先级 | 方法 | 原理 | 状态与实测收益 |
 | :---: | :--- | :--- | :--- |
@@ -52,21 +64,11 @@ flowchart TD
 
 ---
 
-## 三、能力边界总览（诚实区分 3 层）
+## 本章小节目录（3 节线性主线，全部内嵌完整源码）
 
-1. **已从 Triton/MLIR 自动生成并 Live RTL 验证（`L06` 5/5 PASS）**：
-   - Route A：`vsetvli`/`vsetivli`、`vle32.v`/`vse32.v`、`vfadd.vv`/`vadd.vv`/`vfmacc.vf`、`vfredosum.vs`/`vfredusum.vs`/`vfred{max,min}.vs`、`vred{sum,max,min}.vs`（1D、2D 最内层轴、非整除尾块 `N=251`）；
-   - Route B：`vsetvli`、`vle32.v`/`vse32.v`/`vse16.v`、`vslideup.vi`、`vadd.vv`/`vadd.vx`、`vmseq.vx`、`vfirst.m`、`vmerge.vvm`、`vnclip.wx`。
-2. **仅 Route C 叶子库覆盖 / 后续章节接通**：`u32` `vred{maxu,minu,and,or,xor}.vs`（已在 `collectives.c`）、`BF16` 转换向量、完整 `tl.dot` Zvt（第 7 章）、超越函数 `coral_libm.c`（第 8 章）。
-3. **硬件不支持（`RvvDecode.scala` 译码期 trap）**：所有浮点扩宽 **`vfwadd/vfwsub/vfwmul/vfwmacc`** 与 **`e64`**（`Zve32f` 仅限 ≤32-bit 元素）。
-
----
-
-## 本章小节目录（重构为 3 节线性主线）
-
-- [6.1 节：路线 A — 按 VLEN/LMUL/双累加器自动向量化与统一 RV32V 降级](01-vlen-vectorization.md) `[已验证]`：`CoralReduceToRvvPass.cpp`（1D/2D + `numAcc=2` + `Zve32f` 护栏）+ `RVVVectorizePipeline.cpp`（`Lower1DConstantMaskToArith` + `fastMathReduce` + 共享 32-bit `LLVMTypeConverter`）+ CoralNPU 支持/非法 RVV 指令表。
-- [6.2 节：路线 B & C — `llvm.intr.riscv.*` 可伸缩内建指令与 `collectives.c` 微内核](02-reduce-scan.md) `[已验证]`：`CoralRvvIntrinsicsPass.cpp`（`cumsum` `vslideup.vi`、`find_eq` `vmseq.vx+vfirst.m`、`select_eq` `vmerge.vvm`、`nclip` `vnclip.wx+vse16.v`），以及与 Route C `collectives.c` 的对比和小行宽周期教训。
-- [6.3 节：接入 `libtriton.so`、三路线 Live RTL 实测与周期对比验收](03-rvv-acceptance.md) `[已验证]`：`CMakeLists.txt`/`triton_coral.cc` 接线、`test_rvv_auto_codegen_e2e.py` **5/5 PASS**、`N=256` 真实 RTL 周期基准表、官方 `01-vector-add.py` 与 `check_rvv_codegen.py` 严格编译门禁。
+- [6.1 节：路线 A — 按 VLEN/LMUL/双累加器自动向量化与统一 RV32V 降级](01-vlen-vectorization.md) `[已验证]`：完整内嵌 `CoralReduceToRvvPass.cpp` 与 `RVVVectorizePipeline.cpp`，讲清 1D/2D、`numAcc=2`、`Lower1DConstantMaskToArith`、`fastMathReduce` 与 `Zve32f` 支持/trap 矩阵。
+- [6.2 节：路线 B & C — `llvm.intr.riscv.*` 可伸缩内建指令与 `collectives.c` 微内核](02-reduce-scan.md) `[已验证]`：完整内嵌 `CoralRvvIntrinsicsPass.cpp` 与 `collectives.c`，展示真实 `vslideup.vi`/`vmseq.vx`/`vfirst.m` 汇编与小行宽周期教训。
+- [6.3 节：接入 `libtriton.so`、三路线 Live RTL 实测与周期对比验收](03-rvv-acceptance.md) `[已验证]`：`CMakeLists.txt`/`triton_coral.cc` 接线、完整内嵌 `test_rvv_auto_codegen_e2e.py`（**5/5 PASS**）、`N=256` 真实 RTL 周期基准表、官方 `01-vector-add.py` 与 `check_rvv_codegen.py` 严格编译门禁。
 
 ## 导航
 

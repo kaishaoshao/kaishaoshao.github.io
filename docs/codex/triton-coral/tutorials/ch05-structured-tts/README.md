@@ -70,10 +70,10 @@ Bufferized Linalg (全部变成 memref 视图)
 先完成本章的窄路径。用同一个 Triton 输入核对 Linalg 的运算语义、MemRef 的地址范围和 RV32 回读。第 6 章在布局与掩码已经显式化之后接向量转换。第 7 章在通用循环展开之前选择矩阵设备调用，并复用第 5 章的 MemRef/ABI 桥接。第 6、7 章的 RVV 指令检查与 Zvt 微内核自检可以提前单独跑。
 
 > **动手边界（初学者必看）**：
-> - **你要写进 `triton-coral/` 的主线代码**：`TritonStructured`（6-Op `tts` 方言）、`PtrAnalysis`、`StructuredToMemref` 与 `StandardPipeline`（见 5.1–5.5）；
-> - **仅供对照/独立验证的 `examples/ch05/`**：`check_tts_dialect.py`（5 个 C++ 文件的 LLVM 24 编译检查）与 `run.py`（宿主机/可选 QEMU 的 7 项结构化 IR 参考回归）。
+> - **正式主线代码（全部已合入 `third_party/coral/`）**：6-Op `tts` 方言、`PtrAnalysis`、`TritonToStructuredPass`、`StructuredToMemref` 与 `StandardPipeline`（详见 **[examples/ch05/README.md](../../examples/ch05/README.md)**）；
+> - **已从正文剥离/折叠的旧原型**：`strided_lowering.py`、`loop_lowering.py`、`transpose_lowering.py`、`structured.py`、`strided_entry.c` 等早期 Python 模板替换脚本仅保留在 `examples/ch05/` 供归档对照，**不参与正式 `triton-coral` 编译**。
 
-## 当前真实串联流水线与自动分派原理（`coral-tutorial-v1 @ a340cda660`）
+## 当前真实串联流水线与自动分派原理（`coral-tutorial-v1 @ 579f898286`）
 
 > 第 5 章是第 6 章（RVV 自动向量化）和第 7 章（Zvt 矩阵串联）的**共同地基**。当前后端默认启用 **`CORAL_PIPELINE=auto`**，先由零开销 C++ 预检函数 **`coral.can_run_structured(mod)`** 决定是否进入 `structured` 管线：
 
@@ -111,12 +111,12 @@ flowchart TD
 
 ## 本章小节目录
 
-- [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](01-tts-subset.md) `[待工程落地]`：完整定义并校验 `tts.make_tptr` / `load` / `store` / `get_structured_state` / `gather` / `scatter` 六大操作与注册接口。
-- [5.2 节：分析二维指针的基址、偏移、步长和有效范围](02-stride-layout.md) `[待工程落地]`：从 TTIR 提取二维矩阵的基址、动态偏移、步长与有效视图。
-- [5.3 节：让循环状态与运行时分支保持源语义](03-loop-dynamic-branch.md) `[待工程落地]`：用 SCF `iter_args` 与动态分支保持跨迭代累加与地址步进语义。
-- [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md) `[待工程落地]`：用 `linalg.generic` 的索引映射表达列广播与静态转置。
-- [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](05-bufferization-llvm.md) `[待工程落地]`：完成 One-Shot Bufferize、DTCM scratch 预算检查与 RV32 LLVM 降级。
-- [5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md) `[待工程落地]`：把标量/一维与二维用例统一到结构化流水线并通过 G4 门禁。
+- [5.1 节：实现完整 6-Op tts 结构化方言（对标 triton-shared）](01-tts-subset.md) `[已验证]`：完整定义并注册 `tts.make_tptr` / `load` / `store` / `get_structured_state` / `gather` / `scatter`。
+- [5.2 节：分析二维指针的基址、偏移、步长和有效范围](02-stride-layout.md) `[已验证]`：聚焦 C++ `PtrAnalysis.{h,cpp}` 与 `StructuredBuilders.cpp`（已折叠旧 `strided_lowering.py` 原型）。
+- [5.3 节：让循环状态与运行时分支保持源语义](03-loop-dynamic-branch.md) `[部分已验证]`：聚焦 `scf.for`/`iter_args` 与 `ResolveStructuredState.cpp`（已折叠旧 `loop_lowering.py` 原型）。
+- [5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md) `[已验证]`：聚焦 `linalg.generic` 索引映射与 `StaticTransposeLowering.cpp`（已折叠旧 `transpose_lowering.py` 原型）。
+- [5.5 节：完成 Bufferization、资源检查及 LLVM 降低](05-bufferization-llvm.md) `[已验证]`：聚焦 `StructuredToMemref.{h,cpp}`、`StandardPipeline.cpp` 与 `CoralBarePtrWrapperPass`（已折叠旧 `strided_entry.c` 原型）。
+- [5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md) `[已验证]`：聚焦真实 `CORAL_PIPELINE=auto` / `structured` 主线（`2.14×–2.39×` Live RTL）与 `TritonToStructured.h`。
 
 ## 导航
 

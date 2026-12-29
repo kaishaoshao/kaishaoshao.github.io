@@ -131,53 +131,12 @@ out=/tmp/coral-ch05
 
 手写示例中的静态 shape 只用于观察基本行为。生产 lowering 仍需传递运行时布局和读写范围，并在目标 verifier 与镜像装载前发现容量超限。
 
-## 完整的 Coral ABI 到 MemRef 包装
+<details>
+<summary>归档：早期 C 入口包装原型（<code>strided_entry.c</code>，非正式主线）</summary>
 
-下方代码用于 5.6 的 stride 回读实验。该实验的内部函数是 `strided_bias`，由 5.6 runner 生成，具有与此包装一致的 MemRef 参数和 void 返回类型。用 runner 生成的 RV32 对象链接，即可验证裸机帧、内部描述符与返回数据。文件依赖第 4 章已验证的 `task_abi.h`。
+早期演示中，[strided_entry.c](../../examples/ch05/strided_entry.c) 专门用于桥接手写模板 `strided-bias.mlir` 的 memref 描述符参数。正式 `triton-coral` 主线已由 **`CoralBarePtrWrapperPass`**（见 [5.6 节 `TritonToStructured.h`](06-converge-structured.md#完整头文件-tritontostructuredh)）与 `entry_codegen.py` 在 LLVM IR 层自动完成扁平指针包装，不再需要手写 `strided_entry.c`。
 
-### `strided_entry.c`
-
-```c
-#include <stdint.h>
-#include "task_abi.h"
-
-_Static_assert(sizeof(uintptr_t) == 4, "expected RV32 addresses");
-_Static_assert(sizeof(NcKernelArgs) == 68, "expected Coral ABI v2");
-
-// These are the flattened MemRef-to-LLVM arguments, in descriptor order.
-extern void strided_bias(const int32_t *x_alloc, const int32_t *x_data,
-                         int32_t x_offset, int32_t x_rows, int32_t x_cols,
-                         int32_t x_row_stride, int32_t x_col_stride,
-                         const int32_t *b_alloc, const int32_t *b_data,
-                         int32_t b_offset, int32_t b_cols, int32_t b_stride,
-                         int32_t *y_alloc, int32_t *y_data, int32_t y_offset,
-                         int32_t y_rows, int32_t y_cols, int32_t y_row_stride,
-                         int32_t y_col_stride, int32_t m, int32_t n, int32_t pid);
-
-void kernel_entry(const void *frame) {
-  const NcKernelArgs *args = frame;
-  if (args->abi != 2u || args->size != sizeof(*args) || args->core_id != 0u)
-    return;
-
-  const uint32_t m = args->scalars[0], n = args->scalars[1];
-  const uint32_t sx = args->scalars[2], sy = args->scalars[3];
-  const uint32_t pid = args->program_id[0];
-  if (!m || !n || sx < n || sy < n || m > INT32_MAX / sx || m > INT32_MAX / sy
-      || pid > INT32_MAX / 4u || !args->done
-      || ((args->bindings[0] | args->bindings[1] | args->bindings[2] | args->done) & 3u))
-    return;
-
-  // The host verifies allocations, disjoint ranges and buffer lifetimes before launch.
-  const int32_t *x = (const int32_t *)(uintptr_t)args->bindings[0];
-  const int32_t *bias = (const int32_t *)(uintptr_t)args->bindings[1];
-  int32_t *y = (int32_t *)(uintptr_t)args->bindings[2];
-  strided_bias(x, x, 0, m, n, sx, 1, bias, bias, 0, n, 1,
-               y, y, 0, m, n, sy, 1, m, n, pid);
-
-  __asm__ volatile("fence rw,rw" ::: "memory");
-  *(volatile uint32_t *)(uintptr_t)args->done = 1u;
-}
-```
+</details>
 
 ## 可选进阶优化：DTCM 约束 Tiling 与静态内存复用（Pass 2 & Pass 3）
 
@@ -186,15 +145,6 @@ void kernel_entry(const void *frame) {
 2. **基于存活区间的静态 Arena 复用（Bufferization 之后）**：[CoralStaticMemoryPlanner.cpp](../../examples/ch08/passes/CoralStaticMemoryPlanner.cpp) 用 First-Fit 区间着色把互不重叠的 `memref.alloc` 改写为单一静态 `memref.alloca` + `memref.view`——实测 4 阶段 4 KiB 流水缓冲峰值从 `16,384 B → 8,192 B`（**−50.0%**），**`malloc` 调用 `4 → 0`**，RV32 指令 `90 → 63`（**−30.0%**）。
 
 完整实测 IR 与验证命令见 [8.5 节：单核编译器进阶优化总览](../ch08-single-core-coverage/05-single-core-optimizations.md)。
-
----
-
-## 导航
-
-- 上一节：[5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md)
-- 下一节：[5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md)
-- 返回本章：[本章目录](README.md)
-- 返回：[全书总目录](../../README.md)
 
 ### 关联验证脚本
 
@@ -222,3 +172,12 @@ std::unique_ptr<Pass> createStructuredToMemrefPass();
 
 #endif // CORAL_STRUCTURED_TO_MEMREF_H
 ```
+
+---
+
+## 导航
+
+- 上一节：[5.4 节：把二维计算和转置表示为 Tensor/Linalg 操作](04-linalg-tensor.md)
+- 下一节：[5.6 节：接通结构化编译与 core0 验收](06-converge-structured.md)
+- 返回本章：[本章目录](README.md)
+- 返回：[全书总目录](../../README.md)

@@ -628,7 +628,7 @@ std::unique_ptr<Pass> createCoralReduceToRvvPass(int64_t vlenBits, int64_t lmul)
 
 ## 5. 验证
 
-无需安装 QEMU 7.2，直接运行 [6.3 节 `check_rvv_codegen.py`](03-rvv-instructions.md#c-无需-rvv-qemu-的独立编码链接与-c-编译自检推荐)：
+无需安装 QEMU 7.2，直接运行 [6.3 节 `check_rvv_codegen.py`](03-rvv-acceptance.md#b-辅助校验18-指令编码与-qemu)：
 
 ```bash
 python3 -B docs/codex/triton-coral/examples/ch06/check_rvv_codegen.py \
@@ -642,6 +642,6 @@ python3 -B docs/codex/triton-coral/examples/ch06/check_rvv_codegen.py \
 ## 导航
 
 - 上一节：[6.1 节：按目标 VLEN 和动态 VL 分段向量化](01-vlen-vectorization.md)
-- 下一节：[6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](03-rvv-instructions.md)
+- 下一节：[6.3 节：接入主线、端到端生成标准 RVV 与验收](03-rvv-acceptance.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

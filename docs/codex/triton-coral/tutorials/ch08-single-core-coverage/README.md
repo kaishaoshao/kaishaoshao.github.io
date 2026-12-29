@@ -4,7 +4,7 @@
 
 > **可运行性**：`examples/ch08/` 的 19 项 RV32/QEMU 参考可直接运行；G9 的正式验收需要正式编译器、AOT/JIT 与设备证据。
 >
-> **本章定位**：阶段号说明：保留 `S9` 阶段编号作为进入多级存储和多核前的单核总验收门禁。原 8.3 官方 FP32 Vector Add 已合并升级到 [6.4 节](../ch06-vector-rvv/04-official-vector-add-rvv.md)；8.1/8.3/8.3 提供独立 RV32/宿主叶函数参考验证。
+> **本章定位**：阶段号说明：保留 `S9` 阶段编号作为进入多级存储和多核前的单核总验收门禁。原 8.3 官方 FP32 Vector Add 已合并升级到 [6.3 节](../ch06-vector-rvv/03-rvv-acceptance.md)；8.1/8.3/8.3 提供独立 RV32/宿主叶函数参考验证。
 
 > **动手边界（初学者必看）**：
 > - **你要写进 `triton-coral/` 的主线代码**：`libcoral_math.a`（8.1/8.3）、ABI v4 参数帧、`flaggems_adapter.py` 与 `examples/ch08/passes/` 下 8 个单核 MLIR 优化 Pass（8.5）；
@@ -16,7 +16,7 @@
 
 | 官方教程算子 | 编译 / RTL 状态 | 实测结果（`elf / max_err / cycles / insns`） |
 | --- | --- | --- |
-| `01-vector-add.py`（`add_kernel`） | **PASS（Live RTL, RVV）** | `N=37`: `5484 B` / `0` / **`439` cycles** / `315` insns（相对 scalar 最高 **5.82×**，见 6.4 节） |
+| `01-vector-add.py`（`add_kernel`） | **PASS（Live RTL, RVV）** | `N=37`: `5484 B` / `0` / **`439` cycles** / `315` insns（相对 scalar 最高 **5.82×**，见 6.3 节） |
 | `02-fused-softmax.py`（`softmax_kernel`） | **PASS（Live RTL）** | `3×17`: `10240 B` / **`1.03e-07`** / `21874` cycles / `14155` insns（接 `coral_libm.c` + 1D `scf.for`/`tt.reduce`） |
 | `03-matrix-multiplication.py`（`matmul_kernel`） | **PASS（Live RTL）** | `16×16×16`: `14844 B`（`.text=5888 B <= 8 KiB`, `.bss=9096 B`） / **`0.00e+00`** / 标量 `114051` → **RVV `vfmacc.vf` `66522` cycles（1.71×）** / `48193` insns（`-Oz -fno-unroll-loops`） |
 | `04-low-memory-dropout.py`（`_dropout`） | **PASS（Live RTL, RVV）** | `ch08/core0_gallery.py` 4/4 全绿（`vector.add.b64/b128`、`dropout.mask`、`pdl.disabled`） |

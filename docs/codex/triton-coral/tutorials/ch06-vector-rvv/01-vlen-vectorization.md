@@ -329,7 +329,7 @@ void addCoralVectorToRVVLLVM(PassManager &pm,
 
 ## 4. 核对 lowering 与设备证据
 
-[collectives.c](../../examples/ch06/collectives.c) 给出了可安全静态链接的 RV32 RVV 分段实现。用 [6.3 的脚本](03-rvv-instructions.md#2-编译运行并检查指令) 核对 18 条 RVV 指令编码与 `entry.o` 无冲突链接。第 6.1 节的 MLIR 例子仍用于观察任意 mask 怎样变成 LLVM masked intrinsic。
+[collectives.c](../../examples/ch06/collectives.c) 给出了可安全静态链接的 RV32 RVV 分段实现。用 [6.3 的脚本](03-rvv-acceptance.md) 核对 18 条 RVV 指令编码与 `entry.o` 无冲突链接。第 6.1 节的 MLIR 例子仍用于观察任意 mask 怎样变成 LLVM masked intrinsic。
 
 按 [第一次运行](../../README.md#第一次运行) 设置环境。
 
@@ -342,13 +342,30 @@ rg 'llvm\.intr\.masked\.(load|store)' "$CORAL_TEST_OUT/masked-copy-llvm.mlir"
   --case S5.reduce_sum.n37 --case S5.scan --output "$CORAL_TEST_OUT/s5-vector"
 ```
 
-第一组命令应看到 LLVM masked load 和 store。若后续 lowering 需要同时传递 mask 和有效向量长度，可查看 LLVM `llvm.vp.*` 对应操作。手写的 `vector<8xi32>` 只用于观察语义，后端根据 VLEN 和实际 `vl` 生成分段代码。第二组命令生成现有 37 元素用例的 TTIR。调试后端时可另做非连续 mask 对照。在输出的未选 lane 和尾部预填哨兵值，检查只有选中的位置被写回；同时检查访存轨迹或边界保护，防止被屏蔽的地址实际发生读取。设备指令证据与 CoralNPU 真实支持的 RVV 指令总表见 [6.3](03-rvv-instructions.md)。
+第一组命令应看到 LLVM masked load 和 store。若后续 lowering 需要同时传递 mask 和有效向量长度，可查看 LLVM `llvm.vp.*` 对应操作。手写的 `vector<8xi32>` 只用于观察语义，后端根据 VLEN 和实际 `vl` 生成分段代码。第二组命令生成现有 37 元素用例的 TTIR。调试后端时可另做非连续 mask 对照。在输出的未选 lane 和尾部预填哨兵值，检查只有选中的位置被写回；同时检查访存轨迹或边界保护，防止被屏蔽的地址实际发生读取。设备指令证据与 CoralNPU 真实支持的 RVV 指令总表见 [6.3](03-rvv-acceptance.md)。
 
 ## 可选进阶优化：面向 RVV 单位步长的循环交换（Pass 6）
 
 在进入 `CoralLinalgVectorizePass` 之前，若 2D `linalg.generic` 沿列遍历行主序张量，RVV 后端只能发射低效跨步加载 `vlse32.v`。挂接 [CoralLoopInterchangePass.cpp](../../examples/ch08/passes/CoralLoopInterchangePass.cpp) 按 stride-1 打分并调用 `linalg::interchangeGenericOp()` 后，实测 `32×32×i32` 列主序加法 **`vlse32.v` 从 `2 → 0`（−100%）、转为连续 `vle32.v`（`0 → 2`）**，RV32V 指令数从 `70 → 60`（**−14.3%**），详见 [8.5 节第 7 节](../ch08-single-core-coverage/05b-opt-layout-pipelining-interchange.md#7-优化六面向-rvv-单位步长的循环交换coralloopinterchangepasscpp)。
 
 ---
+
+## CoralNPU 真实支持 vs 非法 RVV 指令映射总表
+
+下面这张表直接对照 CoralNPU RTL 仓库 `hdl/chisel/src/coralnpu/flags.bzl`、`rvv/RvvAlu.scala` 与 `rvv/RvvDecode.scala` 整理。`rvv_core_mini_axi_sim`（`coral-rvv-sim`）构建参数为 **`-DVLEN_128 -DZVE32F_ON --enableRvv=True --enableFloat=True --enableZfbfmin=True --enableVectorBf16=True`**：
+
+| 指令类别 | CoralNPU 真实支持指令（`RvvAluOp` / `RvvDecode`） | 对应 Triton / MLIR 算子 | 第 6 章校验覆盖 |
+| --- | --- | --- | --- |
+| **配置与访存** | `vsetvli` / `vsetivli` / `vle*.v` / `vse*.v`、unit-stride / strided / indexed 访存 | `tt.load` / `tt.store` / `vector.maskedload` | `vsetvli`、`vle32.v`、`vse32.v`（已验证） |
+| **整数算术与饱和** | `vadd` / `vsub` / `vrsub`、`vsadd(u)` / `vssub(u)` / `vsmul`、`vadc` / `vmadc` / `vsbc` / `vmsbc` | `arith.addi` / `subi`、饱和运算 | `vadd.vv` / `vadd.vx`（已验证） |
+| **极值与位运算** | `vmin(u)` / `vmax(u)`、`vand` / `vor` / `vxor` | `arith.minsi`/`maxsi`/`andi`/`ori`/`xori` | 通过 `vred*` 覆检，逐 lane 待 Ch08/09 扩测 |
+| **移位与窄化/量化** | `vsll` / `vsrl` / `vsra` / `vssrl` / `vssra`、`vnsrl` / `vnsra`、`vnclip(u)` | 移位、QDQ INT8 饱和窄化（见 [9.2 节](../ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md)） | 第 9 章进阶覆盖 |
+| **掩码与比较** | `vmseq` / `vmsne` / `vmslt(u)` / `vmsle(u)` / `vmsgt(u)`、`vmerge` / `vmv` / `vmv{1,2,4,8}r` | `arith.cmpi` / `arith.select` / `tl.where` | `vmseq.vx`（已验证） |
+| **排列、滑移与掩码索引** | `vslideup` / `vslidedown`、`vrgather` / `vrgatherei16`、`vcpop` / `vfirst`、`vmsbf`/`vmsof`/`vmsif`/`viota`、`vcompress` | `tl.cumsum`、`tl.argmax`/`argmin`、非零统计 | `vslideup.vx`、`vslidedown.vx`、`vfirst.m`（已验证） |
+| **整数归约** | `vredsum` / `vredmax(u)` / `vredmin(u)` / `vredand` / `vredor` / `vredxor`、`vwredsum(u)` | `tl.sum` / `tl.max` / `tl.min` / 位归约 | **8 种 `vred*` 全部已验证** |
+| **单精度浮点向量（`Zve32f`）** | 标准 `vfadd`/`vfsub`/`vfmul`/`vfmadd` 等、`vfredusum` / `vfredosum` / `vfredmax` / `vfredmin` | FP32 `tl.sum` / `tl.max` / `tl.min` / 逐元素 | `vfadd.vv`、`vfredosum.vs`、`vfredmax.vs`、`vfredmin.vs`（已验证） |
+| **BF16 向量（`enableVectorBf16=True`）** | `vfncvtbf16` / `vfwcvtbf16` / `vfwmaccbf16` | BF16 混合精度转换与累加 | Ch07/Ch08 扩展范围 |
+| **译码期非法（会 trap！）** | **`vfwadd` / `vfwsub` / `vfwmul` / `vfwmacc` / `vfwnmacc` / `vfwmsac` / `vfwnmsac`**（未实现的宽化浮点）及 64-bit `e64`（`Zve32*` 仅限 ≤32-bit 元素） | **严禁发射！** 若需更高精度请用标量或分段软件实现 | `RvvDecode.scala` `isIllegalFloat()` |
 
 ## 导航
 

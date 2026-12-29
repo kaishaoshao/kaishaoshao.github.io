@@ -82,7 +82,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 
 `report_dir` 设为该次运行的 `Evidence:` 目录。确认选择结果包含单核矩阵、RVV/Zvt 同会话和扩展语法的 AOT/JIT。新覆盖项有代表测试和对应证据后，再关闭它的待补记录。`--list` 只检查用例集合。完整执行会保存 `g9.json`。逐行检查 `missing_cases` 和 `pending`。`--require-g9` 在任一项未关闭时返回非零。通过后进入 [ch10 core0 多级存储](../ch10-single-core-memory/01-region-resource-model.md)。
 
-实现练习见 [6.4 官方 Vector Add（标量/RVV）](../ch06-vector-rvv/04-official-vector-add-rvv.md)、[8.3 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md) 和 [8.3 FP16 点积与 Attention](04-fp16-dot-and-attention.md)。完成各自的构建、数值和设备断言后回到本节验收。
+实现练习见 [6.3 官方 Vector Add（标量/RVV）](../ch06-vector-rvv/03-rvv-acceptance.md)、[8.3 Softmax、Dropout 与 LayerNorm](03-softmax-dropout-layernorm.md) 和 [8.3 FP16 点积与 Attention](04-fp16-dot-and-attention.md)。完成各自的构建、数值和设备断言后回到本节验收。
 
 ## 5. 用官方 python/tutorials 交叉检查
 
@@ -90,7 +90,7 @@ python3 /tmp/coral-check-g9.py "$report_dir/g9.json"
 
 | 官方教程 | 可作为 Coral 用例的部分 | 正式接入仍要解决的问题 |
 | --- | --- | --- |
-| 01 Vector Add | FP32 加法、空 Grid、跨 block 尾部、保护区 | 已由第 2.4–3.1 主线原生覆盖，[6.4 节](../ch06-vector-rvv/04-official-vector-add-rvv.md)（`--mode scalar` 学完第 4 章即可提前跑，`--mode rvv` 在第 6 章验收）直接核对 BLOCK 64/128 的真实 ELF 与数值结果。 |
+| 01 Vector Add | FP32 加法、空 Grid、跨 block 尾部、保护区 | 已由第 2.4–3.1 主线原生覆盖，[6.3 节](../ch06-vector-rvv/03-rvv-acceptance.md)（`--mode scalar` 学完第 4 章即可提前跑，`--mode rvv` 在第 6 章验收）直接核对 BLOCK 64/128 的真实 ELF 与数值结果。 |
 | 02 Fused Softmax | 长度 1、非 2 的幂、带 padding 的行、多个逻辑 program 处理不同的行 | `expf` 已在 [8.1 节](01-type-op-extension.md) 收口到 `libcoral_math.a`，[8.3 节](03-softmax-dropout-layernorm.md) 提供行归约与验证闭环；宿主的 SM/warp/寄存器估算由本节 `flaggems_adapter.py` 替换为 Coral DTCM 配置。 |
 | 03 Matrix Multiplication | FP16 输入、FP32 累加、FP16 输出、融合激活及 M/N/K 尾块 | INT8 Zvt 不能替代 FP16 签核；[8.5 节](04-fp16-dot-and-attention.md) 已给出 `HalfMatmul.c` FP16 软件路径并接入 `coral.tile_mma`，待补设备端全量 RTL 回归与 FP8 契约登记。 |
 | 04 Low-memory Dropout | 显式 mask、Philox seeded dropout、不同 block 划分下同 seed 的一致性 | 需要 FP32 除法、比较/select、32 位乘积的高位和随机数转换；核对同一 seed/offset 的输出。 |

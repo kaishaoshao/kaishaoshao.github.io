@@ -2,7 +2,7 @@
 
 ## 1. 这节课做什么
 
-在 [6.4 节官方 Vector Add（标量/RVV）](../ch06-vector-rvv/04-official-vector-add-rvv.md) 的浮点有掩码访存基础上，引入归约、数学函数和随机数。先用 RV32 设备叶函数核对语义，之后在 Linalg/Vector 保留归约结构，按目标能力做 fusion、分块和 RVV 降级。
+在 [6.3 节官方 Vector Add（标量/RVV）](../ch06-vector-rvv/03-rvv-acceptance.md) 的浮点有掩码访存基础上，引入归约、数学函数和随机数。先用 RV32 设备叶函数核对语义，之后在 Linalg/Vector 保留归约结构，按目标能力做 fusion、分块和 RVV 降级。
 
 | 官方源码 | 首版工作 |
 | --- | --- |

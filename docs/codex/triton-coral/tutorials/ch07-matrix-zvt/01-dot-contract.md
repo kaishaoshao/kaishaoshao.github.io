@@ -149,7 +149,7 @@ void addCoralDotPatterns(mlir::TypeConverter &converter,
 
 ## 导航
 
-- 上一节：[6.3 节：把设备指令证据纳入向量阶段的累计验收](../ch06-vector-rvv/03-rvv-instructions.md)
+- 上一节：[6.3 节：接入主线、端到端生成标准 RVV 与验收](../ch06-vector-rvv/03-rvv-acceptance.md)
 - 下一节：[7.2 节：实现 `coral` 目标计算方言与可验证的 `coral.tile_mma`](02-tile-representation.md)
 - 返回本章：[本章目录](README.md)
 - 返回：[全书总目录](../../README.md)

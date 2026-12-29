@@ -119,8 +119,7 @@
 ### [第 6 章：向量归约、前缀扫描与 RVV 指令生成](tutorials/ch06-vector-rvv/README.md)（阶段 S5）
 - [6.1 节：按目标 VLEN 和动态 VL 分段向量化](tutorials/ch06-vector-rvv/01-vlen-vectorization.md) `[待工程落地]`
 - [6.2 节：实现 sum/max、并列 argmax 与整数扫描](tutorials/ch06-vector-rvv/02-reduce-scan.md) `[待工程落地]`
-- [6.3 节：把设备指令证据与硬件支持矩阵纳入累计验收](tutorials/ch06-vector-rvv/03-rvv-instructions.md) `[待工程落地]`
-- [6.4 节：用 RVV 跑通 Triton 官方 `01-vector-add.py`（端到端收官）](tutorials/ch06-vector-rvv/04-official-vector-add-rvv.md) `[已验证]`
+- [6.3 节：接入主线、端到端生成标准 RVV 与验收](tutorials/ch06-vector-rvv/03-rvv-acceptance.md) `[已验证]`
 
 ### [第 7 章：单核矩阵语义与 Zvt](tutorials/ch07-matrix-zvt/README.md)（阶段 S8）
 - [7.0 节：从零理解 Zvt 矩阵扩展（最基础入门）](tutorials/ch07-matrix-zvt/00-zvt-basics.md) `[已验证]`
@@ -211,7 +210,7 @@ cat "$CORAL_TEST_OUT/s0/S0.frontend.0.ttir"
 | 3 | [ABI 坐标与 entry_codegen](tutorials/ch03-block-mask/00-abi-v2-program-context.md)、[完整 C++ BlockLowering](examples/ch03/BlockLowering.cpp)、[RTL 验收与边界](tutorials/ch03-block-mask/02-mask-grid-and-boundary.md) | 3.0–3.1 一次写完 C++ Pass 出裸机 ELF，3.2 复用 `rtl_transport.py` 在真实 Coral RTL 上验完 Mask、1D/3D Grid 与正负边界。 |
 | 4 | [完整 JIT compiler/driver/ABI 源码](examples/ch04/driver.py)（另含 [compiler.py](examples/ch04/compiler.py)、[run.py](examples/ch04/run.py)） | [4.4](tutorials/ch04-jit-runtime/04-jit-acceptance.md#2-本节验收覆盖矩阵) 用标准 `kernel[grid]` 回读，验证 v3 和缓存。 |
 | 5 | [真实 TTIR 的 stride 转换](examples/ch05/strided_lowering.py)、[C++ 构造器](examples/ch05/StructuredBuilders.cpp)、[标准 pass](examples/ch05/StandardPipeline.cpp)、[MemRef ABI wrapper](examples/ch05/strided_entry.c) | [5.6](tutorials/ch05-structured-tts/06-converge-structured.md#4-运行完整参考测试) 从 Triton 生成 IR，回读 RV32 二维输出。 |
-| 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/03-rvv-instructions.md#2-编译运行并检查指令) 核对两个 VLEN 与反汇编。 |
+| 6 | [RVV 归约和扫描 C 实现](examples/ch06/collectives.c)、[runner](examples/ch06/run.py) | [6.3](tutorials/ch06-vector-rvv/03-rvv-acceptance.md) 核对两个 VLEN 与反汇编。 |
 | 7 | [dot 契约](examples/ch07/dot_contract.py)、[coral 方言与 Lowering](examples/ch07/Coral.td)、[Zvt 微内核](examples/ch07/matmul.c)、[方言自检](examples/ch07/check_coral_dialect.py) | [7.2](tutorials/ch07-matrix-zvt/02-tile-representation.md) 编译校验 `coral.tile_mma`，[7.4](tutorials/ch07-matrix-zvt/04-single-core-matrix.md#3-运行参考代码与设备验收) 生成 Zvt ELF 并核对两组矩阵。 |
 | 8 | [扩展算子 C 实现](examples/ch08/extended.c)、[runner](examples/ch08/run.py)、[G9 设备汇总](examples/run_stage.py) | [8.1](tutorials/ch08-single-core-coverage/01-type-op-extension.md#运行扩展算子的参考源码) RV32/QEMU 回读 19 项。8.2 用实际设备报告跟踪完整单核覆盖。 |
 | 9 | [工业优化 Pass](examples/ch08/passes/CoralAscendOptPasses.cpp)、[RVV 归约基准](examples/ch09/rvv_vec_acc_bench.c)、[Roofline 模型](examples/ch08/coral_costmodel.py) | [9.2](tutorials/ch09-industrial-opt-patterns/02-rvv-and-zvt-deep-opt.md) 实测 RVV 动态指令 −80.8%；[9.4](tutorials/ch09-industrial-opt-patterns/04-roofline-costmodel-and-escape-hatch.md) 剪枝 10→2 组 Zvt 配置。 |

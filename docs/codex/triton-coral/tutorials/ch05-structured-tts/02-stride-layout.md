@@ -20,7 +20,7 @@ tts.make_tptr 如何把扁平指针算术还原成二维结构化窗口（例：
 
 | 修改位置 | 责任 |
 | --- | --- |
-| `third_party/coral/lib/TritonCoralToLLVM/` 的结构化转换组件 | 从 `tt.addptr` 向上查看 `tt.splat`、`tt.expand_dims`、广播和算术，识别 `base + row*stride + col`。 |
+| `third_party/coral/lib/Analysis/PtrAnalysis.cpp` 与 `third_party/coral/lib/Conversion/StructuredToMemref/` | 从 `tt.addptr` 向上查看 `tt.splat`、`tt.expand_dims`、广播和算术，识别 `base + row*stride + col`。 |
 | 同一组件的 mask 重写 | 从行和列的比较得到有效矩形。拿不到规则矩形时继续使用带掩码路径。 |
 
 ## 2. 写转换后必须形成的 strided view
@@ -110,7 +110,16 @@ Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
 
 ## 4.5 完整 C++ 指针与掩码分析（`PtrAnalysis.cpp`）
 
-为了不局限于手工模式匹配，教程在 [examples/ch05/PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h) 与 [examples/ch05/PtrAnalysis.cpp](../../examples/ch05/PtrAnalysis.cpp) 提供了完整的 `triton-shared` 风格逆向分析实现（已用 LLVM 24 `-Wall -Wextra -Werror` 编过）：
+为了不局限于手工模式匹配，教程提供了完整的 `triton-shared` 风格逆向分析实现（已用 LLVM 24 `-Wall -Wextra -Werror` 编过），请按以下真实路径放入 `triton-coral/`：
+
+| 教程参考文件 | `triton-coral` 目标路径 |
+| --- | --- |
+| [PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h) | **`third_party/coral/include/Analysis/PtrAnalysis.h`** |
+| [PtrAnalysis.cpp](../../examples/ch05/PtrAnalysis.cpp) | **`third_party/coral/lib/Analysis/PtrAnalysis.cpp`** |
+| [StructuredBuilders.cpp](../../examples/ch05/StructuredBuilders.cpp) | **`third_party/coral/lib/Conversion/StructuredToMemref/StructuredBuilders.cpp`** |
+| CMake 目标 | `third_party/coral/lib/Analysis/CMakeLists.txt`（`TritonCoralAnalysis` 静态库，`PUBLIC` 暴露 `include/Analysis` 与 `include/Dialect/TritonStructured`） |
+
+核心分析能力：
 
 - **`PtrState`（仿射指针状态）**：记录 `(source, sizes, strides, offsets, shape, order)`，通过 `addState()`（对应 `tt.addptr`/`arith.addi`）、`mulScalar()`（对应 `offs_m * stride_m`）、`expandDim()`（对应 `tt.expand_dims`）与 `broadcastTo()`（对应 `tt.broadcast`，广播维步长自动置 `0`）逐层回溯任意维度指针表达式，最终调用 `createMakeTensorPtrOp()` 发射 `tts.make_tptr`；若发现两个独立基指针相加或非仿射间接查表（如 `X[idx[i]]`），则置 `structured = false`，优雅回退到 `tts.gather` / `tts.scatter`。
 - **`MaskState`（前缀掩码状态）**：`analyzePrefixBound()` 将 `start + arange(0, BLOCK) < bound` 归约为每维有效长度 `clamp(bound - start, 0, tileSize)`，`analyzeAnd()` 将二维 `(row < M) & (col < N)` 合并成逐维 `mask_dims = [valid_m, valid_n]`，直接喂给 `tts.load` / `tts.store`。
@@ -120,6 +129,8 @@ Value createRowMajorTile(OpBuilder &builder, Location loc, Value base,
 下面的构造器放在公开 ABI 到内部计算的桥接之后使用。转换 pass 先从 TTIR 证明父缓冲区、行起点和有效矩形，再把这些值交给构造器。5.3 用同一个编译单元中的循环构造器保留动态迭代。
 
 ### `StructuredBuilders.cpp`
+
+> **目标路径**：`third_party/coral/lib/Conversion/StructuredToMemref/StructuredBuilders.cpp`（同步自 [examples/ch05/StructuredBuilders.cpp](../../examples/ch05/StructuredBuilders.cpp)，在 `lib/Conversion/StructuredToMemref/CMakeLists.txt` 中编入 `TritonCoralStructuredToMemref`）。
 
 ```cpp
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -169,6 +180,8 @@ Value emitColumnSum(OpBuilder &builder, Location loc, Value input,
 </details>
 
 ### 完整头文件 `PtrAnalysis.h`
+
+> **目标路径**：`third_party/coral/include/Analysis/PtrAnalysis.h`（配套实现放 `third_party/coral/lib/Analysis/PtrAnalysis.cpp`，调用方使用 `#include "Analysis/PtrAnalysis.h"` 或在 `TritonCoralAnalysis` 目标内直接 `#include "PtrAnalysis.h"`；同步自 [examples/ch05/PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h)）。
 
 对应 [examples/ch05/PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h)（`PtrState` / `MaskState` / `resolveLoopStructuredState` 声明）：
 

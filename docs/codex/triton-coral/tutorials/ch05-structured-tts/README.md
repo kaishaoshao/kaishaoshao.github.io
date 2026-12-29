@@ -58,7 +58,7 @@ Bufferized Linalg (全部变成 memref 视图)
 
 | 步骤 | 写在哪 | 通过后看到什么 |
 | --- | --- | --- |
-| 5.2 表达内存视图 | `third_party/coral/lib/TritonCoralToLLVM/` 的结构化转换组件。已具备基地址、尺寸和 stride 的输入可以直接构造 `memref.subview`。 | 有效矩形和父缓冲区的行步长都有显式表示。 |
+| 5.2 表达内存视图 | `third_party/coral/lib/Analysis/PtrAnalysis.cpp` 与 `third_party/coral/lib/Conversion/StructuredToMemref/`。已具备基地址、尺寸和 stride 的输入可以直接构造 `memref.subview`。 | 有效矩形和父缓冲区的行步长都有显式表示。 |
 | 5.4 生成结构化运算 | 5.2–5.4 的 TTIR 匹配文件，在 Python 后端的 `make_structured()` 调用该 pass 并保存中间 IR。 | `linalg.generic` 用 indexing map 表达逐元素运算与广播。 |
 | 5.5 为 tensor 确定缓冲 | `make_bufferized()` 调用 One-Shot Bufferize。 | Tensor 形式的 Linalg 改为 MemRef 形式的 Linalg，现有 buffer view 保留布局。 |
 | 5.6 导出 RV32 | `make_llir()` 调用 SDK 已注册的标准 pass 和翻译工具。 | Linalg 展开成循环，MemRef 地址及描述符转换成 RV32 LLVM IR。公开 kernel 入口继续使用 Coral ABI。 |

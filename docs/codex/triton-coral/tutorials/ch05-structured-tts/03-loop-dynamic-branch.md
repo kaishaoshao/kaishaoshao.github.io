@@ -107,8 +107,10 @@ Value emitColumnSum(OpBuilder &builder, Location loc, Value input,
 
 ### `ResolveStructuredState.cpp`
 
+> **目标路径**：`third_party/coral/lib/Conversion/TritonToStructured/ResolveStructuredState.cpp`（同步自 [examples/ch05/ResolveStructuredState.cpp](../../examples/ch05/ResolveStructuredState.cpp)，在 `lib/Conversion/TritonToStructured/CMakeLists.txt` 中编入 `TritonCoralTritonToStructured`）。
+
 ```cpp
-#include "Dialect/TritonStructured/IR/TritonStructuredDialect.h"
+#include "Dialect/TritonStructured/TritonStructured.h"
 #include "mlir/IR/PatternMatch.h"
 
 static mlir::LogicalResult resolveStructuredState(

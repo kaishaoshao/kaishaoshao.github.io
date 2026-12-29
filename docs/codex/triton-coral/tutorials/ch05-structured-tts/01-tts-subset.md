@@ -35,11 +35,11 @@ TTIR (tt.make_range / tt.splat / tt.addptr / tt.load / tt.store / scf.for)
 
 | 教程参考文件 | `triton-coral` 目标路径 | 职责 |
 | --- | --- | --- |
-| [TritonStructured.td](../../examples/ch05/TritonStructured.td) | `third_party/coral/include/Dialect/TritonStructured/IR/TritonStructured.td` | 6 个 `tts` Op 完整 TableGen 定义（含 `AttrSizedOperandSegments` / `AttrSizedResultSegments` 与 `hasVerifier = 1`） |
-| [TritonStructured.h](../../examples/ch05/TritonStructured.h) | `third_party/coral/include/Dialect/TritonStructured/IR/TritonStructured.h` | 方言与 Op C++ 声明头文件 |
-| [TritonStructured.cpp](../../examples/ch05/TritonStructured.cpp) | `third_party/coral/lib/Dialect/TritonStructured/IR/TritonStructured.cpp` | 方言初始化 + 全部 6 个 Op 的静态类型/维度/mask/other Verifier |
-| [PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h) · [PtrAnalysis.cpp](../../examples/ch05/PtrAnalysis.cpp) | `third_party/coral/lib/TritonCoralToLLVM/` | 5.2 节 `PtrState`（仿射指针分析）与 `MaskState`（前缀掩码分析） |
-| [StructuredToMemref.h](../../examples/ch05/StructuredToMemref.h) · [StructuredToMemref.cpp](../../examples/ch05/StructuredToMemref.cpp) | `third_party/coral/lib/TritonCoralToLLVM/` | 5.5 节将全部 6 个 `tts` Op 降级为标准 MemRef / Linalg / SCF / Bufferization |
+| [TritonStructured.td](../../examples/ch05/TritonStructured.td) | `third_party/coral/include/Dialect/TritonStructured/TritonStructured.td` | 6 个 `tts` Op 完整 TableGen 定义（含 `AttrSizedOperandSegments` / `AttrSizedResultSegments` 与 `hasVerifier = 1`） |
+| [TritonStructured.h](../../examples/ch05/TritonStructured.h) | `third_party/coral/include/Dialect/TritonStructured/TritonStructured.h` | 方言与 Op C++ 声明头文件 |
+| [TritonStructured.cpp](../../examples/ch05/TritonStructured.cpp) | `third_party/coral/lib/Dialect/TritonStructured/TritonStructured.cpp` | 方言初始化 + 全部 6 个 Op 的静态类型/维度/mask/other Verifier |
+| [PtrAnalysis.h](../../examples/ch05/PtrAnalysis.h) · [PtrAnalysis.cpp](../../examples/ch05/PtrAnalysis.cpp) | `third_party/coral/include/Analysis/PtrAnalysis.h` · `third_party/coral/lib/Analysis/PtrAnalysis.cpp` | 5.2 节 `PtrState`（仿射指针分析）与 `MaskState`（前缀掩码分析） |
+| [StructuredToMemref.h](../../examples/ch05/StructuredToMemref.h) · [StructuredToMemref.cpp](../../examples/ch05/StructuredToMemref.cpp) | `third_party/coral/include/Conversion/StructuredToMemref/StructuredToMemref.h` · `third_party/coral/lib/Conversion/StructuredToMemref/StructuredToMemref.cpp` | 5.5 节将全部 6 个 `tts` Op 降级为标准 MemRef / Linalg / SCF / Bufferization |
 
 ## 3. 注册完整 `tts` 方言（CMake 与 Python 绑定）
 
@@ -71,7 +71,7 @@ def TTS_LoadOp : TTS_Op<"load", [MemoryEffects<[MemRead]>, AttrSizedOperandSegme
 
 ### B. 完整头文件 `TritonStructured.h`
 
-在 `third_party/coral/include/Dialect/TritonStructured/IR/TritonStructured.h` 写入完整声明头文件（完整源码同步见 [TritonStructured.h](../../examples/ch05/TritonStructured.h)）：
+在 `third_party/coral/include/Dialect/TritonStructured/TritonStructured.h` 写入完整声明头文件（完整源码同步见 [TritonStructured.h](../../examples/ch05/TritonStructured.h)）：
 
 ```cpp
 #ifndef CORAL_TRITON_STRUCTURED_H
@@ -94,11 +94,11 @@ def TTS_LoadOp : TTS_Op<"load", [MemoryEffects<[MemRead]>, AttrSizedOperandSegme
 - **前 6 个 MLIR 头文件**：TableGen 生成的 `.h.inc` 会直接引用 `Dialect`、`OpDefinition`、`BytecodeOpInterface`、`SideEffectInterfaces`（`MemoryEffects<[MemRead/MemWrite]>`）以及 `BuiltinAttributes` / `BuiltinTypes`；
 - **`TritonStructuredDialect.h.inc`**：由 `mlir-tblgen -gen-dialect-decls -dialect=tts` 生成，声明 `mlir::tts::TritonStructuredDialect`；
 - **`#define GET_OP_CLASSES` + `TritonStructuredOps.h.inc`**：由 `-gen-op-decls` 生成，声明 6 个 `tts` Op 类；
-- **目录约定**：头文件与 `.td` 必须放在 `include/Dialect/TritonStructured/IR/`（不要放在 `include/TritonCoralToLLVM/` 下），确保 CMake 生成的 `.h.inc` 能与 `#include "TritonStructured.h"` 正确对应。
+- **目录约定**：头文件与 `.td` 必须放在 `third_party/coral/include/Dialect/TritonStructured/`（**无 `IR/` 子目录**，也不要放在 `include/TritonCoralToLLVM/` 下），确保 CMake 生成的 `.h.inc` 能与 `#include "TritonStructured.h"` 正确对应。
 
 ### C. `TritonStructured.cpp` 注册骨架
 
-在 `third_party/coral/lib/Dialect/TritonStructured/IR/TritonStructured.cpp` 引入头文件和 TableGen 生成实现（完整 6 个 Op Verifier 见 [TritonStructured.cpp](../../examples/ch05/TritonStructured.cpp)）：
+在 `third_party/coral/lib/Dialect/TritonStructured/TritonStructured.cpp` 引入头文件和 TableGen 生成实现（完整 6 个 Op Verifier 见 [TritonStructured.cpp](../../examples/ch05/TritonStructured.cpp)）：
 
 ```cpp
 #include "TritonStructured.h"
@@ -121,7 +121,7 @@ void TritonStructuredDialect::initialize() {
 
 ### D. 在 `third_party/coral/CMakeLists.txt` 与 `triton_coral.cc` 注册方言
 
-在 `third_party/coral/include/Dialect/TritonStructured/IR/CMakeLists.txt` 写入标准 MLIR TableGen 规则：
+在 `third_party/coral/include/Dialect/TritonStructured/CMakeLists.txt` 写入标准 MLIR TableGen 规则：
 
 ```cmake
 set(LLVM_TARGET_DEFINITIONS TritonStructured.td)
@@ -132,7 +132,7 @@ mlir_tablegen(TritonStructuredOps.cpp.inc -gen-op-defs -dialect=tts)
 add_public_tablegen_target(TritonStructuredIncGen)
 ```
 
-在 `third_party/coral/lib/Dialect/TritonStructured/IR/CMakeLists.txt` 编译静态库 `TritonStructuredIR`（**LLVM 24 必须加 `-fno-rtti -fno-exceptions`**，否则加载 `libtriton.so` 时会报 `_ZTIN4mlir7DialectE` 未定义符号）：
+在 `third_party/coral/lib/Dialect/TritonStructured/CMakeLists.txt` 编译静态库 `TritonStructuredIR`（**LLVM 24 必须加 `-fno-rtti -fno-exceptions`**，否则加载 `libtriton.so` 时会报 `_ZTIN4mlir7DialectE` 未定义符号）：
 
 ```cmake
 add_library(TritonStructuredIR STATIC
@@ -141,8 +141,8 @@ add_library(TritonStructuredIR STATIC
 add_dependencies(TritonStructuredIR TritonStructuredIncGen)
 target_compile_options(TritonStructuredIR PRIVATE -fno-rtti -fno-exceptions)
 target_include_directories(TritonStructuredIR PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include/Dialect/TritonStructured/IR
-  ${CMAKE_CURRENT_BINARY_DIR}/../../../../include/Dialect/TritonStructured/IR
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../../../include/Dialect/TritonStructured
+  ${CMAKE_CURRENT_BINARY_DIR}/../../../../include/Dialect/TritonStructured
 )
 target_link_libraries(TritonStructuredIR PUBLIC
   MLIRIR
@@ -154,7 +154,7 @@ target_link_libraries(TritonStructuredIR PUBLIC
 在 `third_party/coral/CMakeLists.txt` 的 `if(TRITON_BUILD_PYTHON_MODULE)` 中注册子目录并把 `TritonStructuredIR` 链接进 `TritonCoral`，再在 `triton_coral.cc` 暴露加载入口：
 
 ```cpp
-#include "Dialect/TritonStructured/IR/TritonStructured.h"
+#include "Dialect/TritonStructured/TritonStructured.h"
 
 m.def("load_structured_dialects", [](mlir::MLIRContext &context) {
   context.loadDialect<mlir::tts::TritonStructuredDialect>();

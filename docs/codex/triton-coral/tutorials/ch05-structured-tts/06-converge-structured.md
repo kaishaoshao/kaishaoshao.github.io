@@ -17,6 +17,8 @@
 
 ### 完整头文件 `TritonToStructured.h`
 
+> **目标路径**：`third_party/coral/include/Conversion/TritonToStructured/TritonToStructured.h`（配套实现放 `third_party/coral/lib/Conversion/TritonToStructured/TritonToStructuredPass.cpp`；同步自 [examples/ch05/TritonToStructured.h](../../examples/ch05/TritonToStructured.h)）。
+
 对应 [examples/ch05/TritonToStructured.h](../../examples/ch05/TritonToStructured.h)（`createTritonToStructuredPass` 与 `canRunStructuredPipeline` 预检声明）：
 
 ```cpp

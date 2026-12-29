@@ -153,6 +153,8 @@ out=/tmp/coral-ch05
 
 ### 完整头文件 `StructuredToMemref.h`
 
+> **目标路径**：`third_party/coral/include/Conversion/StructuredToMemref/StructuredToMemref.h`（配套实现放 `third_party/coral/lib/Conversion/StructuredToMemref/StructuredToMemref.cpp` 与 `StandardPipeline.cpp`；同步自 [examples/ch05/StructuredToMemref.h](../../examples/ch05/StructuredToMemref.h)）。
+
 对应 [examples/ch05/StructuredToMemref.h](../../examples/ch05/StructuredToMemref.h)：
 
 ```cpp

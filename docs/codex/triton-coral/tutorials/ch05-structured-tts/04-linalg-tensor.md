@@ -110,6 +110,8 @@ struct StaticTransposeLowering : mlir::OpConversionPattern<tt::TransOp> {
 
 ### `StaticTransposeLowering.cpp`
 
+> **目标路径**：`third_party/coral/lib/Conversion/StructuredToMemref/StaticTransposeLowering.cpp`（同步自 [examples/ch05/StaticTransposeLowering.cpp](../../examples/ch05/StaticTransposeLowering.cpp)，在 `lib/Conversion/StructuredToMemref/CMakeLists.txt` 中编入 `TritonCoralStructuredToMemref`）。
+
 ```cpp
 #include "triton/Dialect/Triton/IR/Dialect.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"

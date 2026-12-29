@@ -1,18 +1,15 @@
-// CoralReduceToRvvPass.cpp — Ch06 完整可编译 MLIR C++ Pass：
-// 将 1D memref 上的 `linalg.reduce`（sum/min/max/umin/umax/and/or/xor/fadd/fmin/fmax）
-// 按目标 RVV VLEN 与 LMUL 切分为：
-//   1) 向量寄存器常驻累加主循环（scf.for + vector.transfer_read + 纵向 vector 算术）；
-//      尾块不足 VLMAX 时依赖 vector.transfer_read 默认 in_bounds=[false] 与 pad=neutral，
-//      由后续 ConvertVectorToSCFPass 生成安全边界保护（零越界读取）；
-//      （若需手写 RVV `tu` tail-undisturbed 原语以消除边界分支，见 9.2 节。）
-//   2) 循环外唯一 1 次横向归约（vector.reduction -> LLVM -> RVV vred*/vfred*）。
+// CoralReduceToRvvPass.cpp — Ch06 路线 A（MLIR Vector -> LLVM）：
+// 将 1D / 2D 最内层轴上的 `linalg.reduce`
+// （sum/min/max/umin/umax/and/or/xor/fadd/fmin/fmax）按目标 RVV VLEN、LMUL 与
+// 多累加器展开因子 `numAcc` 切分为：
+//   1) 向量寄存器常驻纵向累加主循环（`scf.for` + `vector.load`/`maskedload` +
+//      `numAcc` 路独立向量累加器，隐藏 `vfadd.vv`/`vadd.vv` RAW 流水线延迟）；
+//   2) 循环外合并累加器后，仅执行 1 次横向归约（`vector.reduction` -> `vred*`/`vfred*`）。
 //
-// 本次修正：
-//   - AddF 单位元改为 IEEE-754 正确的 -0.0（+0.0 与 -0.0 相加会改变符号位）；
-//   - detectReduceKind() 严格校验 combine Op 的两个操作数为 block 参数 (in, init)，
-//     且 linalg.yield 返回 combine Op 的结果，防止误匹配非归约体；
-//   - 补齐 MinSI / MaxUI / MinUI / AndI / OrI / XorI / MinF，对齐 CoralNPU 实际 RVV 指令集；
-//   - 修正注释与代码一致（无额外标量尾循环，尾块由 transfer_read padding + VectorToSCF 保护）。
+// 关键工程守卫（CoralNPU RV32IMF_Zve32f / VLEN=128）：
+//   - 拦截 `elemBits > 32`（`e64` 在 `RvvDecode.scala` 会触发非法指令 trap）；
+//   - `AddF` 单位元使用 IEEE-754 正确的 `-0.0`（而非 `+0.0`）；
+//   - `detectReduceKind()` 严格校验 combine Op 操作数为 `(arg0, arg1)` 并喂给 `linalg.yield`。
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
@@ -47,11 +44,33 @@ enum class CoralRedKind {
   MaxF,
 };
 
+static int64_t sanitizeLmul(int64_t lmul) {
+  if (lmul >= 4)
+    return 4;
+  if (lmul >= 2)
+    return 2;
+  return 1;
+}
+
+static int64_t sanitizeNumAcc(int64_t numAcc) {
+  return numAcc >= 2 ? 2 : 1;
+}
+
 static CoralRedKind detectReduceKind(linalg::ReduceOp op) {
   if (op.getNumDpsInputs() != 1 || op.getNumDpsInits() != 1)
     return CoralRedKind::None;
-  if (op.getDimensions().size() != 1 || op.getDimensions()[0] != 0)
+  auto inTy = dyn_cast<MemRefType>(op.getInputs()[0].getType());
+  auto outTy = dyn_cast<MemRefType>(op.getInits()[0].getType());
+  if (!inTy || !outTy)
     return CoralRedKind::None;
+  // 支持 1D (dim=0 -> 0D) 与 2D 最内层轴 (dim=1 -> 1D)。
+  if (op.getDimensions().size() != 1)
+    return CoralRedKind::None;
+  int64_t redDim = op.getDimensions()[0];
+  if (!((inTy.getRank() == 1 && outTy.getRank() == 0 && redDim == 0) ||
+        (inTy.getRank() == 2 && outTy.getRank() == 1 && redDim == 1)))
+    return CoralRedKind::None;
+
   Block *body = op.getBody();
   if (!body || body->getNumArguments() != 2 || body->getOperations().size() != 2)
     return CoralRedKind::None;
@@ -66,7 +85,6 @@ static CoralRedKind detectReduceKind(linalg::ReduceOp op) {
   Value a1 = body->getArgument(1);
   Value lhs = comb.getOperand(0);
   Value rhs = comb.getOperand(1);
-  // 下面所有归约算子都满足交换律，允许 (in, init) 或 (init, in)。
   if (!((lhs == a0 && rhs == a1) || (lhs == a1 && rhs == a0)))
     return CoralRedKind::None;
 
@@ -103,42 +121,39 @@ static TypedAttr makeNeutralAttr(OpBuilder &b, Type elemTy, CoralRedKind kind) {
   case CoralRedKind::MaxUI:
     return b.getIntegerAttr(elemTy, 0);
   case CoralRedKind::AddF: {
-    // IEEE-754 浮点加法单位元是 -0.0（-0.0 + (-0.0) = -0.0，-0.0 + (+0.0) = +0.0）。
+    // IEEE-754 浮点加法单位元是 -0.0。
     auto fty = cast<FloatType>(elemTy);
-    return b.getFloatAttr(fty, llvm::APFloat::getZero(fty.getFloatSemantics(),
-                                                      /*Negative=*/true));
+    return b.getFloatAttr(
+        fty, llvm::APFloat::getZero(fty.getFloatSemantics(), /*Negative=*/true));
   }
-  case CoralRedKind::MinSI: {
-    unsigned bits = cast<IntegerType>(elemTy).getWidth();
-    return b.getIntegerAttr(elemTy, llvm::APInt::getSignedMaxValue(bits));
-  }
-  case CoralRedKind::MaxSI: {
-    unsigned bits = cast<IntegerType>(elemTy).getWidth();
-    return b.getIntegerAttr(elemTy, llvm::APInt::getSignedMinValue(bits));
-  }
+  case CoralRedKind::AndI:
   case CoralRedKind::MinUI:
-  case CoralRedKind::AndI: {
-    unsigned bits = cast<IntegerType>(elemTy).getWidth();
-    return b.getIntegerAttr(elemTy, llvm::APInt::getAllOnes(bits));
-  }
+    return b.getIntegerAttr(
+        elemTy, llvm::APInt::getAllOnes(elemTy.getIntOrFloatBitWidth()));
+  case CoralRedKind::MinSI:
+    return b.getIntegerAttr(
+        elemTy, llvm::APInt::getSignedMaxValue(elemTy.getIntOrFloatBitWidth()));
+  case CoralRedKind::MaxSI:
+    return b.getIntegerAttr(
+        elemTy, llvm::APInt::getSignedMinValue(elemTy.getIntOrFloatBitWidth()));
   case CoralRedKind::MinF: {
     auto fty = cast<FloatType>(elemTy);
-    return b.getFloatAttr(fty, llvm::APFloat::getInf(fty.getFloatSemantics(),
-                                                     /*Negative=*/false));
+    return b.getFloatAttr(
+        fty, llvm::APFloat::getInf(fty.getFloatSemantics(), /*Negative=*/false));
   }
   case CoralRedKind::MaxF: {
     auto fty = cast<FloatType>(elemTy);
-    return b.getFloatAttr(fty, llvm::APFloat::getInf(fty.getFloatSemantics(),
-                                                     /*Negative=*/true));
+    return b.getFloatAttr(
+        fty, llvm::APFloat::getInf(fty.getFloatSemantics(), /*Negative=*/true));
   }
   case CoralRedKind::None:
-    return {};
+    return b.getIntegerAttr(elemTy, 0);
   }
-  return {};
+  return b.getIntegerAttr(elemTy, 0);
 }
 
-static Value emitCombine(OpBuilder &b, Location loc, CoralRedKind kind,
-                         Value lhs, Value rhs) {
+static Value emitVerticalCombine(OpBuilder &b, Location loc, CoralRedKind kind,
+                                 Value lhs, Value rhs) {
   switch (kind) {
   case CoralRedKind::AddI:
     return arith::AddIOp::create(b, loc, lhs, rhs);
@@ -163,9 +178,9 @@ static Value emitCombine(OpBuilder &b, Location loc, CoralRedKind kind,
   case CoralRedKind::MaxF:
     return arith::MaximumFOp::create(b, loc, lhs, rhs);
   case CoralRedKind::None:
-    return {};
+    return lhs;
   }
-  return {};
+  return lhs;
 }
 
 static vector::CombiningKind toVectorCombiningKind(CoralRedKind kind) {
@@ -197,12 +212,122 @@ static vector::CombiningKind toVectorCombiningKind(CoralRedKind kind) {
   return vector::CombiningKind::ADD;
 }
 
-struct Lower1DReduceToRvvVector : OpRewritePattern<linalg::ReduceOp> {
+static Value emitRowReduction(OpBuilder &b, Location loc, CoralRedKind kind,
+                              Value input, MemRefType inTy, Value rowIdx,
+                              int64_t lanes, int64_t numAcc) {
+  bool is2D = (inTy.getRank() == 2);
+  int64_t innerDim = is2D ? 1 : 0;
+  Type elemTy = inTy.getElementType();
+  auto vecTy = VectorType::get({lanes}, elemTy);
+  TypedAttr neutralScalarAttr = makeNeutralAttr(b, elemTy, kind);
+  Value neutralScalar = arith::ConstantOp::create(b, loc, elemTy, neutralScalarAttr);
+  Value initVec = arith::ConstantOp::create(
+      b, loc, vecTy, DenseElementsAttr::get(vecTy, neutralScalarAttr));
+
+  Value c0 = arith::ConstantIndexOp::create(b, loc, 0);
+  Value cLanes = arith::ConstantIndexOp::create(b, loc, lanes);
+  Value dimIdx = arith::ConstantIndexOp::create(b, loc, innerDim);
+  Value dimN = inTy.isDynamicDim(innerDim)
+                   ? Value(memref::DimOp::create(b, loc, input, dimIdx))
+                   : Value(arith::ConstantIndexOp::create(b, loc, inTy.getDimSize(innerDim)));
+
+  auto makeIndices = [&](Value col) -> SmallVector<Value> {
+    if (is2D)
+      return {rowIdx, col};
+    return {col};
+  };
+
+  auto loadMaskedChunk = [&](OpBuilder &ib, Location iloc, Value col) -> Value {
+    Value rem = arith::SubIOp::create(ib, iloc, dimN, col);
+    auto maskTy = VectorType::get({lanes}, ib.getI1Type());
+    Value mask = vector::CreateMaskOp::create(ib, iloc, maskTy, ValueRange{rem});
+    return vector::MaskedLoadOp::create(ib, iloc, vecTy, input,
+                                        makeIndices(col), mask, initVec);
+  };
+
+  bool knownStatic = !inTy.isDynamicDim(innerDim);
+  int64_t staticN = knownStatic ? inTy.getDimSize(innerDim) : -1;
+
+  Value accVec;
+  if (numAcc == 2) {
+    // 双累加器主循环：每步处理 2 * lanes，隐藏连续 vfadd/vadd 的 RAW 延迟。
+    Value cStep2 = arith::ConstantIndexOp::create(b, loc, lanes * 2);
+    Value mainBound = knownStatic
+                          ? Value(arith::ConstantIndexOp::create(
+                                b, loc, (staticN / (lanes * 2)) * (lanes * 2)))
+                          : Value(arith::MulIOp::create(
+                                b, loc, arith::DivUIOp::create(b, loc, dimN, cStep2),
+                                cStep2));
+    auto mainLoop = scf::ForOp::create(
+        b, loc, c0, mainBound, cStep2, ValueRange{initVec, initVec},
+        [&](OpBuilder &lb, Location lloc, Value iv, ValueRange iterArgs) {
+          Value c0Vec = vector::LoadOp::create(lb, lloc, vecTy, input,
+                                               makeIndices(iv));
+          Value iv1 = arith::AddIOp::create(lb, lloc, iv, cLanes);
+          Value c1Vec = vector::LoadOp::create(lb, lloc, vecTy, input,
+                                               makeIndices(iv1));
+          Value n0 = emitVerticalCombine(lb, lloc, kind, iterArgs[0], c0Vec);
+          Value n1 = emitVerticalCombine(lb, lloc, kind, iterArgs[1], c1Vec);
+          scf::YieldOp::create(lb, lloc, ValueRange{n0, n1});
+        });
+    accVec = emitVerticalCombine(b, loc, kind, mainLoop.getResult(0),
+                                 mainLoop.getResult(1));
+
+    // 处理剩余可能存在的 1 个完整 lanes 块与不足 lanes 的尾块。
+    if (!knownStatic) {
+      accVec = scf::ForOp::create(
+                   b, loc, mainBound, dimN, cLanes, ValueRange{accVec},
+                   [&](OpBuilder &rb, Location rloc, Value riv, ValueRange rargs) {
+                     Value chunk = loadMaskedChunk(rb, rloc, riv);
+                     Value upd = emitVerticalCombine(rb, rloc, kind, rargs[0], chunk);
+                     scf::YieldOp::create(rb, rloc, upd);
+                   })
+                   .getResult(0);
+    } else {
+      int64_t remOffset = (staticN / (lanes * 2)) * (lanes * 2);
+      if (remOffset < staticN) {
+        Value col = arith::ConstantIndexOp::create(b, loc, remOffset);
+        Value chunk = (staticN - remOffset >= lanes)
+                          ? Value(vector::LoadOp::create(b, loc, vecTy, input,
+                                                         makeIndices(col)))
+                          : loadMaskedChunk(b, loc, col);
+        accVec = emitVerticalCombine(b, loc, kind, accVec, chunk);
+      }
+      if (staticN - remOffset > lanes) {
+        Value col2 = arith::ConstantIndexOp::create(b, loc, remOffset + lanes);
+        Value chunk2 = loadMaskedChunk(b, loc, col2);
+        accVec = emitVerticalCombine(b, loc, kind, accVec, chunk2);
+      }
+    }
+  } else {
+    bool exactMultiple = knownStatic && (staticN % lanes == 0);
+    auto vecLoop = scf::ForOp::create(
+        b, loc, c0, dimN, cLanes, ValueRange{initVec},
+        [&](OpBuilder &lb, Location lloc, Value iv, ValueRange iterArgs) {
+          Value chunk = exactMultiple
+                            ? Value(vector::LoadOp::create(lb, lloc, vecTy, input,
+                                                           makeIndices(iv)))
+                            : loadMaskedChunk(lb, lloc, iv);
+          Value updated = emitVerticalCombine(lb, lloc, kind, iterArgs[0], chunk);
+          scf::YieldOp::create(lb, lloc, updated);
+        });
+    accVec = vecLoop.getResult(0);
+  }
+
+  // 循环外唯一 1 次横向归约（vector.reduction -> vred*.vs / vfred*.vs）。
+  return vector::ReductionOp::create(b, loc, toVectorCombiningKind(kind), accVec,
+                                     neutralScalar);
+}
+
+struct LowerReduceToRvvVector : OpRewritePattern<linalg::ReduceOp> {
   int64_t vlenBits;
   int64_t lmul;
+  int64_t numAcc;
 
-  Lower1DReduceToRvvVector(MLIRContext *ctx, int64_t vlen, int64_t lmulFactor)
-      : OpRewritePattern<linalg::ReduceOp>(ctx), vlenBits(vlen), lmul(lmulFactor) {}
+  LowerReduceToRvvVector(MLIRContext *ctx, int64_t vlen, int64_t lmulFactor,
+                         int64_t accCount)
+      : OpRewritePattern<linalg::ReduceOp>(ctx), vlenBits(vlen),
+        lmul(sanitizeLmul(lmulFactor)), numAcc(sanitizeNumAcc(accCount)) {}
 
   LogicalResult matchAndRewrite(linalg::ReduceOp op,
                                 PatternRewriter &rewriter) const override {
@@ -214,94 +339,82 @@ struct Lower1DReduceToRvvVector : OpRewritePattern<linalg::ReduceOp> {
 
     Value input = op.getInputs()[0];
     Value init = op.getInits()[0];
-    auto inTy = dyn_cast<MemRefType>(input.getType());
-    auto outTy = dyn_cast<MemRefType>(init.getType());
-    if (!inTy || !outTy || inTy.getRank() != 1 || outTy.getRank() != 0)
-      return failure();
-
+    auto inTy = cast<MemRefType>(input.getType());
     Type elemTy = inTy.getElementType();
-    if (!elemTy.isIntOrFloat() || elemTy.getIntOrFloatBitWidth() == 0)
+    if (!elemTy.isIntOrFloat())
       return failure();
     int64_t elemBits = elemTy.getIntOrFloatBitWidth();
+    // CoralNPU Zve32f 硬件护栏：拒绝 e64 等 >32-bit 向量归约。
+    if (elemBits == 0 || elemBits > 32)
+      return failure();
     int64_t lanes = (vlenBits / elemBits) * lmul;
     if (lanes <= 0)
       return failure();
 
     Location loc = op.getLoc();
-    auto vecTy = VectorType::get({lanes}, elemTy);
-    TypedAttr neutralScalarAttr = makeNeutralAttr(rewriter, elemTy, kind);
-    Value neutralScalar = arith::ConstantOp::create(rewriter, loc, elemTy, neutralScalarAttr);
-    Value initVec = arith::ConstantOp::create(
-        rewriter, loc, vecTy, DenseElementsAttr::get(vecTy, neutralScalarAttr));
-
-    Value c0 = arith::ConstantIndexOp::create(rewriter, loc, 0);
-    Value cStep = arith::ConstantIndexOp::create(rewriter, loc, lanes);
-    Value dimN = inTy.isDynamicDim(0)
-                     ? Value(memref::DimOp::create(rewriter, loc, input, c0))
-                     : Value(arith::ConstantIndexOp::create(rewriter, loc, inTy.getDimSize(0)));
-
-    // 1. 向量寄存器常驻主循环：每次吃掉 VLMAX = (VLEN / SEW) * LMUL 个元素，
-    //    尾块不足 VLMAX 时保持默认 in_bounds=[false] 并以 neutral 填充，
-    //    后续 ConvertVectorToSCFPass 会自动生成安全边界判断，不越界读取。
-    auto vecLoop = scf::ForOp::create(
-        rewriter, loc, c0, dimN, cStep, ValueRange{initVec},
-        [&](OpBuilder &b, Location bodyLoc, Value iv, ValueRange iterArgs) {
-          bool exactMultiple = !inTy.isDynamicDim(0) && (inTy.getDimSize(0) % lanes == 0);
-          Value chunk;
-          if (exactMultiple) {
-            chunk = vector::LoadOp::create(b, bodyLoc, vecTy, input, ValueRange{iv});
-          } else {
-            Value rem = arith::SubIOp::create(b, bodyLoc, dimN, iv);
-            auto maskTy = VectorType::get({lanes}, b.getI1Type());
-            Value mask = vector::CreateMaskOp::create(b, bodyLoc, maskTy, ValueRange{rem});
-            Value passThru = arith::ConstantOp::create(
-                b, bodyLoc, vecTy, DenseElementsAttr::get(vecTy, neutralScalarAttr));
-            chunk = vector::MaskedLoadOp::create(b, bodyLoc, vecTy, input, ValueRange{iv}, mask, passThru);
-          }
-          Value nextAcc = emitCombine(b, bodyLoc, kind, iterArgs[0], chunk);
-          scf::YieldOp::create(b, bodyLoc, nextAcc);
-        });
-
-    // 2. 退出循环后仅执行唯一 1 次横向归约（下沉到 RVV vred*.vs / vfred*.vs）。
-    Value prevOut = memref::LoadOp::create(rewriter, loc, init);
-    Value reduced = vector::ReductionOp::create(
-        rewriter, loc, toVectorCombiningKind(kind), vecLoop.getResult(0));
-    Value finalVal = emitCombine(rewriter, loc, kind, prevOut, reduced);
-    memref::StoreOp::create(rewriter, loc, finalVal, init);
-
+    if (inTy.getRank() == 1) {
+      Value reduced = emitRowReduction(rewriter, loc, kind, input, inTy, Value(),
+                                       lanes, numAcc);
+      memref::StoreOp::create(rewriter, loc, reduced, init, ValueRange{});
+    } else {
+      // 2D 最内层轴归约：外层逐行循环，内层向量寄存器常驻累加。
+      Value c0 = arith::ConstantIndexOp::create(rewriter, loc, 0);
+      Value c1 = arith::ConstantIndexOp::create(rewriter, loc, 1);
+      Value rows = inTy.isDynamicDim(0)
+                       ? Value(memref::DimOp::create(rewriter, loc, input, c0))
+                       : Value(arith::ConstantIndexOp::create(
+                             rewriter, loc, inTy.getDimSize(0)));
+      scf::ForOp::create(rewriter, loc, c0, rows, c1, ValueRange{},
+                         [&](OpBuilder &rb, Location rloc, Value row, ValueRange) {
+                           Value reduced = emitRowReduction(
+                               rb, rloc, kind, input, inTy, row, lanes, numAcc);
+                           memref::StoreOp::create(rb, rloc, reduced, init,
+                                                   ValueRange{row});
+                           scf::YieldOp::create(rb, rloc);
+                         });
+    }
     rewriter.eraseOp(op);
     return success();
   }
 };
 
 struct CoralReduceToRvvPass
-    : PassWrapper<CoralReduceToRvvPass, OperationPass<func::FuncOp>> {
+    : public PassWrapper<CoralReduceToRvvPass, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CoralReduceToRvvPass)
 
-  explicit CoralReduceToRvvPass(int64_t vlen = 128, int64_t lmulFactor = 2)
-      : vlenBits_(vlen), lmul_(lmulFactor) {}
+  int64_t vlenBits = 128;
+  int64_t lmul = 2;
+  int64_t numAcc = 1;
+
+  CoralReduceToRvvPass() = default;
+  CoralReduceToRvvPass(int64_t vlen, int64_t lmulFactor, int64_t accCount)
+      : vlenBits(vlen), lmul(sanitizeLmul(lmulFactor)),
+        numAcc(sanitizeNumAcc(accCount)) {}
 
   StringRef getArgument() const final { return "coral-reduce-to-rvv"; }
   StringRef getDescription() const final {
-    return "Lower 1D linalg.reduce into VLEN/LMUL-tiled vector-accumulator loops";
+    return "Lower 1D/2D innermost linalg.reduce to RVV vector-accumulator loops";
+  }
+
+  void getDependentDialects(DialectRegistry &registry) const override {
+    registry.insert<arith::ArithDialect, memref::MemRefDialect, scf::SCFDialect,
+                    vector::VectorDialect>();
   }
 
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
-    patterns.add<Lower1DReduceToRvvVector>(&getContext(), vlenBits_, lmul_);
+    patterns.add<LowerReduceToRvvVector>(&getContext(), vlenBits, lmul, numAcc);
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
       signalPassFailure();
   }
-
-private:
-  int64_t vlenBits_;
-  int64_t lmul_;
 };
 
 } // namespace
 
-std::unique_ptr<Pass> createCoralReduceToRvvPass(int64_t vlenBits, int64_t lmul) {
-  return std::make_unique<CoralReduceToRvvPass>(vlenBits, lmul);
+std::unique_ptr<Pass> createCoralReduceToRvvPass(int64_t vlenBits = 128,
+                                                 int64_t lmul = 2,
+                                                 int64_t numAcc = 1) {
+  return std::make_unique<CoralReduceToRvvPass>(vlenBits, lmul, numAcc);
 }
 
 } // namespace mlir::coral
